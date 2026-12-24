@@ -709,7 +709,25 @@ def confirmed_key(scope, relative):
         for path, key in ((scope or {}).get("files") or {}).items()
     }
     matched = [path for path in chosen if name == path or name.endswith("/" + path)]
-    return chosen[max(matched, key=len)] if matched else None
+    return chosen[max(matched, key=len)].partition("#")[0] if matched else None
+
+
+def confirmed_part(scope, relative):
+    """用户说明一集由几个文件连续组成时，这个文件是第几段；集号后面写成 ``S01E02#1``。"""
+    name = unicodedata.normalize("NFKC", str(relative)).replace("\\", "/")
+    for path, key in ((scope or {}).get("files") or {}).items():
+        path = unicodedata.normalize("NFKC", path).replace("\\", "/")
+        if "#" in key and (name == path or name.endswith("/" + path)):
+            return int(key.partition("#")[2])
+    return None
+
+
+def whole_parts(numbers):
+    """分段号是不是从第 1 段起、一段不缺也不重。"""
+    numbers = list(numbers)
+    return len(numbers) > 1 and None not in numbers and sorted(numbers) == list(
+        range(1, len(numbers) + 1)
+    )
 
 
 def scoped_keys(relative, scope, collection, *, release=""):

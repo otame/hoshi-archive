@@ -463,9 +463,17 @@ def _verified_members(config, content, base, pack, remote_hash, save, selected, 
     if not files or not covered:
         _flag("清单中缺少与入库成品对应的下载文件")
     selected_names = {a["relative"]: a["path"] for a in selected}
-    records = {}
+    records, leftovers = {}, []
     for item in files:
         name, path = _member_path(config, content, pack, save, item["name"], len(files) == 1)
+        if item.get("skipped") and item.get("progress", 0) < 1:
+            # 星轨设为不下载之前写进来的残片，和其余成员一起清掉。qB 可能给没下完的文件加后缀。
+            found = [p for p in (path, path.with_name(path.name + ".!qB"))
+                     if p.is_file() and not p.is_symlink()]
+            if found:
+                records.update((str(p), _snapshot(p)) for p in found)
+                leftovers += map(str, found)
+                continue
         if name not in selected_names:
             # Previous versions removed deselected collectibles. Never infer that
             # unrelated user data with the same filename is a torrent member.
@@ -515,6 +523,8 @@ def _verified_members(config, content, base, pack, remote_hash, save, selected, 
         "pack": str(pack),
         "base": str(base),
         "records": records,
+        # 残片不在入库时核验的文件里，单独记下来，对照清单时排除。
+        **({"leftovers": leftovers} if leftovers else {}),
     }
 
 
@@ -537,7 +547,8 @@ def _check_sources(cfg, torrents, journal, proofs):
     base, pack = _check_scope(cfg, pure_path(journal["content"]), journal["remote_hash"], torrents)
     if str(base) != journal["base"] or str(pack) != journal["pack"]:
         _flag("下载目录映射发生变化")
-    members = _member_version(journal["records"])
+    leftovers = journal.get("leftovers") or ()
+    members = _member_version({p: s for p, s in journal["records"].items() if p not in leftovers})
     for proof in proofs:
         root = Path(proof["library"]).resolve()
         if root.is_relative_to(pack) or pack.is_relative_to(root):
@@ -1004,8 +1015,13 @@ def retire(library, tid, status):
                 _apply_share_limits(qb, row, current)
                 return _result("seeding", "正在保种，达标后自动清理")
             files = qb.files(current["hash"])
-            if row["manifest"] and review._manifest(files, ready=True) != load(row["manifest"]):
+            skipped = review.skipped_names(row["manifest"])
+            if row["manifest"] and review._manifest(
+                files, ready=True, skipped=skipped
+            ) != load(row["manifest"]):
                 _flag("当前种子清单与入库核验时不一致")
+            for item in files:
+                item["skipped"] = item["name"] in skipped and not item.get("priority", 1)
             torrents = qb.torrents()
             remote = controls.owned_remote(row, torrents)
             if not remote or remote["hash"] != current["hash"] or not _seeding_satisfied(row, remote):

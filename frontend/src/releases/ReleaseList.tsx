@@ -94,13 +94,16 @@ function ReleaseRow({ item: r, movie, selected, disabled, choose }: {
           <dd>{r.seeders == null ? "未知" : r.seeders}</dd>
         </div>
       </dl>
-      <button
-        disabled={disabled}
-        aria-pressed={selected}
-        onClick={event => choose(r, event.currentTarget)}
-      >
-        选择发行包
-      </button>
+      {/* 只有音乐的包不能当片源下载；确实想要的，用「手动导入磁力或种子」。 */}
+      {r.type === "audio" ? <span className="muted">不含正片</span> : (
+        <button
+          disabled={disabled}
+          aria-pressed={selected}
+          onClick={event => choose(r, event.currentTarget)}
+        >
+          选择发行包
+        </button>
+      )}
     </article>
   );
 }
@@ -133,7 +136,9 @@ export function ReleaseList({ result, movie, filter, setFilter, order, setOrder,
     (!r.match_level || !Object.hasOwn(foldedMatches, r.match_level))
     && (!foldLowSource || !Object.hasOwn(foldedSourceTypes, r.type)),
   );
-  const bdFoldedCam = !webMovie && filter === "bd" ? items.filter(r => r.type === "cam") : [];
+  // 「蓝光压制 / Remux」里不混进枪版和音乐，但仍折叠列在下面，免得以为什么都没搜到。
+  const bdFolded = !webMovie && filter === "bd" ? items.filter(r => Object.hasOwn(foldedSourceTypes, r.type)) : [];
+  const music = items.filter(r => r.type === "audio").length;
   const renderRelease = (item: Data) => (
     <ReleaseRow key={item.id} item={item} movie={movie} selected={chosen?.id === item.id}
       disabled={!!disabled} choose={choose} />
@@ -206,10 +211,15 @@ export function ReleaseList({ result, movie, filter, setFilter, order, setOrder,
       <Empty>
         {result.status === "searching"
           ? "正在搜索所选来源…"
-          : "当前范围内没有符合筛选条件的发行包。"}
+          : music > 0 && music === items.length
+            ? `没有搜到正片：${music} 个结果都是主题曲或原声音乐，不含视频。可以改用别名再搜，或等正片发布。`
+            : "当前范围内没有符合筛选条件的发行包。"}
       </Empty>
     )}
-    {!recommended.some(r => r.match_level === "exact") && candidates.length > recommended.length && (
+    {!recommended.length && candidates.length > 0 && music === items.length && (
+      <Empty>{`没有搜到正片：${music} 个结果都是主题曲或原声音乐，不含视频。可以改用别名再搜，或等正片发布。`}</Empty>
+    )}
+    {!recommended.some(r => r.match_level === "exact") && candidates.length > recommended.length && music < items.length && (
       <p className="muted release-match-note">
         {recommended.length ? "暂未找到高度匹配的发行包。" : "暂无可确认的发行包。"}
         另有 {candidates.length - recommended.length} 个结果，可展开核对。
@@ -233,8 +243,8 @@ export function ReleaseList({ result, movie, filter, setFilter, order, setOrder,
       );
     })}
     {foldLowSource && Object.entries(foldedSourceTypes).map(([kind, label]) => {
-      const rows = filter === "bd" && kind === "cam"
-        ? bdFoldedCam
+      const rows = filter === "bd"
+        ? bdFolded.filter(r => r.type === kind)
         : candidates.filter(r => r.type === kind);
       return rows.length > 0 && (
         <details className="release-fold" key={result.id + ":type:" + kind}

@@ -39,6 +39,7 @@ from .core import (
     token,
 )
 from .ledger import classify_source_text
+from .movie_parts import tails
 from .naming import LEGACY_NAMING, configured_naming
 from .plan_summary import describe_tracks
 from .publish import _path_key, source_roots
@@ -1238,6 +1239,9 @@ def inspect(data_dir, config: dict, collection: dict) -> dict:
     folder_video_cache: dict[str, list[str]] = {}
     for ep_key in target_order:
         files = list(candidates_by_key.get(ep_key, {}).values())
+        # 一集分成几段时，后面几段不是另一个版本。
+        segments = tails(files)
+        files = [f for f in files if f not in segments]
         if len(files) < 2:
             continue
         group, hashed, cached = _classify_group(

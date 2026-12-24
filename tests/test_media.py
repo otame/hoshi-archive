@@ -28,6 +28,7 @@ from backend.media.core import (
     probe,
     stamp,
 )
+from backend.media.subtitle_only import labelled_copy
 from backend.media.subtitles import allowed, inspect_text
 
 pytestmark = pytest.mark.integration
@@ -1095,6 +1096,12 @@ def test_a09_untitled_chinese_tracks_are_told_apart_by_their_dialogue(library, t
     # 封装没写语言的那条，对白认得出来，但播放器不会显示成中文，要提醒。
     assert "player_note" not in row["candidates"][0]
     assert "内封轨 2" in row["candidates"][1]["player_note"]
+    # 可以另存成带中文标记的外挂，视频不改动。
+    before = Path(episode["path"]).read_bytes()
+    dest, raw = labelled_copy(episode["path"], row["candidates"][1], Path(row["destination"]), config)
+    assert dest.name == Path(row["destination"]).stem + ".zh.srt"
+    assert raw.decode("utf-8").count(texts["hant"]) == 30
+    assert Path(episode["path"]).read_bytes() == before
     assert [(t["language"], t["purpose"], t["language_source"]) for t in row["candidates"]] == [
         ("zh-Hans", "dialogue", "content"), ("zh-Hant", "dialogue", "content"),
     ]

@@ -67,9 +67,6 @@ export function ReleaseDock({
           {chosen.type === "cam" && (
             <small className="release-match-warning">影院拍摄版本，非正式网络版或影碟版，请确认后再下载</small>
           )}
-          {chosen.type === "audio" && (
-            <small className="release-match-warning">原声或主题曲音频包，不含电影正片，请确认后再下载</small>
-          )}
           {range && (
             <PackRange targets={range.targets} occupied={range.occupied} state={range.state} disabled={disabled}
               fixed={range.fixed}

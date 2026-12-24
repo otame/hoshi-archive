@@ -534,7 +534,11 @@ def test_previews_wait_in_line_once_per_order_while_the_library_is_busy(tmp_path
         listed = client.get("/api/collections")
         assert "decisions" not in listed.json()["items"][0]
         parts = [p.split(";")[0] for p in listed.headers["server-timing"].split(", ")]
-        assert parts == ["queue", "read", "assemble", "json"]
+        assert parts == ["queue", "read", "entries", "posters", "json"]
+        opened = client.get(f"/api/collections/{first}").headers["server-timing"]
+        assert [p.split(";")[0] for p in opened.split(", ")] == [
+            "queue", "read", "transfers", "tiers", "readiness", "status", "siblings", "history", "json",
+        ]
         release.set()
         worker.join()
         for url, task in zip(urls, (one["task"], two["task"])):

@@ -38,7 +38,7 @@ def _assigns_a_run(data):
 
 
 def _assign_each_file(c, d, keys, data):
-    from ..media.decisions import record_mappings
+    from ..media.decisions import record_mappings, record_parts
     from ..media.media_review import validate_consecutive_range
 
     chosen = data["mappings"]
@@ -58,9 +58,16 @@ def _assign_each_file(c, d, keys, data):
         raise HTTPException(422, "请指定该单内的目标集")
     for ks in chosen.values():
         validate_consecutive_range(ks, targets_by_key)
-    if len(set(wanted)) != len(wanted):
+    parts = data.get("parts") or {}
+    if parts and any(t["key"] == "movie" for t in c["targets"]):
+        raise HTTPException(422, "分段只用于剧集")
+    for key, files in parts.items():
+        if len(files) < 2 or sorted(files) != sorted(f for f, ks in chosen.items() if ks == [key]):
+            raise HTTPException(422, f"{key} 的分段和所选文件对不上，请重新核对")
+    if any(wanted.count(k) > 1 and k not in parts for k in wanted):
         raise HTTPException(422, "有两个文件指定了同一集，请重新核对")
     record_mappings(d, chosen, extras)
+    record_parts(d, parts)
 
 
 def _assign_a_run(c, d, data):
@@ -172,6 +179,7 @@ class Decisions:
     def decide(self, cid, action, data):
         from ..media.core import source_matches, stamp, token
         from ..media.decisions import (
+            forget_parts,
             record_hardsub,
             record_subtitle,
             record_subtitle_swap,
@@ -258,6 +266,7 @@ class Decisions:
                 and all(isinstance(k, str) for k in data["keys"])
                 and set(data["keys"]) <= keys
             ):
+                forget_parts(d, [data["relative"]])
                 d.setdefault("mappings", {})[data["relative"]] = data["keys"]
             elif action == "resequence" and _assigns_each_file(data):
                 _assign_each_file(c, d, keys, data)

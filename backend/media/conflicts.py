@@ -223,7 +223,11 @@ def library_files(data_dir, config, collection, plan):
     videos = {f["key"]: f for f in plan["files"] if f["kind"] == "video"}
     rows = {r["key"]: r for r in plan["rows"]}
     going = {p: r for f in videos.values() for r in f.get("replaces") or () for p in r["files"]}
-    in_use = {_path_key(Path(p)) for f in videos.values() for p in (f["source"], f["destination"])}
+    in_use = {
+        _path_key(Path(p))
+        for f in plan["files"] if f["kind"] in {"video", "part"}
+        for p in (f["source"], f["destination"])
+    }
     siblings, root = sibling_collections(data_dir, collection), library_root(config, collection)
     visible = {_path_key(Path(p)) for p in collection.get("plex_files") or ()}
     listings, found = {}, {}

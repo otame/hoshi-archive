@@ -7,7 +7,7 @@ from threading import Event, Lock
 from ..background import BackgroundService
 from . import cloud_jobs, controls, service
 from .commands import command, protect_links
-from .store import db, load
+from .store import db, dumps, load
 from .torrents import TransferError
 
 # 下载器连不上时的重试间隔：5、10、20、40、60 秒。
@@ -177,7 +177,7 @@ class Commands(_Worker):
             pending = {tid: r for tid, r in pending.items() if r["client"] == client}
             # 放行前需再查已选文件。共用清单线程池，慢请求不能挡住其他集的提交和放行。
             for tid, row in list(pending.items()):
-                if row["action"] != "start" or row["status"] == "queued":
+                if row["action"] not in ("start", "files") or row["status"] == "queued":
                     continue
                 del pending[tid]
                 if self.stopped.is_set():
@@ -218,14 +218,20 @@ class Commands(_Worker):
         return 0 if len(pending) > len(batch) else min(5, self.library.control_delay())
 
     def _release(self, tid, cfg, remote_hash):
-        from .review import _manifest
+        from .review import _manifest, skipped_names
 
         try:
+            with db(self.root, self.mode) as conn:
+                row = conn.execute(
+                    "SELECT manifest FROM transfer_observations WHERE transfer_id=?", (tid,)
+                ).fetchone()
             if self.stopped.is_set() or cfg != self.library.config():
                 return
             with self.owner.login.watch(cfg):
                 qb = service.QBittorrent(cfg)
-                files = _manifest(qb.files(remote_hash), ready=False)
+                files = _manifest(
+                    qb.files(remote_hash), ready=False, skipped=skipped_names(row and row[0])
+                )
             with command(self.library, tid), protect_links(self.library, tid):
                 self._execute(tid, cfg, qb, qb.torrents(), selection=(remote_hash, files))
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
@@ -246,7 +252,7 @@ class Commands(_Worker):
         row = next((r for r in rows if self.library.runnable(r["collection"])), None)
         if not row or row["client"] != service.client_key(cfg) or row["cloud_phase"] in cloud_jobs.LOCKED:
             return
-        releasing = row["status"] != "queued" and action is not None and action[0] == "start"
+        releasing = row["status"] != "queued" and action is not None and action[0] in ("start", "files")
         if releasing != (selection is not None):
             return  # 排队期间指令已变，留给下一轮。
         collection = self.library.collection(row["collection"])
@@ -270,12 +276,19 @@ class Commands(_Worker):
         if not action or not action[0] or row["status"] in ("retiring", "retired"):
             return
         remote = controls.owned_remote(row, torrents)
-        if (len(rows) != 1 or not remote or remote["hash"] != row["remote_hash"]
+        if (len(rows) != 1 and action[0] != "files" or not remote or remote["hash"] != row["remote_hash"]
                 or row["sync_error"] or not self.library.runnable(row["collection"])):
             self._clear_action(tid)
             return
         found = service._read_remote(remote)
         status, _ = service._classify_state(found.state, found.progress)
+        if action[0] == "files":
+            if selection[0] == found.hash:
+                self._select_files(tid, rows, qb, found, selection[1])
+            with db(self.root, self.mode) as conn:  # 按新的选择立即再核对，通过后才放行。
+                conn.execute("UPDATE transfer_observations SET action=NULL,review_due=0 WHERE transfer_id=?", (tid,))
+            self.owner.review.wake_event.set()
+            return
         ready = action[0] == "stop_ready"
         if ready:
             retained = self.library.store.one(
@@ -327,6 +340,26 @@ class Commands(_Worker):
                            VALUES(?,?,'requested',?)""", (row["collection"], tid, requested),
                     )
         self._clear_action(tid)
+
+    def _select_files(self, tid, rows, qb, found, files):
+        """不入库的视频设为不下载；后来又要收的改回来。用户自己取消的文件不动。"""
+        from .review import file_changes
+
+        status, _ = service._classify_state(found.state, found.progress)
+        drop, restore = file_changes(self.library, rows, files, status)
+        if not drop and not restore:
+            return
+        names = {f["name"] for f in drop}
+        marked = [{**f, "skipped": 1} if f["name"] in names else f for f in files]
+        with db(self.root, self.mode) as conn:
+            # 先记下再改：中途断掉时，优先级没变的文件下次核对会当作还没略过。
+            conn.execute("UPDATE transfer_observations SET manifest=? WHERE transfer_id=?",
+                         (dumps(marked), tid))
+            if restore and found.state.startswith(("stopped", "paused")) and len(rows) == 1:
+                # 下载完停着的任务要重新启动，核对通过后由 start 指令放行。
+                conn.execute("INSERT OR IGNORE INTO season_metadata_holds VALUES(?)", (tid,))
+        qb.set_file_priority(found.hash, [f["index"] for f in drop], 0)
+        qb.set_file_priority(found.hash, [f["index"] for f in restore], 1)
 
     def _clear_action(self, tid, *, retry=False):
         with db(self.root, self.mode) as conn:

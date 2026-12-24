@@ -8,7 +8,7 @@ import { extraKinds } from "../collections/extraKinds";
 import { bytes } from "../lib/format";
 import { WebOffset } from "./WebReleases";
 import {
-  coverageSummary, fileStates, missingKeys, scopeReady, sourceNumber, subtitleSummary, targetText, unaired,
+  chosenKey, coverageSummary, fileStates, joinParts, missingKeys, scopeReady, sourceNumber, subtitleSummary, targetText, unaired,
   wholeScope,  type PackScope, type ScopeTarget,
 } from "./packScope";
 
@@ -32,7 +32,7 @@ export function usePackScope(initial: PackScope = wholeScope, known: PackCoverag
       // 不再收的集，之前指定给它的文件要重新定。
       if (next.keys)
         merged.files = Object.fromEntries(
-          Object.entries(merged.files).filter(([, key]) => !key || merged.keys.includes(key)),
+          Object.entries(merged.files).filter(([, key]) => !key || merged.keys.includes(chosenKey(key))),
         );
       setScope(merged);
       setStale(true);
@@ -84,6 +84,8 @@ export function PackFiles({ state, targets, disabled }: {
   const movie = targets.length === 1 && targets[0].key === "movie";
   const rest = check.files.filter(f =>
     ["outside", "unknown"].includes(f.state) && scope.files[f.relative] === undefined);
+  const doubled = [...new Set(check.files
+    .filter(f => f.state === "duplicate" && f.keys.length === 1).map(f => f.keys[0]))];
   const suggested = check.suggested_offset;
   const bonusFiles = check.bonus_files || [];
   function assign(path: string, value: string) {
@@ -111,7 +113,10 @@ export function PackFiles({ state, targets, disabled }: {
           整包 {bytes(check.sizes.total)}，会下载 {bytes(check.sizes.download)}，入库视频{" "}
           {bytes(check.sizes.library)}。
           {check.sizes.unused_videos > 0 &&
-            `另有 ${check.sizes.unused_videos} 个视频（${bytes(check.sizes.unused_bytes)}）不入库，也会一起下载，清理下载源时删除。`}
+            `另有 ${check.sizes.unused_videos} 个视频（${bytes(check.sizes.unused_bytes)}）不入库，` +
+            (check.sizes.partial
+              ? "在 qB 里设为不下载；以后改选范围可以再收回来。"
+              : "115 不能只取一部分文件，会一起下载。")}
         </p>
       )}
       {"subtitle_files" in check && check.subtitle_files && <PackSubtitles found={check.subtitle_files} />}
@@ -128,6 +133,14 @@ export function PackFiles({ state, targets, disabled }: {
           files: { ...scope.files, ...Object.fromEntries(rest.map(f => [f.relative, ""])) },
         })}>其余 {rest.length} 个文件都不入库</button>
       )}
+      {!movie && !stale && doubled.map(key => (
+        <p className="inline" key={key}>
+          {key} 有不止一个文件。是同一集拆开的几段时，可以按文件名顺序接成一集。
+          <button type="button" disabled={disabled} onClick={() => change({
+            files: { ...scope.files, ...joinParts(check.files, key) },
+          })}>{key} 是连续的几段</button>
+        </p>
+      ))}
       {check.files.length > 0 && <div className="pack-file-list" role="list" aria-label="清单里的视频">
         {check.files.map(f => {
           const chosen = scope.files[f.relative];
@@ -142,14 +155,16 @@ export function PackFiles({ state, targets, disabled }: {
                 </button>
               ) : (
                 <select aria-label={f.relative + " 对应集号"} disabled={disabled}
-                  value={chosen === undefined ? AUTO : chosen || IGNORE}
+                  value={chosen === undefined ? AUTO : chosenKey(chosen) || IGNORE}
                   onChange={e => assign(f.relative, e.target.value)}>
                   <option value={AUTO}>{f.keys.length && !f.confirmed ? "按文件名 · " + f.keys.join("、") : "按文件名"}</option>
                   {targets.map(t => <option key={t.key} value={t.key}>{targetText(t)}</option>)}
                   <option value={IGNORE}>不入库</option>
                 </select>
               )}
-              <small className={stale ? "" : "is-" + f.state}>{stale ? "待重新核对" : fileStates[f.state]}</small>
+              <small className={stale ? "" : "is-" + f.state}>{stale
+                ? "待重新核对"
+                : f.part && f.state === "match" ? `第 ${f.part} 段` : fileStates[f.state]}</small>
             </div>
           );
         })}

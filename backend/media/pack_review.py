@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from ..bd_structure import fold_title, titles_of
 from ..orders import follows_broadcast
 from ..release_groups import credited_groups
-from ..release_titles import release_revision, year_conflict_detail
+from ..release_titles import MOVIE, names_work, release_revision, year_conflict_detail
 from ..transfers.season_pack import bonus_material, seasons_in
 from .arc_mapping import map_subtitle_pack, subtitle_title_conflict
 from .core import PASSWORD_CODES, MediaError, infer_keys, source_keys, token
@@ -221,6 +221,189 @@ def _prefer_same_name(item, key, row):
         item["review_reason"] = (
             f"和 {key} 的原文件同名，但字幕到 {clock(item['end'])} 就结束了，片长 {clock(duration)}"
         )
+
+
+#: 目录名里不算作品名的说法：语言、格式、画质、碟片和特典分类。
+_PLAIN_FOLDER = re.compile(
+    r"(?<![a-z0-9])(?:tv|movies?|bd|dvd|web|(?:bd|dvd|web)-?(?:rip|box|subs?)|sps?|ova|oad|ona|specials?|extras?|bonus|menu|nc(?:op|ed)|"
+    r"op|ed|pv|cm|subs?|subtitles?|fonts?|ass|ssa|srt|sup|vtt|chs|cht|sc|tc|gb|big5|jpn?|chi|eng?|zh|han[st]|"
+    r"s(?:eason)?[ ._-]*\d+|vol(?:ume)?[ ._-]*\d+|dis[ck][ ._-]*\d*|\d+(?:[pi]|bit)?|\d+x\d+|[xh]\.?26[45]|hevc|avc|flac|aac)"
+    r"(?![a-z0-9])|[简簡繁]?[体體]?[中日双雙]?[语語]?字幕[包组組]?|[简簡繁][体體中日]?|[中日双雙][语語字]|"
+    r"特[典别別][篇编]?|番外[篇编]?|小[剧劇][场場]|正[片篇]|[剧劇][场場]版|第\s*\w{1,3}\s*[季期卷碟]|字[体體]",
+    re.I,
+)
+#: 「超时空要塞 7」：名字后面只多一个序号，说的是续作。
+_SEQUEL_TAIL = re.compile(r"(?<=[^\W\d_])[\W_]*(?:[2-9]|[1-9]\d|II|III|IV|VI{0,3}|IX|X)$", re.I)
+
+
+def _lead(stem):
+    """文件名开头括号里的发布组。"""
+    found = re.match(r"\s*[\[【]([^\]】]+)[\]】]", unicodedata.normalize("NFKC", stem))
+    return fold_title(found[1]) if found else None
+
+
+def _titled(part, group=None):
+    """目录名或文件名里像作品名的那一段；只有语言、画质、分类和组名时为空。括号外的优先。"""
+    part = unicodedata.normalize("NFKC", part)
+    inside = re.findall(r"[\[【(]([^\[\]【】()]*)[\]】)]", part)
+    outside = re.split(r"[\[【(][^\[\]【】()]*[\]】)]", part)
+    for piece in (*outside, *inside):
+        if fold_title(piece) != group and len(
+            re.findall(r"[^\W\d_]", _PLAIN_FOLDER.sub(" ", piece))
+        ) >= 2:
+            return piece.replace("_", " ").strip(" -.[]")
+    return ""
+
+
+def _folder_work(folder, work, group=None):
+    """这个目录说的是不是片单的作品：``(是, 目录里写的作品名)``；看不出来时为 ``(None, "")``。"""
+    for part in reversed(PurePosixPath(folder).parts):
+        title = _titled(part, group)
+        if names_work(part, work):
+            return True, title or part
+        if title:
+            return False, title
+    return None, ""
+
+
+def _other_works(items, collection, arcs):
+    """系列包里不属于片单作品的那些：``{字幕: 目录里写的作品名}``。
+
+    只在包里有目录或文件明确写着片单的作品，另一个目录和里面的文件都写着别的名字，
+    而且按编号会和片单抢集号时才算。片名带篇章的多季作品由 arc_mapping 处理。
+    """
+    targets = collection.get("targets") or ()
+    work = collection.get("work") or {}
+    if work.get("kind") != "tv" or {t.get("season") for t in targets} != {1}:
+        return {}
+    folders = defaultdict(list)
+    for item in items:
+        label = unicodedata.normalize("NFKC", item["label"]).replace("\\", "/")
+        path = PurePosixPath(label)
+        folders[path.parent.as_posix()].append((item, path.stem))
+    if len(folders) < 2:
+        return {}
+    own, exact, others, titles = set(), False, {}, {}
+    for folder, members in folders.items():
+        leads = {_lead(stem) for _, stem in members}
+        same, title = titles[folder] = _folder_work(folder, work, leads.pop() if len(leads) == 1 else None)
+        if same or any(names_work(stem, work) for _, stem in members):
+            own.add(folder)
+            exact |= not _SEQUEL_TAIL.search(title)
+        elif title and all(_titled(stem, _lead(stem)) for _, stem in members):
+            others[folder] = title
+    if exact:
+        # 有一个目录正好是这部作品，「作品名 7」就是另一部，不是第 7 季。
+        for folder in list(own):
+            _, title = titles[folder]
+            if _SEQUEL_TAIL.search(title) and not any(
+                fold_title(title) == fold_title(name) for name in titles_of(work)
+            ):
+                own.discard(folder)
+                others[folder] = title
+    if not own or not others:
+        return {}
+
+    def numbers(folder):
+        return {n for item, _ in folders[folder] if (n := numbered_member(item["label"])) is not None}
+
+    known = {t.get("episode") for t in targets}
+    inside = set().union(*map(numbers, own))
+    outside = set().union(*map(numbers, others))
+    if not (inside & outside or outside - known or not inside):
+        return {}  # 集号接着往下排，可能是同一部作品分目录放。
+    return {
+        item["id"]: title
+        for folder, title in others.items() for item, _ in folders[folder]
+        if not (arcs.get(item["id"]) or ("",))[0]
+    }
+
+
+def _ova_series(items, archive, collection):
+    """片单的作品本身就是一套 OVA：文件写 OVA 01–04，正好是片单的全部几集。
+
+    正片旁边附送的 OVA 数量对不上整季，或者同一个包里另有普通集号，仍按特典处理。
+    """
+    targets = collection.get("targets") or ()
+    work = collection.get("work") or {}
+    seasons = {t.get("season") for t in targets}
+    if work.get("kind") != "tv" or len(seasons) != 1 or 0 in seasons or len(targets) < 2:
+        return {}
+    keys = {t.get("episode"): t["key"] for t in targets}
+    found, numbers = {}, set()
+    for item in items:
+        label = unicodedata.normalize("NFKC", item["label"]).replace("\\", "/")
+        leaf = PurePosixPath(label).name
+        if numbered_member(leaf) is not None or infer_keys(leaf)[0]:
+            return {}
+        named = {int(n) for n in _OVA_NUMBER.findall(leaf)}
+        if len(named) == 1 and (
+            names_work(PurePosixPath(leaf).stem, work) or _folder_work(PurePosixPath(label).parent, work)[0]
+            or names_work(archive, work)
+        ):
+            numbers |= named
+            found[item["id"]] = keys.get(named.pop())
+    return found if numbers == set(keys) else {}
+
+
+_OVA_NUMBER = re.compile(r"(?<![a-z])(?:OVA|OAD)[\s._\[\](-]*0*(\d{1,2})(?!\d)", re.I)
+
+
+def _shifted_specials(items, archive, rows, targets):
+    """后几季的 SP 各自从 01 编号，集表却把各季的特别篇接着往下排（第二季 SP01 是 S00E09）。
+
+    同一组字幕挪过去以后，每集片长都比最后一句对白多出几乎一样的时间，而且只有一处
+    这样，才给出集号。发行顺序仍可能和集表不同，所以留给用户核对。
+    """
+    order = sorted((t["episode"], key) for key, t in targets.items() if t.get("season") == 0)
+    lengths = {}
+    for episode, key in order:
+        try:
+            lengths[episode] = float((rows.get(key) or {}).get("duration_seconds") or 0)
+        except (TypeError, ValueError):
+            continue
+    runs = defaultdict(dict)
+    for item in items:
+        leaf = PurePosixPath(unicodedata.normalize("NFKC", item["label"]).replace("\\", "/")).name
+        numbers = {int(n) for n in _SPECIAL_NUMBER.findall(leaf)}
+        if len(numbers) != 1 or item["hint"] or item.get("same_name") or infer_keys(item["label"])[0]:
+            continue
+        run = runs[item.get("folder") or "", item["language"]]
+        # 同一编号有两份时分不清哪份是哪份，整组不推算。
+        n = numbers.pop()
+        run[n] = None if n in run else item
+    for run in runs.values():
+        whole = None not in run.values()
+        seasons = set().union(*(
+            seasons_in(unicodedata.normalize("NFKC", text))
+            for text in (archive, *(i["label"] for i in run.values() if i))
+        ))
+        fits = []
+        for shift in range(-min(run) + 1, max(lengths, default=0)) if whole and len(run) >= 3 else ():
+            gaps = [
+                lengths.get(n + shift, 0) - item["end"] if lengths.get(n + shift) else None
+                for n, item in run.items()
+            ]
+            if None not in gaps and min(gaps) > -3 and max(gaps) - min(gaps) <= 5 and all(
+                item["end"] >= 0.5 * lengths[n + shift] for n, item in run.items()
+            ):
+                fits.append((shift, sum(gaps) / len(gaps)))
+        season = seasons.pop() if len(seasons) == 1 else None
+        for n, item in run.items():
+            if not item or item["review_reason"] not in ("", *_SEASON_REASONS):
+                continue
+            named = f"第 {season} 季的 SP{n:02d}" if season else f"SP{n:02d}"
+            if len(fits) == 1 and fits[0][0]:
+                shift, gap = fits[0]
+                key = f"S00E{n + shift:02d}"
+                item.update(hint=key, review_reason=(
+                    f"{named} 按片长对应 {key}：这一组往{'后' if shift > 0 else '前'}挪 {abs(shift)} 集，"
+                    f"每集片长都比最后一句对白多约 {gap:.0f} 秒。请核对内容后选用"
+                ))
+            elif season and season > 1:
+                item["review_reason"] = (
+                    f"{named}：集表把各季的特别篇接在一起编号，不一定是 S00E{n:02d}，请核对内容后指定"
+                )
 
 
 def _drop_regular_numbers(items, rows):
@@ -586,8 +769,14 @@ def _build_groups(items, collection, current_rows, decisions):
         duplicate_keys: dict[str, list[str]] = {}
         assignments: dict[str, str] = {}
         overrun_keys: list[str] = []
+        left_out: list[str] = []
         for k in covered_keys:
             entries = by_key[k]
+            # 同名分段的 01、02 里只有一份装得进片长时，另一份不算同一集的另一个版本。
+            fitting = [e for e in entries if _state(e, current_rows.get(k, {})) not in {"body", "review"}]
+            if fitting and len(fitting) < len(entries):
+                left_out.append(k)
+                entries = fitting
             unique_hashes = {e["sha256"] for e in entries}
             if len(unique_hashes) > 1:
                 duplicate_keys[k] = [e["id"] for e in entries]
@@ -604,6 +793,8 @@ def _build_groups(items, collection, current_rows, decisions):
             conflicts.append(f"缺 {len(missing_keys)} 集（{'、'.join(missing_keys[:5])}{'…' if len(missing_keys) > 5 else ''}），不跨目录填补")
         if duplicate_keys:
             conflicts.append(f"{len(duplicate_keys)} 集存在同号多版本/修订冲突（{'、'.join(list(duplicate_keys)[:5])}）")
+        if left_out:
+            conflicts.append(f"{len(left_out)} 集另有对白超出片长的字幕，已排除（{'、'.join(left_out[:5])}）")
         if overrun_keys:
             conflicts.append(f"{len(overrun_keys)} 集存在时长或对白异常，请确认前核对")
         groups.append(
@@ -643,8 +834,14 @@ def make_draft(library, collection, name, result):
     arc_hints = map_subtitle_pack(result["items"], collection)
     targets_by_key = {t["key"]: t for t in collection.get("targets") or ()}
     wanted_seasons = {t.get("season") for t in collection.get("targets") or ()}
-    own_bonus = _own_bonus(result["items"], collection)
-    pack_conflict = _pack_version_conflict(library, name, result["items"], collection)
+    others = _other_works(result["items"], collection, arc_hints)
+    # 系列包里其他作品的目录不参与判断：集数、年份和特典都只看写着这部作品的那些文件。
+    ours = [i for i in result["items"] if i["id"] not in others]
+    own_bonus = _own_bonus(ours, collection)
+    ova = _ova_series(ours, name, collection)
+    pack_conflict = _pack_version_conflict(
+        library, name, [i for i in ours if i["id"] not in ova], collection
+    )
     settled = settled_languages(pool(library.folder, collection), collection["decisions"])
     strict = (collection.get("policy") or {}).get("strict_simplified")
     known = None
@@ -660,9 +857,27 @@ def make_draft(library, collection, name, result):
             item.update(language=script, language_source="package")
         if item["language"] in ("und", "zh") and item.get("sha256") in settled:
             item.update(language=settled[item["sha256"]], language_source="inherited")
+        if other := others.get(item["id"]):
+            item.update(
+                hint=None, bonus=False, other_work=other, unavailable=_disallowed(item, collection.get("policy") or {}),
+                needs_language=False, review_reason=f"目录写的是「{other}」，不是当前片单的作品",
+            )
+            items.append(item)
+            continue
         item["hint"] = _episode_hint(item, collection)
         item["bonus"] = _is_bonus(item["label"], collection)
         item["review_reason"] = _review_reason(name, item["label"], collection, own_bonus)
+        if key := ova.get(item["id"]):
+            item.update(
+                hint=key, bonus=False, review_reason="",
+                match_note=f"这部作品就是 {len(targets_by_key)} 集 OVA，按 OVA 编号对应 {key}",
+            )
+        elif (
+            not item["hint"] and not item["review_reason"] and wanted_seasons != {0}
+            and (collection.get("work") or {}).get("kind") == "tv"
+            and MOVIE.search(PurePosixPath(item["label"].replace("\\", "/")).name)
+        ):
+            item.update(film=True, review_reason="文件写的是剧场版，不对应单集")
         if pack_conflict and pack_conflict.get("blocking") and not item["bonus"]:
             item["version_conflict"] = True
             if not item["review_reason"]:
@@ -708,6 +923,7 @@ def make_draft(library, collection, name, result):
         items.append(item)
     if wanted_seasons == {0}:
         _drop_regular_numbers(items, current_rows)
+        _shifted_specials(items, name, current_rows, targets_by_key)
         _doubt_plain_numbers(items, name, arc_hints, current_rows, targets_by_key)
     if not items:
         message = (
@@ -881,6 +1097,8 @@ def public(draft):
                     "review_reason",
                     "match_note",
                     "unavailable",
+                    "other_work",
+                    "film",
                     "folder",
                     "group",
                     "layout",

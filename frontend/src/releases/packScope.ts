@@ -50,6 +50,20 @@ export function targetText(target: ScopeTarget) {
 
 type PackFile = PackCoverage["files"][number];
 
+/** 集号后面带「#1」的是这一集的第 1 段。 */
+export function chosenKey(value: string) {
+  return value.split("#")[0];
+}
+
+/** 对到同一集的几个文件，按清单里的文件名顺序当作连续的几段。 */
+export function joinParts(files: PackFile[], key: string) {
+  return Object.fromEntries(files
+    .filter(f => f.state === "duplicate" && f.keys.length === 1 && f.keys[0] === key)
+    .map(f => f.relative)
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }))
+    .map((path, i) => [path, `${key}#${i + 1}`]));
+}
+
 export const fileStates: Record<PackFile["state"], string> = {
   match: "已对应",
   outside: "不在所选的集里",

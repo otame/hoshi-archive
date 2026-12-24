@@ -56,6 +56,10 @@ test("整包重排时可以给单个文件选集或忽略", async ({ page, reque
     await picks.nth(3).selectOption("S01E04");
     await expect(page.getByText(/S01E04 指定给了不止一个文件/)).toBeVisible();
     await expect(save).toBeDisabled();
+    // 说明是一集拆成的两段就能保存；改回去以后仍按重复处理。
+    await page.getByRole("button", { name: "它们是同一集的连续几段" }).click();
+    await expect(page.getByLabel("要重排的文件").getByText(/^第 [12] 段/)).toHaveCount(2);
+    await expect(save).toBeEnabled();
     await picks.nth(3).selectOption("");
     await save.click();
 
@@ -148,6 +152,13 @@ test("多个文件抢同一集时列出旁证，整包重排放在前面，保�
     await expect(page.locator(".ep-row").first()).toContainText("映射冲突");
     updating = false;
     await expect(strip).toHaveCount(0);
+    await page.getByRole("button", { name: /^S01E02/ }).click();
+    await page.getByRole("button", { name: "这些是同一集的连续 2 段" }).last().click();
+    const parts = ["tr:comicS01E02", "tr:S01E02"];
+    await expect.poll(() => sent[1]).toEqual({
+      action: "resequence", mappings: Object.fromEntries(parts.map((id) => [id, ["S01E02"]])),
+      extras: [], parts: { S01E02: parts },
+    });
   } finally {
     await request.delete("/api/collections/" + id).catch(() => {});
   }

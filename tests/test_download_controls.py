@@ -9,6 +9,7 @@ from test_bd_cleanup import setup as completed_download  # noqa: F401
 
 from backend.app import create_app
 from backend.clock import ManualClock
+from backend.library import Library
 from backend.media import ledger
 from backend.media.subtitles import database as operations_db
 from backend.transfers import controls, service
@@ -125,6 +126,13 @@ def test_live_progress_shared_control_and_remaining_files(setup, tmp_path):
     assert get(b)["download_progress"]["statuses"] == ["paused_remote"]
     (task,) = api.get(f"/api/collections/{b}/transfers").json()["items"]
     assert task["status"] == "paused_remote"
+    # 旧版本暂停后停在「正在下载」的记录，重启时改过来；还有别的片单在下的不动。
+    with service.db(lib.folder, "live") as conn:
+        conn.execute("UPDATE transfers SET status='downloading'")
+    controls.mark_paused(lib.folder, [b])
+    assert get(b)["download_progress"]["statuses"] == ["downloading"]
+    Library(lib.folder, "live").close()
+    assert get(b)["download_progress"]["statuses"] == ["paused_remote"]
     api.post(f"/api/collections/{b}/resume", headers={"X-Hoshi-Client": "browser"})
     assert "来自网页操作" in get(b)["history"][0]["detail"]
     assert "来自接口调用" in get(b)["history"][1]["detail"]

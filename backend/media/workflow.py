@@ -846,7 +846,8 @@ def _contending_options(ctx, options, installed, previous):
         v2_candidates = [
             o
             for o in options
-            if _qualifies_v2_swap(o, installed, ctx.allow_v2_replace, roots=ctx.roots)
+            # 修正版逐个文件替换；分段的单集要几段一起换，不走这条路。
+            if not o.get("segments") and _qualifies_v2_swap(o, installed, ctx.allow_v2_replace, roots=ctx.roots)
         ]
         if v2_candidates:
             return [max(v2_candidates, key=_option_revision)], True
@@ -1042,7 +1043,12 @@ def _chosen_episode(ctx, row, key, item, installed, previous, v2_swap, group_swa
         source=str(path),
         relative=item["relative"],
         mapping=item["reason"],
-        source_identity=token([item["asset_id"], str(path), ep.signature]),
+        source_identity=token(
+            [
+                item["asset_id"], str(path), ep.signature,
+                *([s["asset_id"], str(s["path"]), stamp(s["path"])] for s in item.get("segments") or ()),
+            ]
+        ),
     )
     return ep
 
@@ -1078,6 +1084,9 @@ def _episode_destination(ctx, ep, audio):
         )
     if ep.retired:
         dest = Path(previous["dest"])
+    elif ep.key != "movie":
+        # 从分段换成整集，或者反过来，文件名跟着变。
+        dest = movie_parts.named(dest, 1 if ep.item.get("segments") else None)
     return dest
 
 
@@ -1139,10 +1148,21 @@ def _plan_replacement(ctx, row, ep):
         for p in (ctx.decisions.get("preserved_files") or ())
         if isinstance(p, str) and p
     }
+    # 同一集的其余几段不是旧版本。
+    if ep.item.get("segments"):
+        segments = [
+            named for n, s in enumerate(ep.item["segments"], 2)
+            if (named := movie_parts.named(ep.dest, n, s["path"].suffix)).is_file()
+            and same_content(s["path"], named)
+        ]
+    else:
+        segments = movie_parts.on_disk(ep.installed, ep.dest) if ep.retired else []
+    segments = {_path_key(p) for p in segments}
     ep.replaces = [
         r
         for r in ctx.replaced_by(ep.key, ep.path, ep.dest)
-        if not (
+        if not (r.get("dest") and _path_key(Path(r["dest"])) in segments)
+        and not (
             preserved
             and (
                 (r.get("dest") and _path_key(Path(r["dest"])) in preserved)
@@ -1899,6 +1919,10 @@ def _plan_chosen_episode(ctx, row, ep, files, swaps):
     audio = _external_audio(row, ctx.audio_index.get(ep.path, []))
     ep.dest = _episode_destination(ctx, ep, audio)
     row["destination"] = str(ep.dest)
+    if ep.item.get("broken"):
+        raise MediaError(
+            "EPISODE_PART_MISSING", "这一集分成几个文件，还有一段没有下载好或没有指定，补齐后再入库"
+        )
     # H58：旧集号在 Plex 中被另一个单集 ID 占用时，无论 WEB/BD 均禁止按旧号覆盖或静默改名。
     renum_conflict = _plex_renumbered_occupant(ctx, ep)
     if renum_conflict is not None:
@@ -1977,7 +2001,12 @@ def _plan_chosen_episode(ctx, row, ep, files, swaps):
         swaps.append(_v2_swap(ctx, row, ep, subs))
         return
     parts = movie_parts.stored(ctx.decisions, ep.dest) if row["published"] else []
-    if parts:
+    if not parts and ep.retired and ep.key != "movie":
+        parts = movie_parts.on_disk(ep.installed, ep.dest)
+    if ep.item.get("segments"):
+        files.extend(_plan_companions(ctx, row, ep, subs))
+        files.extend(movie_parts.plan_segments(ctx, row, ep))
+    elif parts:
         _plan_parts(ctx, row, parts)
     else:
         files.extend(_plan_companions(ctx, row, ep, subs))
@@ -1988,15 +2017,16 @@ def _plan_chosen_episode(ctx, row, ep, files, swaps):
 
 
 def _plan_parts(ctx, row, parts):
-    """分段电影：每段都有中文字幕才算齐。整片的字幕对不上单独一段，不自动写入。"""
+    """分段的成品：每段都有中文字幕才算齐。整片的字幕对不上单独一段，不自动写入。"""
+    confirmed = row["key"] != "movie" and row["subtitle_satisfied"] and not row["subtitle"]
     gone = [p.name for p in parts if not p.is_file()]
     if gone:
-        raise MediaError("MOVIE_PART_MISSING", "分段电影少了一段：" + "、".join(gone))
+        raise MediaError("MOVIE_PART_MISSING", "分段的成品少了一段：" + "、".join(gone))
     row["parts"] = [
         {k: found[k] for k in ("name", "duration", "satisfied")}
         for found in (movie_parts.describe(p, ctx.config) for p in parts)
     ]
-    done = all(p["satisfied"] for p in row["parts"])
+    done = confirmed or all(p["satisfied"] for p in row["parts"])
     row["subtitle_satisfied"] = row["subtitle_published"] = done
 
 
@@ -2023,6 +2053,8 @@ def _plan_target(ctx, key, target, options, files, swaps):
         group_swap = False
         if not previous:
             options = _prefer_primary(ctx, options)
+    if previous and options and all(o.get("broken") for o in options):
+        options = []  # 下载源不全了，成品还在。
     if previous and not options:
         options = _library_fallback(ctx.root, key, previous)
     if not options:
@@ -2257,6 +2289,7 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         arc_plans=arc_plans,
     )
     audio_index = indexed_audio(assets, found, roots, collection, extra_videos=extra_videos)
+    found = movie_parts.fold(found)
     prior, retired = _publication_history(data_dir, cid)
     installed_versions = active_versions(data_dir, cid)
     transfer_meta = _unknown_tier_transfers(data_dir, installed_versions)

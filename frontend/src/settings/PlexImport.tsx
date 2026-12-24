@@ -445,6 +445,13 @@ function PairingPanel({
   );
 }
 
+const scanStages: Record<string, string> = {
+  plex: "正在查找这部作品的文件",
+  chapters: "正在核对正片引用的章节片段",
+  listing: "正在列出附加目录",
+  videos: "正在读取附加视频的片长、音轨和字幕",
+};
+
 /** H69/H70：扫描剧集或电影 Other 目录中的独立电影/独立剧集，支持预览、移动与一键撤销。 */
 function OtherExtractPanel({
   unit,
@@ -456,6 +463,9 @@ function OtherExtractPanel({
   onClose: () => void;
 }) {
   const [overview, setOverview] = useState<Data | null>(null);
+  const [scan, setScan] = useState<Data | null>(null);
+  // 每次打开或「重新扫描」是一个新的编号；取消以后为 0，不再去取进度。
+  const [attempt, setAttempt] = useState(1);
   const [rows, setRows] = useState<
     Record<
       string,
@@ -475,10 +485,22 @@ function OtherExtractPanel({
   const action = useAction();
 
   useEffect(() => {
+    if (!attempt) return;
+    const path = `/plex/import/other-videos?unit_id=${encodeURIComponent(unit.id)}`;
+    let open = true;
+    let running = false;
     void action.run(async () => {
-      const data = await api<Data>(
-        `/plex/import/other-videos?unit_id=${encodeURIComponent(unit.id)}`,
-      );
+      // 目录大或在网络盘上时要读一阵：服务器先返回进度，这里隔一会儿再取。
+      let data = await api<Data>(path);
+      while (open && data.state === "running") {
+        running = true;
+        setScan(data);
+        await new Promise((next) => setTimeout(next, 1000));
+        if (open) data = await api<Data>(path);
+      }
+      running = false;
+      if (!open) return;
+      setScan(null);
       setOverview(data);
       const init: typeof rows = {};
       for (const c of (data.candidates as Data[]) || []) {
@@ -493,8 +515,13 @@ function OtherExtractPanel({
       }
       setRows(init);
     });
+    return () => {
+      open = false;
+      setScan(null);
+      if (running) void api(path, "DELETE").catch(() => {});
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [unit.id]);
+  }, [unit.id, attempt]);
 
   const selectedItems = Object.entries(rows)
     .filter(([, cfg]) => cfg.selected && cfg.source_id.trim())
@@ -516,6 +543,19 @@ function OtherExtractPanel({
         </button>
       </div>
       {action.message && <Notice tone="error">{action.message}</Notice>}
+      {scan && (
+        <p className="muted" role="status">
+          {scanStages[scan.stage] || "正在扫描"}
+          {scan.total > 0 && `（${scan.done} / ${scan.total}）`}，已等 {Math.round(scan.elapsed)} 秒。只读，不改动文件。{" "}
+          <button type="button" className="textbtn" onClick={() => setAttempt(0)}>取消扫描</button>
+        </p>
+      )}
+      {!overview && (!attempt || (!!action.message && !action.busy)) && (
+        <p className="muted">
+          {!attempt && "已取消扫描，没有改动任何文件。"}{" "}
+          <button type="button" onClick={() => setAttempt(attempt + 1)}>重新扫描</button>
+        </p>
+      )}
       {undone && <Notice tone="ok">{undone.message}</Notice>}
       {applied && !undone && (
         <Notice tone="ok">

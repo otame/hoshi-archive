@@ -362,6 +362,23 @@ def _show_paused(con, ident):
     )
 
 
+def mark_paused(folder, paused):
+    """旧版本暂停的片单，下载记录还停在「正在下载」。启动时改过来；还有别的片单在用的不动。"""
+    from ..db import transfer_path
+
+    if not paused or not transfer_path(folder, "live").is_file():
+        return
+    paused = set(paused)
+    with db(folder, "live") as con:
+        users = {}
+        for ident, cid in con.execute("""SELECT t.id,l.collection FROM transfers t
+                JOIN links l ON l.transfer_id=t.id WHERE t.status='downloading'"""):
+            users.setdefault(ident, set()).add(cid)
+        for ident, owners in users.items():
+            if owners <= paused:
+                _show_paused(con, ident)
+
+
 def _forget(con, cid, ident, *, shared):
     """把下载从片单 cid 上摘下来；没有别的片单在用时，连这条下载记录一起删掉。"""
     for table in ("links", "intents", "season_pack_links"):

@@ -5919,6 +5919,24 @@
             "description": "resequence：逐个指定时用它代替 files 和 start，asset_id 对应到集；空列表表示忽略这个文件",
             "title": "Mappings"
           },
+          "parts": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "resequence：mappings 里有几个文件对应同一集、又是它的连续几段时，逐集写明播放顺序；没写明的重复对应不接受",
+            "title": "Parts"
+          },
           "relative": {
             "anyOf": [
               {
@@ -6730,10 +6748,34 @@
             "title": "Name",
             "type": "string"
           },
+          "relative": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "这一段的下载文件；已入库的成品没有",
+            "title": "Relative"
+          },
           "satisfied": {
             "description": "这一段已经有能用的中文字幕",
             "title": "Satisfied",
             "type": "boolean"
+          },
+          "subtitle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "给这一段选中的字幕",
+            "title": "Subtitle"
           }
         },
         "required": [
@@ -7753,6 +7795,18 @@
             "title": "Numbers",
             "type": "array"
           },
+          "part": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "一集由几个文件连续组成时，这是第几段",
+            "title": "Part"
+          },
           "recap": {
             "description": "小数集或总集篇",
             "title": "Recap",
@@ -7869,7 +7923,7 @@
       },
       "PackSizes": {
         "additionalProperties": true,
-        "description": "下单前的体积。没有选的文件也会随整个种子下载，再在清理下载源时删掉。",
+        "description": "下单前的体积。不入库的视频在 qB 里设为不下载；115 离线会取回整包。",
         "properties": {
           "download": {
             "description": "实际会下载的字节数",
@@ -7881,6 +7935,11 @@
             "title": "Library",
             "type": "integer"
           },
+          "partial": {
+            "description": "不入库的视频可以不下载",
+            "title": "Partial",
+            "type": "boolean"
+          },
           "total": {
             "description": "整个种子的字节数",
             "title": "Total",
@@ -7891,7 +7950,7 @@
             "type": "integer"
           },
           "unused_videos": {
-            "description": "会下载但不入库的视频有几个",
+            "description": "不入库的视频有几个",
             "title": "Unused Videos",
             "type": "integer"
           }
@@ -7900,6 +7959,7 @@
           "total",
           "download",
           "library",
+          "partial",
           "unused_videos",
           "unused_bytes"
         ],
@@ -11473,7 +11533,7 @@
                 "type": "null"
               }
             ],
-            "description": "分段电影的各段",
+            "description": "分段的电影或单集的各段，按播放顺序",
             "title": "Parts"
           },
           "published": {
@@ -12017,6 +12077,18 @@
             ],
             "description": "怎么对上的；manual 表示手动指定，film 表示是同一个下载里的另一部电影，extra 表示自动归入附加视频",
             "title": "Mapping"
+          },
+          "part": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "一集由几个文件连续组成时，这是第几段",
+            "title": "Part"
           },
           "relative": {
             "description": "下载目录里的相对路径",
@@ -16127,6 +16199,42 @@
           "path"
         ],
         "title": "SubtitleCopy",
+        "type": "object"
+      },
+      "SubtitleExport": {
+        "additionalProperties": true,
+        "description": "把没标语言的内封中文轨另存为带语言标记的外挂字幕，视频不动。",
+        "properties": {
+          "candidate_id": {
+            "description": "``candidates`` 里内封轨的 ID",
+            "title": "Candidate Id",
+            "type": "string"
+          },
+          "key": {
+            "description": "目标集，电影为 movie",
+            "title": "Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "candidate_id"
+        ],
+        "title": "SubtitleExport",
+        "type": "object"
+      },
+      "SubtitleExported": {
+        "additionalProperties": true,
+        "properties": {
+          "subtitle_relative": {
+            "title": "Subtitle Relative",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subtitle_relative"
+        ],
+        "title": "SubtitleExported",
         "type": "object"
       },
       "SubtitleFile": {
@@ -23379,6 +23487,56 @@
         "summary": "Subtitle Only Apply"
       }
     },
+    "/api/collections/{cid}/subtitle-only/export": {
+      "post": {
+        "description": "把一条没标语言的内封中文轨另存为带语言标记的外挂字幕。",
+        "operationId": "subtitle_export_api_collections__cid__subtitle_only_export_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubtitleExport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubtitleExported"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Subtitle Export"
+      }
+    },
     "/api/collections/{cid}/subtitle-only/parts": {
       "post": {
         "description": "给分段电影的几段各写一份字幕；任一段有冲突时都不写。",
@@ -25935,8 +26093,45 @@
       }
     },
     "/api/plex/import/other-videos": {
+      "delete": {
+        "description": "取消这部作品正在进行的附加目录扫描；只读操作，没有要还原的东西。",
+        "operationId": "other_videos_cancel_api_plex_import_other_videos_delete",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "unit_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Unit Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Other Videos Cancel"
+      },
       "get": {
-        "description": "H69/H70：扫描剧集或电影 Other 目录中未被 Plex 正篇引用的视频与同名字幕。",
+        "description": "H69/H70：扫描剧集或电影 Other 目录中未被 Plex 正篇引用的视频与同名字幕。\n\n几秒内读不完时返回 ``state: running`` 和进度，过一会儿用同一个地址再取。",
         "operationId": "other_videos_overview_api_plex_import_other_videos_get",
         "parameters": [
           {

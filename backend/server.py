@@ -14,6 +14,11 @@ import uvicorn
 from backend.logging_setup import configure_logging, set_secret_source
 from backend.selfupdate import restart
 
+# 后台整理、识别时线程一直在算，网页请求每读一行 SQLite 都要重新等 GIL，默认一次最多等 5 毫秒。
+# 三个线程同时在忙时，一次片单详情会从十几毫秒拖到好几秒；缩短到 0.5 毫秒后约 0.25 秒，
+# 后台只慢几个百分点。
+SWITCH_INTERVAL = 0.0005
+
 
 class SharedPortServer(uvicorn.Server):
     """Hand each socket to Uvicorn without consuming any of its HTTP or TLS bytes."""
@@ -151,6 +156,7 @@ def build_app():
 def main():
     # Before anything logs: Uvicorn gets log_config=None and writes through this handler.
     configure_logging()
+    sys.setswitchinterval(SWITCH_INTERVAL)
     port = int(os.environ.get("ANIMEBD_LISTEN_PORT", "8787"))
     host = os.environ.get("ANIMEBD_LISTEN_HOST", "0.0.0.0")
     config = uvicorn.Config(

@@ -156,9 +156,9 @@ def test_chosen_episodes_are_checked_file_by_file_before_download(tmp_path):
 
         wrong, body = check(paths, KEYS[1:6])
         assert not wrong["ok"] and wrong["missing"] == ["S01E05"] and wrong["subtitles"] == 1
-        # 没选的视频也会随整包下载，三种体积分开报（夹具里每个文件 1 字节）。
+        # 不入库的视频不下载，三种体积分开报（夹具里每个文件 1 字节）。
         assert wrong["sizes"] == {
-            "total": 8, "download": 8, "library": 3, "unused_videos": 4, "unused_bytes": 4,
+            "total": 8, "download": 4, "library": 3, "partial": True, "unused_videos": 4, "unused_bytes": 4,
         }
         assert [f["state"] for f in wrong["files"]] == [
             "match", "match", "duplicate", "duplicate", "match", "unknown", "outside",
@@ -175,6 +175,15 @@ def test_chosen_episodes_are_checked_file_by_file_before_download(tmp_path):
         assert api.post(endpoint, json=body).status_code == 422
         assert api.get(endpoint).json()["items"] == []
 
+        # 一集拆成两个文件：说明先后以后算同一集，段数不连着时仍然拦下。
+        halves = ["Show S01E02.mkv", "Show S01E03.mkv", "Show S01E04.mkv"]
+        for split, ok in (((1, 2), True), ((1, 3), False), ((2,), False)):
+            files = dict(zip(halves, (f"S01E02#{n}" for n in split)))
+            joined, body = check(halves, KEYS[1:2], files={**dict.fromkeys(halves, ""), **files})
+            assert joined["ok"] is ok, joined
+            assert [f.get("part") for f in joined["files"]][: len(split)] == list(split)
+            if not ok:
+                assert "分段" in joined["message"] and api.post(endpoint, json=body).status_code == 422
         fits, body = check(
             [f"Show S01E{n:02d}.mkv" for n in range(2, 8)], KEYS[1:6], files={"Show S01E07.mkv": ""}
         )
@@ -332,9 +341,13 @@ class FakeDownloader:
 
     def files(self, ident):
         return [
-            {"name": path, "priority": priority, "progress": 0.1}
-            for path, priority in self.paths
+            {"name": path, "priority": priority, "progress": 0.1, "index": index}
+            for index, (path, priority) in enumerate(self.paths)
         ]
+
+    def set_file_priority(self, ident, indexes, priority):
+        for index in indexes:
+            self.paths[index] = (self.paths[index][0], priority)
 
     def add(self, payload, tag):
         self.holds.append(payload.stop_at_metadata)
@@ -496,6 +509,26 @@ def test_incomplete_pack_continues_with_the_episodes_it_has(waiting):
     resumed = task.confirm(target_keys=["S01E01", "S01E03"])
     assert resumed["selected_keys"] == ["S01E01", "S01E03"]
     assert not resumed.get("coverage") and task.qb.calls == ["start"]
+
+
+@pytest.mark.integration
+def test_left_out_videos_are_not_downloaded_until_the_range_includes_them(waiting):
+    """只收几集时，qB 里只留要用的文件。改选以后收回来，用户自己取消的文件始终不动。"""
+    task = waiting([{"season": 1, "episode": n} for n in (1, 2, 3)])
+    names = [f"Show/Show S01E0{n}.mkv" for n in (1, 2, 3)]
+    task.files([*names, "Show/Sample.txt"])
+    task.qb.paths[3] = ("Show/Sample.txt", 0)
+
+    def wanted():
+        return [priority for _, priority in task.qb.paths]
+
+    task.confirm(target_keys=["S01E01"], files={names[1]: "", names[2]: ""})
+    assert wanted() == [1, 0, 0, 0]
+    listed = task.confirm(target_keys=["S01E01", "S01E03"], files={names[1]: ""})
+    assert wanted() == [1, 0, 1, 0]
+    assert listed["status"] not in ("pack_incomplete", "pack_review")
+    # 先改好文件再放行，不会先把不要的文件下载下来。
+    assert task.qb.calls.count("start") == 1
 
 
 @pytest.mark.integration
@@ -743,7 +776,7 @@ def test_dual_numbered_season_manifest_and_drift_check(tmp_path):
 
 
 @pytest.mark.integration
-def test_movie_manifest_rejects_audio_or_archive_and_groups_encoding_variants(tmp_path):
+def test_movie_manifest_rejects_audio_or_archive_and_groups_encoding_variants(tmp_path, monkeypatch):
     movie_ref = {"provider": "tmdb", "kind": "movie", "source_id": "900002"}
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
         order = api.post("/api/collections", json={"work_ref": movie_ref, "keys": ["movie"]}).json()
@@ -756,6 +789,13 @@ def test_movie_manifest_rejects_audio_or_archive_and_groups_encoding_variants(tm
             assert check["content_kind"] == "audio" and not check["ok"]
             refused = api.post(base, json=body)
             assert refused.status_code == 422 and refused.json()["detail"]["code"] == "NO_VIDEO_IN_PACK"
+
+        # 搜索结果里的磁力看不到清单，标题写明是主题曲的同样不提交。
+        found = {"title": "Moon Waltz 主題歌「Theme」[Hi-Res]"}, {
+            "source": "dmhy", "_download": "magnet:?xt=urn:btih:" + "c" * 40, "_hash": ""}
+        monkeypatch.setattr(service.search, "resolve_item", lambda *_: found)
+        refused = api.post(base, json={"release_id": "r", "origin_id": "o"})
+        assert refused.status_code == 422 and refused.json()["detail"]["code"] == "NO_VIDEO_IN_PACK"
 
         # 未解压压缩包提示待核且不直接提交。
         arc_body = {"torrent_base64": torrent("Moon Waltz 主题曲.zip", ["Theme.zip"], False)}

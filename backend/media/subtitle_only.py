@@ -46,6 +46,7 @@ from .subtitles import (
     TEXT,
     as_playable,
     database,
+    extract_track,
     inspect_text,
     language,
     overrun,
@@ -643,6 +644,61 @@ def apply_subtitle_only(
         "converted_from": meta.get("converted_from"),
         "repaired_head": bool(meta.get("repaired_head")),
     }
+
+
+def labelled_copy(source, candidate, video, config):
+    """把一条内封文本轨写成带语言标记的外挂：``(位置, 内容)``。视频本身不动，做种不受影响。"""
+    if (
+        candidate.get("source") != "embedded" or candidate.get("bitmap")
+        or not str(candidate.get("language") or "").startswith("zh")
+    ):
+        raise HTTPException(422, "只能导出内封的中文文本字幕")
+    try:
+        ext, raw = extract_track(
+            source, int(str(candidate["id"]).removeprefix("track:")), candidate.get("format"), config
+        )
+        inspect_text("track" + ext, raw)
+    except (MediaError, ValueError) as exc:
+        raise HTTPException(422, getattr(exc, "message", "读不出这条内封字幕")) from exc
+    return video.with_name(video.stem + _suffix("track" + ext, candidate["language"])), raw
+
+
+def export_track(library, cid, key, candidate_id):
+    """内封轨没写语言时，在视频旁边写一份带中文标记的同一字幕，Plex 就能认出来。"""
+    c = library.collection(cid)
+    if c["cancelled"] or c.get("state") != "active":
+        raise HTTPException(409, "请先恢复片单")
+    row = next((r for r in c["report"].get("rows") or () if r["key"] == key), {})
+    item = next((o for o in row.get("candidates") or () if o["id"] == candidate_id), None)
+    if item is None:
+        raise HTTPException(409, "这条字幕已经变化，请刷新后再看")
+    if not row.get("published"):
+        raise HTTPException(409, "这一集还没有入库，入库以后才能导出")
+    config = library._config_for(c)
+    root = library_root(config, c)
+    # 候选里的轨道号是核对时那个文件的：源文件还在就从源文件读，清理以后就是成品本身。
+    video, source = confined(row["destination"], [root]), Path(row["source"])
+    if not video.is_file() or not source.is_file():
+        raise HTTPException(409, "视频文件已经变化，请刷新后再看")
+    dest, raw = labelled_copy(source, item, video, config)
+    with library.guard:
+        now_row = next((r for r in library.collection(cid)["report"].get("rows") or () if r["key"] == key), {})
+        if any(now_row.get(k) != row.get(k) for k in ("destination", "source_identity")):
+            raise HTTPException(409, "片单刚刚有变化，请刷新后再导出")
+        _write_sidecar(library.folder, root, dest, raw)
+        now = library.utcnow()
+        with library.store.tx() as run:
+            library.log(
+                run, cid, "subtitle_only",
+                f"已把 {key} 的内封字幕导出为 {dest.name}（未改动视频）", now=now,
+            )
+            run(
+                "UPDATE collections SET media_revision=media_revision+1,next_run=0,updated=? WHERE id=?",
+                (now, cid),
+            )
+        library.changed.set()
+    request_scan(library, root, video)
+    return {"subtitle_relative": dest.relative_to(root).as_posix()}
 
 
 def repair_sidecar(library, cid, *, video_path, name):

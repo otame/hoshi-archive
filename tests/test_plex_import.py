@@ -416,6 +416,10 @@ def test_web_seasons_in_the_tracking_folder_wait_for_a_bd(tmp_path):
             ],
         },
     ]
+    # 第 4 集分成两个文件，Plex 列为一集两部件：登记第一段，第二段跟着它，不算重复版本。
+    split = [_video(web / f"Misaki - S01E04 - pt{n}.mkv", f"pt{n}") for n in (1, 2)]
+    (web / "[LoliHouse] Misaki S01E04.mkv").unlink()
+    sections[1]["episodes"][3]["Media"] = [{"Part": [{"exists": 1, "file": str(p)} for p in split]}]
     with fake_plex(sections) as base:
         _connect(
             client,
@@ -428,7 +432,7 @@ def test_web_seasons_in_the_tracking_folder_wait_for_a_bd(tmp_path):
         assert {u["status"] for u in units.values()} == {"ready"}
         before = _tree(tv, tracking)
         job = _adopt(client, list(units))
-        assert (job["imported"], job["episodes"]) == (2, 10)
+        assert (job["imported"], job["episodes"]) == (2, 10), job["skipped"]
         assert [s["id"] for s in job["skipped"]] == ["25:tmdb:tv:900023:1"]
         assert "已经有这一季" in job["skipped"][0]["reason"]
         _drain(library, rounds=8)
@@ -444,7 +448,9 @@ def test_web_seasons_in_the_tracking_folder_wait_for_a_bd(tmp_path):
         # 一季 6 集里 Plex 只有 4 集：片单照整季建，缺的两集照实显示。
         assert (tracked["progress"]["published"], tracked["progress"]["total"]) == (4, 6)
         versions = ledger.active_versions(library.folder, tracked["id"])
-        assert {v["release_group"] for v in versions.values()} == {"LoliHouse"}
+        assert {versions[f"S01E0{n}"]["release_group"] for n in (1, 2, 3)} == {"LoliHouse"}
+        assert versions["S01E04"]["dest"] == str(split[0])
+        assert versions["S01E04"]["sidecars"] == [str(split[1])]
         watch = client.get(f"/api/collections/{tracked['id']}").json()["upgrade_watch"]
         assert watch["rule"] == "web"
 
@@ -1664,9 +1670,28 @@ def test_tv_other_standalone_movies_extract_with_same_day_ids_and_undo(tmp_path,
     _seed_plex(app, plex_works, [{"key": "1", "type": "show", "title": "Anime", "locations": [str(tv)]}], monkeypatch)
 
     uid = "1:tmdb:tv:250001:1"
-    inspected = client.get("/api/plex/import/other-videos", params={"unit_id": uid}).json()
+    # 读得慢时先返回进度而不是一直占着连接；取消以后再打开重新扫描。片头片尾按名字就能排除，不去读。
+    scans, address = app.state.plex_importer.other_scans, "/api/plex/import/other-videos"
+    release, seen = threading.Event(), []
+
+    def slow(path, _):
+        seen.append(path.name)
+        release.wait(10)
+        return 3600.0, [{"codec": "flac", "channels": 2, "language": "jpn", "title": ""}]
+
+    monkeypatch.setattr(other_extract, "_probe_details", slow)
+    waiting = scans.read(uid, 0.2)
+    assert waiting["state"] == "running" and scans.read(uid, 0)["elapsed"] >= waiting["elapsed"]
+    assert scans.read(uid, 0)["total"] == 4 and scans.read(uid, 0)["stage"] == "videos"
+    [held] = scans._scans.values()
+    assert client.delete(address, params={"unit_id": uid}).json() == {"cancelled": True}
+    release.set()
+    assert held.finished.wait(5) and held.result is None and held.error.code == "SCAN_CANCELLED"
+    seen.clear()
+    inspected = client.get(address, params={"unit_id": uid}).json()
     assert len(inspected["candidates"]) == 3
     assert any(ex["name"] == "NCOP01.mkv" for ex in inspected["excluded"])
+    assert sorted(seen) == ["SORD.mkv", "SOUL SPEED.mkv", "Stargazer.mkv"]
 
     items = [
         {

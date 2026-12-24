@@ -877,6 +877,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/collections/{cid}/subtitle-only/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Subtitle Export
+         * @description 把一条没标语言的内封中文轨另存为带语言标记的外挂字幕。
+         */
+        post: operations["subtitle_export_api_collections__cid__subtitle_only_export_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/collections/{cid}/subtitle-only/parts": {
         parameters: {
             query?: never;
@@ -1559,11 +1579,17 @@ export interface paths {
         /**
          * Other Videos Overview
          * @description H69/H70：扫描剧集或电影 Other 目录中未被 Plex 正篇引用的视频与同名字幕。
+         *
+         *     几秒内读不完时返回 ``state: running`` 和进度，过一会儿用同一个地址再取。
          */
         get: operations["other_videos_overview_api_plex_import_other_videos_get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Other Videos Cancel
+         * @description 取消这部作品正在进行的附加目录扫描；只读操作，没有要还原的东西。
+         */
+        delete: operations["other_videos_cancel_api_plex_import_other_videos_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -5131,6 +5157,13 @@ export interface components {
                 [key: string]: string[];
             } | null;
             /**
+             * Parts
+             * @description resequence：mappings 里有几个文件对应同一集、又是它的连续几段时，逐集写明播放顺序；没写明的重复对应不接受
+             */
+            parts?: {
+                [key: string]: string[];
+            } | null;
+            /**
              * Relative
              * @description map：下载目录里的相对路径
              */
@@ -5496,10 +5529,20 @@ export interface components {
             /** Name */
             name: string;
             /**
+             * Relative
+             * @description 这一段的下载文件；已入库的成品没有
+             */
+            relative?: string | null;
+            /**
              * Satisfied
              * @description 这一段已经有能用的中文字幕
              */
             satisfied: boolean;
+            /**
+             * Subtitle
+             * @description 给这一段选中的字幕
+             */
+            subtitle?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -6018,6 +6061,11 @@ export interface components {
              */
             numbers: number[];
             /**
+             * Part
+             * @description 一集由几个文件连续组成时，这是第几段
+             */
+            part?: number | null;
+            /**
              * Recap
              * @description 小数集或总集篇
              */
@@ -6070,7 +6118,7 @@ export interface components {
         };
         /**
          * PackSizes
-         * @description 下单前的体积。没有选的文件也会随整个种子下载，再在清理下载源时删掉。
+         * @description 下单前的体积。不入库的视频在 qB 里设为不下载；115 离线会取回整包。
          */
         PackSizes: {
             /**
@@ -6084,6 +6132,11 @@ export interface components {
              */
             library: number;
             /**
+             * Partial
+             * @description 不入库的视频可以不下载
+             */
+            partial: boolean;
+            /**
              * Total
              * @description 整个种子的字节数
              */
@@ -6092,7 +6145,7 @@ export interface components {
             unused_bytes: number;
             /**
              * Unused Videos
-             * @description 会下载但不入库的视频有几个
+             * @description 不入库的视频有几个
              */
             unused_videos: number;
         } & {
@@ -7555,7 +7608,7 @@ export interface components {
             mapping?: string | null;
             /**
              * Parts
-             * @description 分段电影的各段
+             * @description 分段的电影或单集的各段，按播放顺序
              */
             parts?: components["schemas"]["MoviePartState"][] | null;
             /** Published */
@@ -7731,6 +7784,11 @@ export interface components {
              * @description 怎么对上的；manual 表示手动指定，film 表示是同一个下载里的另一部电影，extra 表示自动归入附加视频
              */
             mapping?: string | null;
+            /**
+             * Part
+             * @description 一集由几个文件连续组成时，这是第几段
+             */
+            part?: number | null;
             /**
              * Relative
              * @description 下载目录里的相对路径
@@ -9259,6 +9317,31 @@ export interface components {
             label: string;
             /** Path */
             path: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SubtitleExport
+         * @description 把没标语言的内封中文轨另存为带语言标记的外挂字幕，视频不动。
+         */
+        SubtitleExport: {
+            /**
+             * Candidate Id
+             * @description ``candidates`` 里内封轨的 ID
+             */
+            candidate_id: string;
+            /**
+             * Key
+             * @description 目标集，电影为 movie
+             */
+            key: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** SubtitleExported */
+        SubtitleExported: {
+            /** Subtitle Relative */
+            subtitle_relative: string;
         } & {
             [key: string]: unknown;
         };
@@ -13208,6 +13291,41 @@ export interface operations {
             };
         };
     };
+    subtitle_export_api_collections__cid__subtitle_only_export_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleExport"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleExported"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     movie_part_subtitles_api_collections__cid__subtitle_only_parts_post: {
         parameters: {
             query?: never;
@@ -14717,6 +14835,37 @@ export interface operations {
         };
     };
     other_videos_overview_api_plex_import_other_videos_get: {
+        parameters: {
+            query: {
+                unit_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    other_videos_cancel_api_plex_import_other_videos_delete: {
         parameters: {
             query: {
                 unit_id: string;

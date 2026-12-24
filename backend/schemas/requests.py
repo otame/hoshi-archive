@@ -251,6 +251,11 @@ class IssueDecision(JsonBody):
         None,
         description="resequence：mappings 里没有对应集的文件中，哪些作为花絮放进 Other，其余的忽略",
     )
+    parts: SkipValidation[dict[str, list[str]] | None] = Field(
+        None,
+        description="resequence：mappings 里有几个文件对应同一集、又是它的连续几段时，"
+        "逐集写明播放顺序；没写明的重复对应不接受",
+    )
     conflicts: SkipValidation[list[ConflictPick] | None] = Field(
         None,
         description="replace_existing、keep_existing、replace_subtitle、keep_subtitle："
@@ -796,6 +801,13 @@ class VolumeConfirm(JsonBody):
     mappings: SkipValidation[dict[str, list[str]] | None] = Field(
         None, description="文件 asset_id → 同一季内连续的集号列表，例如 ['S01E01', ..., 'S01E09']"
     )
+
+
+class SubtitleExport(JsonBody):
+    """把没标语言的内封中文轨另存为带语言标记的外挂字幕，视频不动。"""
+
+    key: SkipValidation[str] = Field(description="目标集，电影为 movie")
+    candidate_id: SkipValidation[str] = Field(description="``candidates`` 里内封轨的 ID")
 
 
 class SubtitleRepair(JsonBody):

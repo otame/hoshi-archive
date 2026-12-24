@@ -315,6 +315,8 @@ class MoviePartState(Shape):
     name: str
     duration: float | None = None
     satisfied: bool = Field(description="这一段已经有能用的中文字幕")
+    relative: str | None = Field(None, description="这一段的下载文件；已入库的成品没有")
+    subtitle: str | None = Field(None, description="给这一段选中的字幕")
 
 
 class ReportRow(Shape):
@@ -364,7 +366,7 @@ class ReportRow(Shape):
     subtitle_replaces: list[str] | None = Field(
         None, description="新字幕写好以后换下的同语言旧字幕，都是片库以前写的"
     )
-    parts: list[MoviePartState] | None = Field(None, description="分段电影的各段")
+    parts: list[MoviePartState] | None = Field(None, description="分段的电影或单集的各段，按播放顺序")
     replaced: bool | None = Field(None, description="已被其他片单的 BD 版本替换")
     replaced_by: str | None = None
     conflict: str | None = Field(
@@ -538,6 +540,7 @@ class PackFile(Shape):
     encoding: str | None = Field(None, description="从文件名读出的分辨率、编码或音轨摘要")
     size_bytes: int | None = Field(None, description="种子清单记录的文件字节数")
     variant_group: str | None = Field(None, description="去掉编码标记后的内容分组名")
+    part: int | None = Field(None, description="一集由几个文件连续组成时，这是第几段")
 
 
 class PackBonus(Shape):
@@ -579,12 +582,13 @@ class PackSubtitles(Shape):
 
 
 class PackSizes(Shape):
-    """下单前的体积。没有选的文件也会随整个种子下载，再在清理下载源时删掉。"""
+    """下单前的体积。不入库的视频在 qB 里设为不下载；115 离线会取回整包。"""
 
     total: int = Field(description="整个种子的字节数")
     download: int = Field(description="实际会下载的字节数")
     library: int = Field(description="对上了集、会入库的视频字节数，不含字幕和字体")
-    unused_videos: int = Field(description="会下载但不入库的视频有几个")
+    partial: bool = Field(description="不入库的视频可以不下载")
+    unused_videos: int = Field(description="不入库的视频有几个")
     unused_bytes: int
 
 
@@ -773,6 +777,7 @@ class ReportVideo(Shape):
     )
     duration_seconds: float | None = Field(None, description="实测片长，仅没对上的电影文件有")
     segment: bool | None = Field(None, description="像是同一部电影拆开的一段，例如 CD1、Part 1")
+    part: int | None = Field(None, description="一集由几个文件连续组成时，这是第几段")
 
 
 class ReportExtra(Shape):
@@ -2367,6 +2372,10 @@ class SubtitleOnlyResult(Shape):
     already_present: bool
     converted_from: str | None = Field(None, description="写入前按原文转成了 UTF-8，这里是原来的编码")
     repaired_head: bool = Field(description="原文件的文件头损坏，写入前只修了文件头")
+
+
+class SubtitleExported(Shape):
+    subtitle_relative: str
 
 
 class SubtitleRepaired(Shape):

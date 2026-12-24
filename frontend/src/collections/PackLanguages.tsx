@@ -63,6 +63,10 @@ export function PackGroups({ draft, languages, setLanguages, pick, pickGroup, bu
   const items = (draft.items as Data[]).filter((i) => !i.unavailable);
   const bonus = items.filter((i) => i.bonus);
   const regular = items.filter((i) => !i.bonus);
+  const film = items.filter((i) => i.film);
+  // 系列包里别的作品：不参与集数判断，也不自动选，这里只说明各有多少份。
+  const others = new Map<string, number>();
+  for (const i of items) if (i.other_work) others.set(i.other_work, (others.get(i.other_work) || 0) + 1);
   const ready = regular.filter((i) => i.hint &&
     (!i.review_reason || (i.needs_language && languages[i.id])));
   const groups = [...new Set(ready.map((i) => spokenOf(i, languages)))].map((code) =>
@@ -112,6 +116,21 @@ export function PackGroups({ draft, languages, setLanguages, pick, pickGroup, bu
             </small>
           )}
         </Notice>
+      )}
+      {(others.size > 0 || film.length > 0) && (
+        <details>
+          <summary>
+            包里另有
+            {[others.size > 0 && ` ${others.size} 部其他作品的字幕`, film.length > 0 && ` ${film.length} 份剧场版字幕`]
+              .filter(Boolean).join("和")}
+            ，没有自动选用
+          </summary>
+          <p className="muted">
+            {[...others].map(([name, n]) => `${name}（${n} 份）`).concat(film.map((i) => i.label.split("/").pop()))
+              .join("、")}
+            。如果其实是这一集的，可以在那一集点「调整」选用。
+          </p>
+        </details>
       )}
       {folderGroups.length > 1 && pickGroup && (
         <div role="group" aria-label="按子目录与版式分组选择">

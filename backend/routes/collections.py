@@ -71,6 +71,7 @@ def collections(request: Request):
     cols = library.listed()
     timing.mark("read")
     items = listing.entries(library, request.app.state.mode, cols)
+    timing.mark("entries")
     try:
         # 片库的海报按「设置 → 元数据 → 海报语言」换；还没查到的在后台查，下一次轮询就换上。
         items = posters.apply_collections(
@@ -78,7 +79,7 @@ def collections(request: Request):
         )
     except (CatalogError, sqlite3.Error, KeyError, TypeError, ValueError):
         log.warning("片库换海报语言失败", exc_info=True)
-    timing.mark("assemble")
+    timing.mark("posters")
     # 直接给 JSONResponse：返回 dict 时 FastAPI 会用 jsonable_encoder 逐个字段递归一遍，
     # 片单一多，这一步比查库和组装加起来还慢。这里的值本来就都是 JSON 原生类型。
     return timing.json({"collected_at": collected, "items": items})
@@ -180,17 +181,22 @@ def _detail_payload(request: Request, cid: str):
     transfers = listing.current_transfers(library, cfg, c)
     if transfers or "transfers" in c["report"]:
         c["report"]["transfers"] = transfers
+    timing.mark("transfers")
     known_roots = known_media_roots(cfg)
     c["source_tier"] = collection_source_tiers(
         library.folder, [c], roots=known_roots
     ).get(cid)
     c["subscription"] = get_subscription(library, cid, include_items=False)
+    timing.mark("tiers")
     readiness.annotate(library.folder, cfg, [c], mode=mode, activity=library.record_activity)
+    timing.mark("readiness")
     c["mapping_progress"] = mapping_progress(c)
     c["adoption_state"] = adoption_state(library.folder, c)
     c["upgrade_watch"] = upgrade_scanner.describe(c)
     c["subtitle_autofill"] = request.app.state.subtitle_autofill.describe(c)
+    timing.mark("status")
     c["siblings"] = listing.siblings(library, c)
+    timing.mark("siblings")
     c["staging"] = library.staging.progress(cid)
     c["organize_progress"] = library.organize_status(c)
     c["history"] = [
@@ -200,7 +206,7 @@ def _detail_payload(request: Request, cid: str):
             (cid,),
         )
     ]
-    timing.mark("assemble")
+    timing.mark("history")
     return timing, c
 
 
@@ -449,6 +455,17 @@ def movie_part_subtitles(request: Request, cid: str, payload: rq.MoviePartSubtit
     body = payload.raw()
     return movie_parts.apply(
         request.app.state.library, cid, body.get("choices"), replace=body.get("replace") is True
+    )
+
+
+@router.post("/collections/{cid}/subtitle-only/export", responses=returns(rs.SubtitleExported))
+def subtitle_export(request: Request, cid: str, payload: rq.SubtitleExport):
+    """把一条没标语言的内封中文轨另存为带语言标记的外挂字幕。"""
+    from ..media import subtitle_only
+
+    body = payload.raw()
+    return subtitle_only.export_track(
+        request.app.state.library, cid, str(body.get("key") or ""), str(body.get("candidate_id") or "")
     )
 
 

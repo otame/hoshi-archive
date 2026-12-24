@@ -225,8 +225,16 @@ function EpisodeDetail({
           <>
             <dt>分段</dt>
             <dd>
-              {r.parts.map((p, i) => `第 ${i + 1} 段${p.satisfied ? "已有字幕" : "缺字幕"}`).join("，")}
-              。在「字幕」页给各段配字幕
+              {r.parts.map((p, i) => (
+                <div key={p.name}>
+                  第 {i + 1} 段 <code>{p.relative || p.name}</code>{" "}
+                  <small className="muted">
+                    {[p.duration ? "片长 " + duration(p.duration) : "", p.subtitle ? "字幕 " + p.subtitle : p.satisfied ? "已有字幕" : "缺字幕"]
+                      .filter(Boolean).join(" · ")}
+                  </small>
+                </div>
+              ))}
+              {r.key === "movie" && "在「字幕」页给各段配字幕"}
             </dd>
           </>
         )}
@@ -486,7 +494,31 @@ function ClashingFiles({
 }) {
   const settle = (id: string, keys: string[], extra = false) =>
     send({ action: "resequence", mappings: { [id]: keys }, extras: extra ? [id] : [] });
+  // 老 DVD 常把一集拆成两个文件：按文件名顺序当作连续的几段，入库时写成 pt1、pt2。
+  const key = issue.key;
+  const parts = (issue.assets || [])
+    .slice()
+    .sort((a, b) => a.relative.localeCompare(b.relative, undefined, { numeric: true, sensitivity: "base" }))
+    .flatMap((a) => (a.asset_id ? [a.asset_id] : []));
+  const joinable = !!key && key !== "movie" && parts.length > 1 && parts.length === issue.assets?.length;
   return (
+    <>
+    {joinable && (
+      <div className="inline">
+        <button
+          disabled={disabled}
+          onClick={() => send({
+            action: "resequence",
+            mappings: Object.fromEntries(parts.map((id) => [id, [key]])),
+            extras: [],
+            parts: { [key]: parts },
+          })}
+        >
+          这些是同一集的连续 {parts.length} 段
+        </button>
+        <small className="muted">按文件名顺序写成 pt1、pt2，一起入库；只是不同版本时不要选</small>
+      </div>
+    )}
     <ul className="clash-files" aria-label="对应同一集的文件">
       {issue.assets?.map((a) => {
         const at = a.relative.lastIndexOf("/");
@@ -517,5 +549,6 @@ function ClashingFiles({
         );
       })}
     </ul>
+    </>
   );
 }

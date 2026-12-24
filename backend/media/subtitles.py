@@ -865,6 +865,28 @@ def sample_tracks(path, indexes, duration, config):
     )
 
 
+def extract_track(path, index, form, config):
+    """One whole embedded text track as ``(suffix, bytes)``. ASS keeps its styles."""
+    ext = ".ass" if form in {"ass", "ssa"} else ".srt"
+    with tempfile.TemporaryDirectory() as folder:
+        out = Path(folder, "track" + ext)
+        try:
+            run = subprocess.run(
+                [
+                    media_executable("ffmpeg", config), "-nostdin", "-v", "error",
+                    "-protocol_whitelist", "file", "-i", str(Path(path).resolve()),
+                    "-map", f"0:{index}", "-c:s", ext[1:], "-f", ext[1:], str(out),
+                ],
+                capture_output=True, timeout=600, check=False,
+            )
+            raw = out.read_bytes() if run.returncode == 0 and out.is_file() else b""
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise MediaError("SUBTITLE_EXTRACT", "读不出这条内封字幕") from exc
+    if not raw:
+        raise MediaError("SUBTITLE_EXTRACT", "读不出这条内封字幕")
+    return ext, raw
+
+
 @lru_cache(maxsize=512)
 def _sampled_tracks(path, signature, indexes, duration, exe):
     found = {}

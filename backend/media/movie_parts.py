@@ -1,15 +1,20 @@
-"""分段电影（``- pt1``、``- pt2``）：Plex 里是一部电影，磁盘上是按顺序播放的几个文件。
+"""分段的电影和单集（``- pt1``、``- pt2``）：Plex 里是一部电影或一集，磁盘上是按顺序播放的
+几个文件。
 
+单集的分段由用户在核对文件时说明，第一段登记为这一集的成品，其余几段记在同一个版本下面，
+一起入库、一起替换、一起清理下载源。
 第一段登记为正片，其余几段记在片单的 ``movie_parts`` 里，顺序以 Plex 为准。每段各配各的
 字幕、各比各的时长；候选数量和段数对不上时只列出来，不拼接，也不改动任何视频。
 """
 
 import re
+from collections import defaultdict
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi import HTTPException
 
-from .core import MediaError, probe
+from .core import VIDEO_SUFFIXES, MediaError, probe, stamp, token, whole_parts
 from .library_subtitles import beside, spoken_language
 from .subtitles import (
     TEXT,
@@ -24,6 +29,7 @@ from .subtitles import (
 )
 
 STACKED = re.compile(r"[ ._-](?:pt|part|cd|dis[ck])[ ._-]?(\d{1,2})$", re.IGNORECASE)
+_NAMED = re.compile(r" - pt\d{1,2}$")
 _CHINESE = {"zh-Hans", "zh-Hant", "zh"}
 
 
@@ -48,6 +54,133 @@ def grouped(paths):
             if all(len(same) == 1 for same in parts.values()):
                 return [parts[n][0] for n in sorted(parts)]
     return []
+
+
+def tails(paths):
+    """几个完整的分段版本里，除第一段以外的文件。它们不是同一集的另一个版本。"""
+    paths, found = list(map(Path, paths)), []
+    while parts := grouped([p for p in paths if p not in found]):
+        found += parts
+    return {p for p in found if int(STACKED.search(p.stem)[1]) > 1}
+
+
+def on_disk(installed, dest):
+    """已入库单集的各段。登记过的段即使找不到了也列出来，免得把半集当成整集。"""
+    dest = Path(dest)
+    number = STACKED.search(dest.stem)
+    if not number or int(number[1]) != 1:
+        return []
+    head = dest.stem[: number.start()].casefold()
+    found = {}
+    recorded = [Path(p) for p in (installed or {}).get("sidecars") or ()]
+    beside_it = [p for p in dest.parent.iterdir() if p.is_file()] if dest.parent.is_dir() else []
+    for path in [*recorded, *beside_it]:
+        match = STACKED.search(path.stem)
+        if (
+            match and path.suffix.lower() in VIDEO_SUFFIXES and path.parent == dest.parent
+            and path.stem[: match.start()].casefold() == head
+        ):
+            found.setdefault(int(match[1]), path)
+    found[1] = dest
+    return [found[n] for n in sorted(found)] if len(found) > 1 else []
+
+
+def named(dest, number, suffix=None):
+    """第几段的文件名；``number`` 为空时是整集的文件名。"""
+    dest = Path(dest)
+    stem = _NAMED.sub("", dest.stem)
+    return dest.with_name(stem + (f" - pt{number}" if number else "") + (suffix or dest.suffix).lower())
+
+
+def fold(found):
+    """把说明过分段的文件并成一个来源：``segments`` 是第 2 段起的各段，``broken`` 是段数不全。"""
+    result = {}
+    for key, options in found.items():
+        packs, kept = defaultdict(list), []
+        for option in options:
+            if option.get("part"):
+                packs[(option["asset"] or {}).get("transfer_id")].append(option)
+            else:
+                kept.append(option)
+        for items in packs.values():
+            items.sort(key=lambda o: o["part"])
+            whole = whole_parts(o["part"] for o in items)
+            kept.append({**items[0], "segments": items[1:], **({} if whole else {"broken": True})})
+        result[key] = kept
+    return result
+
+
+def plan_segments(ctx, row, ep):
+    """规划一集的第 2 段起：每段各自核对目标位置、音轨和字幕，返回要写的文件。"""
+    from . import workflow
+
+    covered = row["subtitle_satisfied"] and not row.get("subtitle")
+    files, states = [], [_segment_state(ep.dest, row, covered)]
+    alone = replace(ctx, loaded=[])  # 单独上传或找来的字幕是给整集的，不自动配给某一段。
+    for number, item in enumerate(ep.item["segments"], 2):
+        audio = workflow._external_audio(row, ctx.audio_index.get(item["path"], []))
+        signature = stamp(item["path"])
+        dest = named(ep.dest, number, ".mkv" if audio else item["path"].suffix)
+        part = replace(
+            ep, item=item, path=item["path"], signature=signature, dest=dest,
+            installed=None, previous=None, v2_swap=False, group_swap=False,
+            version_id=f"{ep.version_id}#pt{number}".removeprefix("legacy:"),
+        )
+        own = {
+            **workflow._new_row(ctx, ep.key, {}, None),
+            "tier": row["tier"], "version_id": part.version_id,
+            "source_identity": token([item["asset_id"], str(item["path"]), signature]),
+        }
+        media = None
+        try:
+            if audio:
+                workflow._check_mux_destination(ctx, own, part, audio, None)
+            elif dest.exists():
+                _, media = workflow._check_existing_destination(ctx, own, part)
+        except MediaError as exc:
+            if exc.code != "TARGET_CONFLICT":
+                raise
+            raise MediaError(
+                "PART_CONFLICT",
+                f"第 {number} 段要写到的位置已有内容不同的文件 {dest.name}，请先移走它再入库",
+            ) from exc
+        media = media or probe(part.path, ctx.config)
+        workflow._reject_external_segments(own, part)
+        subs = workflow._plan_subtitles(alone, own, part, media)
+        if stamp(part.path) != signature:
+            raise MediaError("SOURCE_CHANGED", "核验期间源文件已变化")
+        files += workflow._plan_companions(alone, own, part, subs)
+        files.append(
+            {
+                "key": ep.key, "kind": "part", "source": str(part.path), "destination": str(dest),
+                "stamp": signature, "version_id": ep.version_id,
+                "transfer_id": str((item["asset"] or {}).get("transfer_id") or ""),
+                **(
+                    {"audio": audio, "mode": "existing" if own["published"] else "mux"}
+                    if audio else {}
+                ),
+            }
+        )
+        states.append(_segment_state(dest, own, covered))
+        row["published"] = row["published"] and own["published"]
+        row["subtitle_satisfied"] = row["subtitle_satisfied"] and (
+            covered or own["subtitle_satisfied"]
+        )
+        row["subtitle_published"] = row["subtitle_published"] and row["published"] and (
+            covered or own["subtitle_published"]
+        )
+    row["parts"] = states
+    return files
+
+
+def _segment_state(dest, row, covered):
+    return {
+        "name": Path(dest).name,
+        "duration": float(row.get("duration_seconds") or 0) or None,
+        "satisfied": bool(covered or row["subtitle_satisfied"]),
+        "relative": row.get("relative"),
+        "subtitle": (row.get("subtitle") or {}).get("label"),
+    }
 
 
 def _text_range(name, raw):

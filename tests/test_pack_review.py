@@ -743,6 +743,40 @@ def test_specials_pack_trusts_the_same_release_and_refuses_regular_numbers(tmp_p
     assert not any(picked) and "S00E02" in items[0]["review_reason"]
     beside.unlink()
 
+    # 第二季的 SP 从 01 重新编号，集表接在后面：挪过去片长都差一样多才给出集号，仍要人工核对。
+    later = lib.create({**work, "source_id": "900002"}, "aired", [
+        {"key": f"S00E{n:02d}", "season": 0, "episode": n, "title": f"特别篇 {n}"} for n in range(1, 8)
+    ], {})
+    lengths = (120, 190, 150, 178, 192, 200, 173)
+    with lib.store.tx() as run:
+        run("UPDATE collections SET report=? WHERE id=?", (json.dumps({"rows": [
+            {"key": f"S00E{n:02d}", "duration_seconds": length} for n, length in enumerate(lengths, 1)
+        ]}), later["id"]))
+    first, address = address, f"/api/collections/{later['id']}/subtitle-packs/preview"
+    for shift, hints in ((31, ["S00E04", "S00E05", "S00E06", "S00E07"]), (None, [None] * 4)):
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as z:
+            for n, length in enumerate(lengths[3:], 1):
+                end = length - shift if shift else 100 + 9 * n
+                z.writestr(f"[Orbit] Hoshi Kiroku 2 [SP{n:02d}].chs.srt",
+                           f"1\n00:00:01,000 --> 00:{end // 60:02d}:{end % 60:02d},000\n第二季特别篇{n}\n")
+        draft = client.post(address, files={
+            "file": ("[星轨档案 第二季 SPs].chs.zip", packed.getvalue(), "application/zip")}).json()
+        assert [i["hint"] for i in draft["items"]] == hints
+        assert not any(row["selected"] for row in draft["rows"])
+        assert all("第 2 季的 SP" in i["review_reason"] for i in draft["items"])
+    assert "每集片长" not in draft["items"][0]["review_reason"]
+    # 同一目标有两份，一份的对白远超片长：分组照样能选，写明排除了另一份。
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as z:
+        for part, end in (("Side A", "01:40"), ("Side B", "50:00")):
+            z.writestr(f"[Orbit] Hoshi S00E01 {part}.chs.srt", f"1\n00:00:01,000 --> 00:{end},000\n第{part}段对白\n")
+    draft = client.post(address, files={"file": ("a.chs.zip", packed.getvalue(), "application/zip")}).json()
+    [group] = draft["groups"]
+    assert group["assignments"]["S00E01"] == draft["rows"][0]["selected"] and not group["duplicate_keys"]
+    assert any("超出片长" in text for text in group["conflicts"])
+    address = first
+
     # 24 分钟的正篇只有编号碰巧对得上：片长不符，读不出片长的那一集也不能预选。
     items, picked = preview([f"[Orbit] Hoshi Kiroku [{n:02d}].chs.srt" for n in (1, 2, 3)], "00:23:40,000")
     assert not any(picked) and [i["hint"] for i in items] == [None] * 3
@@ -1055,3 +1089,38 @@ def test_series_pack_groups_by_folder_and_layout_with_missing_and_revision_confl
     assert "S01E02" in g2["duplicate_keys"] and len(g2["duplicate_keys"]["S01E02"]) == 2
     assert "S01E04" not in g2["assignments"] and "S01E02" not in g2["assignments"]
     assert set(g2["assignments"]) == {"S01E01", "S01E03", "S01E05", "S01E06"}
+
+    # 四集 OVA 的片单：目录和文件名写着这部作品的才算数，别的作品集数再多也不拦预选；
+    # OVA 01–04 就是这四集，剧场版不对应单集。单部附送的 OVA 数量对不上整季，仍是特典。
+    plus = lib.create(
+        {"provider": "tmdb", "kind": "tv", "source_id": "21733", "title": "超时空要塞 PLUS", "year": 1994},
+        "aired", targets[:4], {},
+    )
+
+    def series(ova):
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as z:
+            for n in range(1, ova + 1):
+                z.writestr(f"[超时空要塞 PLUS][10bit][字幕包]/[YYDM][Macross plus][OVA{n:02d}][BDRIP].SC.ass",
+                           ass_with_res(384, 288, f"PLUS 第{n}集的对白"))
+            z.writestr("[超时空要塞 PLUS][10bit][字幕包]/[YYDM][Macross plus][MOVIE][BDRIP].SC.ass",
+                       ass_with_res(384, 288, "这是剧场版的对白"))
+            for n in range(1, 8):
+                z.writestr(f"[超时空要塞 7][10bit][字幕包][YY]/[YYDM][Macross 7][{n:02d}][BDRIP].SC.ass",
+                           ass_with_res(384, 288, f"七第{n}集的对白"))
+        return client.post(
+            f"/api/collections/{plus['id']}/subtitle-packs/preview",
+            files={"file": ("超时空要塞系列.zip", packed.getvalue(), "application/zip")},
+        ).json()
+
+    whole = series(4)
+    assert not whole.get("pack_conflict")
+    chosen = {i["id"]: i["label"] for i in whole["items"]}
+    assert [f"OVA{n:02d}" in chosen[r["selected"]] for n, r in enumerate(whole["rows"], 1)] == [True] * 4
+    assert [i["other_work"] for i in whole["items"] if i.get("other_work")] == ["超时空要塞 7"] * 7
+    assert [i["label"].rsplit("/", 1)[1] for i in whole["items"] if i.get("film")] == [
+        "[YYDM][Macross plus][MOVIE][BDRIP].SC.ass"]
+    assert [g["covered_count"] for g in whole["groups"]] == [4]
+    bundled = series(2)
+    assert not any(r["selected"] for r in bundled["rows"])
+    assert [i["bonus"] for i in bundled["items"] if "OVA" in i["label"]] == [True, True]

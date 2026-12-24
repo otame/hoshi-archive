@@ -17,7 +17,7 @@ from ..settings import u2_retention
 from ..settings_ui import settings_metadata, settings_path
 from . import cloud_jobs, controls, search, season_pack, u2, web
 from .client import QBittorrent, actual_files, forget_login, lookup, torrent_identity
-from .sources import BASES, classify, digest, source_http
+from .sources import BASES, classify, digest, is_audio_release, source_http
 from .store import db, dumps, load, public_transfer
 from .torrents import Payload, TransferError, magnet_payload, torrent_payload
 from .transport import base_url
@@ -159,6 +159,12 @@ def prepare(root, config, collection, body, *, resolved=None, listing=False):
         recipe = str(body["demo_recipe"])
     if listing:
         return p, source, None, title, recipe
+    if source != "manual" and is_audio_release(title) and not p.video_paths:
+        raise TransferError(
+            "NO_VIDEO_IN_PACK",
+            "标题写明是主题曲或原声音乐，不含正片，没有提交下载。确实需要时，请用「手动导入磁力或种子」",
+            422,
+        )
     if is_episode:
         if p.raw and len(target_keys) == 1:
             season_pack.require_single_episode(
@@ -244,7 +250,10 @@ def inspect(root, config, collection, body, *, resolved=None):
             result["subtitle_files"] = season_pack.subtitle_files(
                 payload.video_paths, payload.subtitle_paths, title, scope.get("work")
             )
-        return {**result, **found, "sizes": _pack_sizes(payload, found["files"])}
+        return {
+            **result, **found,
+            "sizes": _pack_sizes(payload, found["files"], body.get("downloader") != "115"),
+        }
     found = season_pack.coverage(payload.video_paths, scope, release=title)
     listed = dict(payload.file_sizes)
     for row in found["files"]:
@@ -255,26 +264,29 @@ def inspect(root, config, collection, body, *, resolved=None):
     )
     return {
         **result, **found, "ok": ok, "message": "" if ok else season_pack.describe(found),
-        "sizes": _pack_sizes(payload, found["files"]),
+        "sizes": _pack_sizes(payload, found["files"], body.get("downloader") != "115"),
     }
 
 
-def _pack_sizes(payload, files):
+def _pack_sizes(payload, files, partial):
     """整包多大、要下多少、其中多少会入库。
 
-    不改 qB 里的文件优先级，所以整个种子都会下载；没选的集也占暂存空间，清源时一起清理。
+    ``partial`` 是下载器能按文件下载：不入库的视频在 qB 里设为不下载（见 scheduler 的 files
+    指令）。115 离线总是取回整包。
     """
     sizes = dict(payload.file_sizes)
     wanted = [f["relative"] for f in files if f["state"] == "match"]
     if not payload.total_bytes:
         return None
     rest = [f["relative"] for f in files if f["state"] != "match"]
+    unused = sum(sizes.get(path) or 0 for path in rest)
     return {
         "total": payload.total_bytes,
-        "download": payload.total_bytes,
+        "download": payload.total_bytes - (unused if partial else 0),
+        "partial": partial,
         "library": sum(sizes.get(path) or 0 for path in wanted),
         "unused_videos": len(rest),
-        "unused_bytes": sum(sizes.get(path) or 0 for path in rest),
+        "unused_bytes": unused,
     }
 
 
@@ -1247,11 +1259,11 @@ def _stops_when_complete(config, row, remote, owned, status):
 
 
 def _selected_names(files):
-    """下载器会下载的文件名（优先级 0 表示不下载）。"""
+    """下载器会下载的文件名（优先级 0 表示不下载）。星轨自己略过的仍列出来，改选时还能收回。"""
     return [
         str(file.get("name", "")).replace("\\", "/")
         for file in files
-        if file.get("priority", 1)
+        if file.get("priority", 1) or file.get("skipped")
     ]
 
 

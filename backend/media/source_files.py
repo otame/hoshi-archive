@@ -22,6 +22,7 @@ from .core import (
     classify_in,
     confined,
     confirmed_key,
+    confirmed_part,
     episode_key,
     issue,
     probe,
@@ -33,6 +34,7 @@ from .core import (
     token,
     transfer_continuations,
 )
+from .decisions import part_number
 from .publish import (
     _path_key,
     source_roots,
@@ -584,8 +586,14 @@ def source_entries(
                         dur = 0.0
                     if runtime_matches(dur, target.get("runtime")) is False:
                         keys, reason = [], "MAPPING_REQUIRED"
+        part = None
+        if manual and len(keys) == 1:
+            part = (
+                part_number(decisions, keys[0], asset_id, rel)
+                if picked is None else confirmed_part(a.get("selected"), rel)
+            )
         if keys:
-            listed.update(keys=list(keys), mapping=reason)
+            listed.update(keys=list(keys), mapping=reason, **({"part": part} if part else {}))
         if not keys:
             problem = issue(
                 reason if reason.startswith("MAPPING") else "MAPPING_REQUIRED",
@@ -621,6 +629,7 @@ def source_entries(
             "reason": reason,
             "relative": rel,
             "asset_id": asset_id,
+            **({"part": part} if part else {}),
         }
         for key in keys:
             if all(existing["path"] != path for existing in found[key]):
