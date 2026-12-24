@@ -443,6 +443,17 @@ small.entry-choice {
   display: grid;
   gap: 8px;
 }
+.pack-subtitles {
+  max-height: 30vh;
+  margin: 6px 0 0;
+  padding: 0;
+  overflow: auto;
+  font-size: 13px;
+  list-style: none;
+}
+.pack-subtitles code {
+  overflow-wrap: anywhere;
+}
 .pack-file-list {
   max-height: 34vh;
   overflow: auto;

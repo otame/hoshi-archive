@@ -320,6 +320,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/collections/{cid}/audio-tracks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Audio Track Languages
+         * @description 这一集每条音轨的语言：文件标签、发布说明、Plex 识别到的值和用户的备注。只读。
+         */
+        get: operations["audio_track_languages_api_collections__cid__audio_tracks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/collections/{cid}/audio-tracks/clip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Audio Track Clip
+         * @description 一条音轨里的几秒，用来听是什么语言。
+         */
+        get: operations["audio_track_clip_api_collections__cid__audio_tracks_clip_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/collections/{cid}/audio-tracks/note": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Audio Track Note
+         * @description 记下听出来的语言和依据。只存备注，不改写视频和播放器设置。
+         */
+        post: operations["audio_track_note_api_collections__cid__audio_tracks_note_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/collections/{cid}/baidu": {
         parameters: {
             query?: never;
@@ -820,6 +880,26 @@ export interface paths {
         put?: never;
         /** Confirm */
         post: operations["confirm_api_collections__cid__subtitle_packs_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/collections/{cid}/subtitle-packs/opening": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Opening
+         * @description 这一集现在的开头几句，和预览里一份字幕的开头几句，用来核对是不是同一集。
+         */
+        get: operations["opening_api_collections__cid__subtitle_packs_opening_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2396,6 +2476,108 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * AudioNote
+         * @description 听过以后记下一条音轨是什么语言。不改写视频。
+         */
+        AudioNote: {
+            /**
+             * Index
+             * @description 音轨在视频里的流编号
+             */
+            index: number;
+            /** Key */
+            key: string;
+            /**
+             * Language
+             * @description 听到的语言；不给就删掉备注
+             */
+            language?: ("ja" | "zh" | "yue" | "en" | "ko" | "other") | null;
+            /**
+             * Text
+             * @description 判断的依据，不超过 200 字
+             * @default
+             */
+            text?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** AudioNoteState */
+        AudioNoteState: {
+            /** Language */
+            language: string;
+            /**
+             * Stale
+             * @description 记备注以后视频文件变过，要重新核对
+             */
+            stale: boolean;
+            /** Text */
+            text: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** AudioTrack */
+        AudioTrack: {
+            /** Channels */
+            channels: string;
+            /** Codec */
+            codec: string;
+            /**
+             * Default
+             * @description 文件里标成默认的音轨
+             */
+            default: boolean;
+            /** Index */
+            index: number;
+            /**
+             * Language
+             * @description 文件标签里的语言，没标时为空
+             */
+            language: string | null;
+            note: components["schemas"]["AudioNoteState"] | null;
+            plex: components["schemas"]["PlexAudio"] | null;
+            /**
+             * State
+             * @description unmarked 没标语言，conflict 和发布说明或 Plex 不一致
+             * @enum {string}
+             */
+            state: "unmarked" | "conflict" | "marked";
+            /** Title */
+            title: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * AudioTracks
+         * @description 一集各条音轨的语言依据。片库不改写音轨。
+         */
+        AudioTracks: {
+            /**
+             * Claims
+             * @description 发布说明里写明的音轨语言
+             */
+            claims: string[];
+            /** Duration */
+            duration: number;
+            /** File */
+            file: string;
+            /** Key */
+            key: string;
+            /**
+             * Plex Message
+             * @description 没有 Plex 识别值时的原因
+             */
+            plex_message: string;
+            /**
+             * Release
+             * @description 下载任务的标题
+             */
+            release: string;
+            /** Tracks */
+            tracks: components["schemas"]["AudioTrack"][];
+        } & {
+            [key: string]: unknown;
+        };
         /** BaiduImport */
         BaiduImport: {
             /**
@@ -3857,6 +4039,32 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * HeldSubtitle
+         * @description 所属视频还没有对应到集的字幕：等着视频，不放进 Other。
+         */
+        HeldSubtitle: {
+            /**
+             * Reason
+             * @description waiting 等待确认集号，unready 所属视频还没下载好，outside 所属视频不在这张片单里
+             * @enum {string}
+             */
+            reason: "waiting" | "unready" | "outside";
+            /**
+             * Relative
+             * @description 字幕在下载或字幕包里的相对路径
+             */
+            relative: string;
+            /** Transfer Id */
+            transfer_id?: string | null;
+            /**
+             * Video
+             * @description 同名的视频
+             */
+            video: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** HistoryEntry */
         HistoryEntry: {
             /** Action */
@@ -3964,11 +4172,12 @@ export interface components {
          *     map 指定文件对应的集号、resequence 把一组文件依次对到连续的集上、
          *     replace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件、
          *     replace_subtitle 和 keep_subtitle 对同名字幕做同样的选择、keep_extras 和 remove_extras
-         *     决定旧版特典是留下还是随旧版移除、replace_files 选择预览里列出的哪些旧文件由新下载的换掉。
+         *     决定旧版特典是留下还是随旧版移除、replace_files 选择预览里列出的哪些旧文件由新下载的换掉、
+         *     skip_sidecars 和 attach_sidecars 决定视频已有内封轨的语言还要不要附带外挂字幕。
          */
         IssueDecision: {
             /** Action */
-            action?: ("waive" | "hard_sub" | "subtitle" | "map" | "resequence" | "replace_existing" | "keep_existing" | "replace_subtitle" | "keep_subtitle" | "keep_extras" | "remove_extras" | "replace_files") | null;
+            action?: ("waive" | "hard_sub" | "subtitle" | "map" | "resequence" | "replace_existing" | "keep_existing" | "replace_subtitle" | "keep_subtitle" | "keep_extras" | "remove_extras" | "replace_files" | "skip_sidecars" | "attach_sidecars") | null;
             /**
              * Candidate Id
              * @description subtitle：字幕候选 ID
@@ -4491,6 +4700,35 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** OpeningLine */
+        OpeningLine: {
+            /**
+             * Start
+             * @description 这句开始的时间（秒）
+             */
+            start: number;
+            /** Text */
+            text: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** OpeningSide */
+        OpeningSide: {
+            /**
+             * Label
+             * @description 读的是哪份字幕
+             */
+            label: string;
+            /** Lines */
+            lines: components["schemas"]["OpeningLine"][];
+            /**
+             * Message
+             * @description 读不出对白时的说明
+             */
+            message: string;
+        } & {
+            [key: string]: unknown;
+        };
         /**
          * OtherFilm
          * @description 下载里不属于这张片单的另一部电影。
@@ -4557,6 +4795,8 @@ export interface components {
             offset: number;
             /** Ok */
             ok: boolean;
+            /** @description 没有文件清单时没有 */
+            subtitle_files?: components["schemas"]["PackSubtitles"] | null;
             /**
              * Subtitles
              * @description 清单里的外挂字幕数
@@ -4591,6 +4831,13 @@ export interface components {
              * @description 片库以前写入的同语言字幕也留着的集；其余的集换掉旧件
              */
             keep_old?: string[];
+            /**
+             * Languages
+             * @description 字幕条目 ID → 用户指定的语言，写入时用在文件名上
+             */
+            languages?: {
+                [key: string]: "zh-Hans" | "zh-Hant" | "zh";
+            } | null;
             /**
              * Overrides
              * @description 明知与预览判断不同仍要采用的集
@@ -4670,6 +4917,26 @@ export interface components {
             label?: number | null;
             /** Last */
             last: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PackSubtitles
+         * @description 整包说明和逐个文件实际覆盖的字幕。
+         */
+        PackSubtitles: {
+            /**
+             * Claim
+             * @description 标题里关于字幕的说明，只代表整包，不代表每个文件
+             */
+            claim: string;
+            /**
+             * Unmatched
+             * @description 对不上任何视频的字幕
+             */
+            unmatched: string[];
+            /** Videos */
+            videos: components["schemas"]["VideoSubtitles"][];
         } & {
             [key: string]: unknown;
         };
@@ -4865,6 +5132,32 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * PlanSidecar
+         * @description 视频已有同语言内封字幕时，下载里另带的一份外挂字幕。
+         */
+        PlanSidecar: {
+            /**
+             * Embedded
+             * @description 同语言的内封轨
+             */
+            embedded: string;
+            /**
+             * End
+             * @description 最后一条字幕的时间（秒）
+             */
+            end?: number | null;
+            /** Format */
+            format?: string | null;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Language */
+            language: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * PlanSummary
          * @description 入库预览的汇总，同名和异名的替换都算在内。
          */
@@ -4880,6 +5173,11 @@ export interface components {
              */
             arc_mappings?: components["schemas"]["ArcMappingEntry"][];
             /**
+             * Audio Unmarked
+             * @description 这次入库的视频里，有音轨没标语言的集
+             */
+            audio_unmarked?: string[];
+            /**
              * Conflicts
              * @description 等你选择保留哪个文件的集
              */
@@ -4891,6 +5189,11 @@ export interface components {
             extras?: components["schemas"]["PlanExtra"][];
             /** Extras Added */
             extras_added: number;
+            /**
+             * Held Subtitles
+             * @description 等所属视频确认集号的字幕，这次不写入
+             */
+            held_subtitles?: components["schemas"]["HeldSubtitle"][];
             /**
              * Kept
              * @description 已入库、这次不动的正片
@@ -4930,6 +5233,17 @@ export interface components {
              * @description 按季汇总的视频、字幕与暂停集数
              */
             seasons?: components["schemas"]["SeasonPlanCount"][];
+            /**
+             * Sidecars
+             * @description 与内封字幕同语言的外挂字幕
+             */
+            sidecars?: components["schemas"]["PlanSidecar"][];
+            /**
+             * Sidecars Skipped
+             * @description 已选择只保留内封字幕，sidecars 不写入
+             * @default false
+             */
+            sidecars_skipped?: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -4963,6 +5277,23 @@ export interface components {
             status?: number | null;
             /** Task */
             task: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PlexAudio */
+        PlexAudio: {
+            /**
+             * Label
+             * @description Plex 显示的名称
+             */
+            label: string;
+            /** Language */
+            language: string | null;
+            /**
+             * Selected
+             * @description Plex 现在给这个账号选的音轨
+             */
+            selected: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -5528,6 +5859,11 @@ export interface components {
         ReportRow: {
             /** @description 已合入外挂音轨时的结果 */
             audio_mux?: components["schemas"]["AudioMux"] | null;
+            /**
+             * Audio Unmarked
+             * @description 有几条音轨没标语言
+             */
+            audio_unmarked?: number | null;
             /** Candidates */
             candidates?: components["schemas"]["SubtitleCandidate"][] | null;
             /**
@@ -5622,6 +5958,16 @@ export interface components {
              * @description 还没决定的同名字幕冲突；处理完之前这一集的字幕不会写入
              */
             subtitle_conflicts?: components["schemas"]["SubtitleConflict"][] | null;
+            /**
+             * Subtitle Open
+             * @description 另有不同配音或地区版本的同语言字幕，选中的只是默认，不代表用户的选择
+             */
+            subtitle_open?: boolean | null;
+            /**
+             * Subtitle Pending
+             * @description 找到了可能的中文字幕，语言、用途或对应关系还要确认；没找到时没有这一项
+             */
+            subtitle_pending?: boolean | null;
             /**
              * Subtitle Published
              * @description 选中的字幕已在媒体库里；subtitle_satisfied 只说明匹配到了
@@ -6873,8 +7219,23 @@ export interface components {
             attribution?: string | null;
             /** Bitmap */
             bitmap?: boolean | null;
+            /**
+             * Copies
+             * @description 内容和语言都相同的几份分别在哪里
+             */
+            copies?: components["schemas"]["SubtitleCopy"][] | null;
+            /**
+             * Default
+             * @description 内封轨在文件里标成默认；播放器按它或自己的设置选轨
+             */
+            default?: boolean | null;
             /** Dialogue Timeline */
             dialogue_timeline?: boolean | null;
+            /**
+             * Dub
+             * @description 名称里写明对应的配音版本，例如普通话
+             */
+            dub?: string | null;
             /**
              * Edition
              * @description 在线字幕对应的版本，BD 或 TV
@@ -6901,8 +7262,13 @@ export interface components {
             /** Language */
             language?: string | string[] | null;
             /**
+             * Language Conflict
+             * @description 对白读出的简繁，与名称标的不同时才有
+             */
+            language_conflict?: string | null;
+            /**
              * Language Source
-             * @description 语言的依据：content 按对白内容识别，user 由用户指定；其余来自文件名或轨道标签
+             * @description 语言的依据：content 按对白内容识别，user 由用户指定，inherited 沿用同一份字幕以前确认的结果；其余来自文件名或轨道标签
              */
             language_source?: string | null;
             /**
@@ -6925,8 +7291,23 @@ export interface components {
              * @description dialogue、partial、unknown 等
              */
             purpose?: string | null;
+            /**
+             * Region
+             * @description 名称里写明的地区版本，例如香港
+             */
+            region?: string | null;
+            /**
+             * Same As
+             * @description 内容和语言与另一个候选相同，列在它的 copies 里
+             */
+            same_as?: string | null;
             /** Sha256 */
             sha256?: string | null;
+            /**
+             * Skipped
+             * @description 已选择只保留内封字幕，这份不附带
+             */
+            skipped?: boolean | null;
             /**
              * Source
              * @description embedded、sidecar、upload、opensubtitles 等
@@ -6944,6 +7325,11 @@ export interface components {
              * @description 可以用，但建议核对的地方，例如片尾说明超出时长
              */
             warning?: string | null;
+            /**
+             * Written As
+             * @description 选用后写入媒体库的文件名后缀，例如 .zh.ass
+             */
+            written_as?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -6971,6 +7357,23 @@ export interface components {
              * @description 新匹配的字幕的标识
              */
             source_identity: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SubtitleCopy
+         * @description 同一份字幕的一处：媒体库成品、下载文件，或片库保存的上传与下载记录。
+         */
+        SubtitleCopy: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "library" | "download" | "record";
+            /** Label */
+            label: string;
+            /** Path */
+            path: string;
         } & {
             [key: string]: unknown;
         };
@@ -7103,6 +7506,18 @@ export interface components {
             path: string;
             /** Relative */
             relative: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SubtitleOpening
+         * @description 同一集现在的字幕和候选字幕的开头几句。
+         */
+        SubtitleOpening: {
+            candidate: components["schemas"]["OpeningSide"];
+            current: components["schemas"]["OpeningSide"];
+            /** Key */
+            key: string;
         } & {
             [key: string]: unknown;
         };
@@ -8088,6 +8503,26 @@ export interface components {
              * @description 页面上显示的一句话
              */
             text: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * VideoSubtitles
+         * @description 清单里一个视频自己的外挂字幕。``languages`` 为空时，内封或硬字幕要下载后才能核实。
+         */
+        VideoSubtitles: {
+            /**
+             * Bonus
+             * @description 片头片尾、NC 版等附加视频
+             */
+            bonus: boolean;
+            /**
+             * Languages
+             * @description 每份外挂字幕一项，按文件名认出的语言
+             */
+            languages: string[];
+            /** Relative */
+            relative: string;
         } & {
             [key: string]: unknown;
         };
@@ -9515,6 +9950,109 @@ export interface operations {
             };
         };
     };
+    audio_track_languages_api_collections__cid__audio_tracks_get: {
+        parameters: {
+            query: {
+                key: string;
+            };
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudioTracks"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    audio_track_clip_api_collections__cid__audio_tracks_clip_get: {
+        parameters: {
+            query: {
+                key: string;
+                index: number;
+                at?: number;
+            };
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "audio/wav": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    audio_track_note_api_collections__cid__audio_tracks_note_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AudioNote"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudioTracks"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     status_api_collections__cid__baidu_get: {
         parameters: {
             query?: never;
@@ -10639,6 +11177,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    opening_api_collections__cid__subtitle_packs_opening_get: {
+        parameters: {
+            query: {
+                key: string;
+                item: string;
+            };
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleOpening"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

@@ -16,7 +16,7 @@ from ..bd_structure import (
 from ..orders import follows_broadcast
 from ..release_groups import credited_groups, preferred_name, same_group
 from ..storage import media_choices
-from . import movie_parts
+from . import audio_tracks, movie_parts
 from .arc_mapping import subtitle_title_conflict
 from .core import (
     MediaError,
@@ -42,7 +42,7 @@ from .decisions import (
     subtitle_choice,
 )
 from .episode_audio import indexed_audio
-from .extras import add_extras, extra_video_ids, retiring_extras
+from .extras import add_extras, extra_video_ids, held_subtitles, retiring_extras
 from .ledger import (
     _load_transfer_metadata,
     active_versions,
@@ -52,7 +52,7 @@ from .ledger import (
     legacy_version_id,
     tier_rank,
 )
-from .library_subtitles import same_language, superseded
+from .library_subtitles import other_edition, same_language, superseded, written_edition
 from .movie_pack import describe_unmatched, sort_files
 from .mux_publish import mux_status
 from .naming import configured_naming, show_naming
@@ -72,6 +72,7 @@ from .release_assets import (
     indexed_subtitles,
     same_video_name,
     sidecar_files,
+    written_suffix,
 )
 from .replace import (
     EXTRA_PREFIX,
@@ -91,11 +92,13 @@ from .subtitles import (
     coverage_text,
     database,
     describe_subtitle,
+    edition,
     fits_episode,
     language,
     pool,
     purpose,
     sample_tracks,
+    settled_languages,
     text_language,
 )
 
@@ -176,6 +179,7 @@ def _embedded(streams, names=()):
                 "format": s.get("codec_name"),
                 "bitmap": s.get("codec_name")
                 in {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"},
+                **({"default": True} if (s.get("disposition") or {}).get("default") else {}),
             }
         )
     return options
@@ -679,8 +683,10 @@ class _PlanContext:
     arc_plans: dict = field(default_factory=dict)
     all_arc_names: dict = field(default_factory=dict)
     key_arc: dict = field(default_factory=dict)
-    # Reels the user left out: transfer -> their names. Their subtitles stay out too.
+    # Videos the user left out: transfer -> their names. Their subtitles stay out too.
     ignored_extras: dict = field(default_factory=dict)
+    # Subtitles of videos with no episode here yet. They wait instead of going to Other.
+    held_subtitles: list = field(default_factory=list)
 
     def replaced_by(self, key, path, dest):
         """Older versions of the episode a BD at ``path`` clears: in this and sibling
@@ -1298,6 +1304,9 @@ def _read_unlabelled_tracks(ctx, ep, media, options):
     for option in unknown:
         read = lines.get(int(option["id"].removeprefix("track:")), [])
         found = text_language(read)
+        if read:
+            # Not enough to decide by itself, but enough for the user to.
+            option["preview"] = read[:3]
         if found != "und":
             option.update(
                 language=found, language_source="content", purpose="dialogue", preview=read[:3]
@@ -1324,7 +1333,90 @@ def _subtitle_candidates(ctx, ep, media, source_identity):
             all_arc_names=ctx.all_arc_names,
         )
     _read_unlabelled_tracks(ctx, ep, media, options)
+    names = titles_of(ctx.collection["work"])
+    known = settled_languages(ctx.loaded, ctx.decisions)
+    for item in options:
+        item.update(edition(item.get("label", ""), names))
+        spoken = known.get(item.get("sha256"))
+        if spoken and item["language"] in ("und", "zh"):
+            # The same file was imported before and its language settled then.
+            item.update(language=spoken, language_source="inherited")
+            if item["purpose"] == "unknown":
+                item["purpose"] = "dialogue"
+        if item.get("path"):
+            item["written_as"] = written_suffix(item, chosen=True)
+    if ctx.decisions.get("skip_sidecars"):
+        selected = chosen_subtitle_id(ctx.decisions, ep.key, version_id=ep.version_id)
+        for item in _beside_embedded(options):
+            if item["id"] != selected:
+                item.update(trusted=False, needs_assignment=True, skipped=True)
     return options
+
+
+def _beside_embedded(options):
+    """Subtitles of the release in a language the video already carries as a track."""
+    embedded = [
+        o for o in options if o["source"] == "embedded" and o["purpose"] != "partial"
+    ]
+    return [
+        o
+        for o in options
+        if o["source"] in {"sidecar", "bundled"}
+        and o["language"] != "und"
+        and not o.get("invalid")
+        and any(e["language"] == o["language"] and not other_edition(e, o) for e in embedded)
+    ]
+
+
+def _listed_candidates(ctx, ep, options, chosen):
+    """The options as shown. Files with the same content and language point at one of them
+    (``same_as``), which lists every place that holds it (``copies``)."""
+    listed = [{k: v for k, v in o.items() if k not in _INTERNAL} for o in options]
+    records = Path(ctx.data_dir) / "media" / "subtitles"
+
+    def place(item):
+        path = Path(item["path"])
+        kind = (
+            "record"
+            if path.is_relative_to(records)
+            else "library"
+            if path.is_relative_to(ctx.root)
+            else "download"
+        )
+        return {"kind": kind, "label": item.get("label") or path.name, "path": str(path)}
+
+    groups = defaultdict(list)
+    for option, shown in zip(options, listed, strict=True):
+        if option.get("path") and option.get("sha256"):
+            groups[option["sha256"], option["language"]].append((option, shown))
+    for (content, _language), members in groups.items():
+        lead = min(
+            members,
+            key=lambda m: (
+                not (chosen and m[0]["id"] == chosen["id"]),
+                bool(m[0].get("needs_assignment")),
+            ),
+        )
+        copies = [place(option) for option, _shown in members]
+        # Records of the same file that are not offered again, such as an earlier confirmation.
+        for item in ctx.loaded:
+            if (
+                item.get("sha256") == content
+                and item.get("path")
+                and item.get("reviewed_for", item.get("key")) in (None, ep.key)
+                and (copy := place(item)) not in copies
+            ):
+                copies.append(copy)
+        lead[1]["copies"] = copies
+        for _option, shown in members:
+            if shown is not lead[1]:
+                shown["same_as"] = lead[1]["id"]
+    return listed
+
+
+def _edition(option):
+    """The dub and region a subtitle names for itself."""
+    return {k: option[k] for k in ("dub", "region") if option.get(k)}
 
 
 def _local_simplified(options):
@@ -1386,9 +1478,22 @@ def _plan_subtitles(ctx, row, ep, media):
         ctx.collection.get("policy") or {},
         version_id=ep.version_id,
     )
-    row["candidates"] = [
-        {k: v for k, v in o.items() if k not in _INTERNAL} for o in options
-    ]
+    row["candidates"] = _listed_candidates(ctx, ep, options, chosen)
+    if beside := [o for o in _beside_embedded(options) if o.get("trusted") or o.get("skipped")]:
+        row["sidecars"] = [
+            {
+                "label": o["label"],
+                "language": o["language"],
+                "format": o.get("format"),
+                "end": o.get("end"),
+                "embedded": next(
+                    e["label"]
+                    for e in options
+                    if e["source"] == "embedded" and e["language"] == o["language"]
+                ),
+            }
+            for o in beside
+        ]
     # A manual burned-in subtitle decision belongs to the inspected video
     # version. Accept both current and legacy (device-numbered) identities.
     legacy_source_identity = token(
@@ -1422,7 +1527,24 @@ def _plan_subtitles(ctx, row, ep, media):
         )
     )
     if chosen:
-        row["subtitle"] = {k: v for k, v in chosen.items() if k not in _INTERNAL}
+        row["subtitle"] = next(c for c in row["candidates"] if c["id"] == chosen["id"])
+        explicit = chosen_subtitle_id(ctx.decisions, ep.key, version_id=ep.version_id)
+        if not explicit and any(
+            other_edition(o, chosen) or _edition(chosen) and not _edition(o)
+            for o in options
+            if o["language"] == chosen["language"]
+            and allowed(o, ctx.collection.get("policy") or {})
+            and o.get("trusted")
+            and not o.get("needs_assignment")
+        ):
+            row["subtitle_open"] = True
+    elif not row["subtitle_satisfied"] and not row["waived"] and any(
+        not o.get("invalid")
+        and o["purpose"] != "partial"
+        and (o["language"] == "und" or o["language"].startswith("zh"))
+        for o in options
+    ):
+        row["subtitle_pending"] = True
     return _Subtitles(options, chosen, assumption, implicit_web_sub)
 
 
@@ -1490,6 +1612,7 @@ def _plan_companions(ctx, row, ep, subs):
             for o in subs.options
             if o.get("path") and o["id"] != chosen["id"] and o.get("purpose") != "partial"
             and same_language(o.get("language"), Path(o["path"]).name, chosen["language"])
+            and not other_edition(o, chosen)
         }
         companions = [f for f in companions if f["source"] not in older]
     writes, conflicts = [], []
@@ -1497,7 +1620,10 @@ def _plan_companions(ctx, row, ep, subs):
         side, sub = Path(entry["destination"]), Path(entry["source"])
         is_chosen = bool(chosen and chosen.get("path") == str(sub))
         kept = False
-        if old == "keep" and is_chosen and side.exists() and not same_content(sub, side):
+        if (
+            is_chosen and old and side.exists() and not same_content(sub, side)
+            and (old == "keep" or _holds_other_edition(ctx, side, chosen))
+        ):
             # Both editions stay: the new one takes the place of an additional edition.
             side = side.parent / "Subtitles" / (
                 f"{ep.dest.stem}.{token(chosen['id'])[:8]}{side.name[len(ep.dest.stem):]}"
@@ -1530,6 +1656,9 @@ def _plan_companions(ctx, row, ep, subs):
                 and not entry.get("replace_owned")
                 and all(c["path"] != str(side) for c in conflicts)
             )
+            copies = row["subtitle"].get("copies")
+            if row["subtitle_published"] and copies and all(c["path"] != str(side) for c in copies):
+                copies.append({"kind": "library", "label": side.name, "path": str(side)})
         if not kept:
             writes.append(entry)
     if conflicts:
@@ -1548,12 +1677,24 @@ def _plan_superseded(ctx, row, ep, chosen, writes):
         return
     with database(ctx.data_dir) as db:
         old = superseded(
-            db, ep.dest, chosen["language"], [f["destination"] for f in writes]
+            db,
+            ep.dest,
+            chosen["language"],
+            [f["destination"] for f in writes],
+            chosen,
+            titles_of(ctx.collection["work"]),
         )
     old = [o for o in old if _path_key(Path(o["path"])) not in ep.doomed_keys]
     if old:
         entry["supersedes"] = old
         row["subtitle_replaces"] = [o["path"] for o in old]
+
+
+def _holds_other_edition(ctx, side, chosen):
+    """Our own subtitle on this path was made for another dub or region than the chosen one."""
+    with database(ctx.data_dir) as db:
+        names = titles_of(ctx.collection["work"])
+        return other_edition(written_edition(db, side, names), chosen)
 
 
 def _subtitle_conflict(ctx, side, sub, option):
@@ -1631,6 +1772,13 @@ def _plan_chosen_episode(ctx, row, ep, files, swaps):
         _reject_external_segments(row, ep)
     else:
         media = verified
+    silent = (
+        audio_tracks.unmarked(media["streams"])
+        if "streams" in media
+        else (ctx.reported.get(ep.key) or {}).get("audio_unmarked")
+    )
+    if silent:
+        row["audio_unmarked"] = silent
     subs = _plan_subtitles(ctx, row, ep, media)
     if stamp(ep.path) != ep.signature:
         raise MediaError("SOURCE_CHANGED", "核验期间源文件已变化")
@@ -1871,6 +2019,10 @@ def _assemble_plan(
         plan["kept_extras"] = ctx.kept_extras
     if arc_mappings:
         plan["arc_mappings"] = arc_mappings
+    if ctx.held_subtitles:
+        plan["held_subtitles"] = ctx.held_subtitles
+    if any(r.get("sidecars") for r in rows):
+        plan["sidecars_skipped"] = bool(ctx.decisions.get("skip_sidecars"))
     plan["progress"] = {
         "total": len(rows),
         "downloaded": sum(r["downloaded"] for r in rows),
@@ -1916,10 +2068,19 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         and _measured_length(Path(on_disk[v["transfer_id"], v["relative"]]), config),
     )
     extra_videos = extra_video_ids(extras)
-    ignored = defaultdict(list)
+    ignored, waiting = defaultdict(list), defaultdict(list)
     for v in listing:
-        if v.get("bonus") and v["mapping"] == "manual" and not v["keys"] and not v.get("extra"):
+        if v.get("extra") or v["keys"] and set(v["keys"]) <= set(targets):
+            continue
+        if v["mapping"] == "manual" and not v["keys"]:
             ignored[v["transfer_id"]].append(Path(v["relative"]))
+        else:
+            reason = (
+                "outside" if v["keys"] or v["mapping"] == "film"
+                else "unready" if v["relative"] in unready
+                else "waiting"
+            )
+            waiting[v["transfer_id"]].append((Path(v["relative"]), reason))
     indexed, videos = indexed_subtitles(
         assets,
         found,
@@ -1986,6 +2147,7 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         all_arc_names=all_arc_names,
         key_arc=key_arc,
         ignored_extras=ignored,
+        held_subtitles=held_subtitles(assets, indexed, bundles, waiting),
     )
     rows, files, swaps = [], [], []
     for key, target in targets.items():

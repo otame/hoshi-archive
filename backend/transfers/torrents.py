@@ -34,7 +34,7 @@ class Payload:
     start_stopped: bool = False
     category: str = ""
     managed_seeding: bool = False
-    subtitles: int = 0
+    subtitle_paths: tuple[str, ...] = ()
     total_bytes: int = 0
 
 
@@ -190,7 +190,7 @@ def torrent_payload(raw, force_private=False):
             name or "手动种子",
             raw=raw,
             video_paths=video_paths(info),
-            subtitles=len(_member_paths(info, _SUBTITLE_SUFFIX_BYTES)),
+            subtitle_paths=_member_paths(info, _SUBTITLE_SUFFIX_BYTES),
             total_bytes=_total_bytes(info),
         )
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError):

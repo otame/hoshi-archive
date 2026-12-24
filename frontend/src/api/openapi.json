@@ -744,6 +744,213 @@
         "title": "AudioMux",
         "type": "object"
       },
+      "AudioNote": {
+        "additionalProperties": true,
+        "description": "听过以后记下一条音轨是什么语言。不改写视频。",
+        "properties": {
+          "index": {
+            "description": "音轨在视频里的流编号",
+            "title": "Index",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ja",
+                  "zh",
+                  "yue",
+                  "en",
+                  "ko",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "听到的语言；不给就删掉备注",
+            "title": "Language"
+          },
+          "text": {
+            "default": "",
+            "description": "判断的依据，不超过 200 字",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "index"
+        ],
+        "title": "AudioNote",
+        "type": "object"
+      },
+      "AudioNoteState": {
+        "additionalProperties": true,
+        "properties": {
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "stale": {
+            "description": "记备注以后视频文件变过，要重新核对",
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "language",
+          "text",
+          "stale"
+        ],
+        "title": "AudioNoteState",
+        "type": "object"
+      },
+      "AudioTrack": {
+        "additionalProperties": true,
+        "properties": {
+          "channels": {
+            "title": "Channels",
+            "type": "string"
+          },
+          "codec": {
+            "title": "Codec",
+            "type": "string"
+          },
+          "default": {
+            "description": "文件里标成默认的音轨",
+            "title": "Default",
+            "type": "boolean"
+          },
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "文件标签里的语言，没标时为空",
+            "title": "Language"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AudioNoteState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "plex": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlexAudio"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "description": "unmarked 没标语言，conflict 和发布说明或 Plex 不一致",
+            "enum": [
+              "unmarked",
+              "conflict",
+              "marked"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "language",
+          "title",
+          "codec",
+          "channels",
+          "default",
+          "plex",
+          "note",
+          "state"
+        ],
+        "title": "AudioTrack",
+        "type": "object"
+      },
+      "AudioTracks": {
+        "additionalProperties": true,
+        "description": "一集各条音轨的语言依据。片库不改写音轨。",
+        "properties": {
+          "claims": {
+            "description": "发布说明里写明的音轨语言",
+            "items": {
+              "type": "string"
+            },
+            "title": "Claims",
+            "type": "array"
+          },
+          "duration": {
+            "title": "Duration",
+            "type": "number"
+          },
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "plex_message": {
+            "description": "没有 Plex 识别值时的原因",
+            "title": "Plex Message",
+            "type": "string"
+          },
+          "release": {
+            "description": "下载任务的标题",
+            "title": "Release",
+            "type": "string"
+          },
+          "tracks": {
+            "items": {
+              "$ref": "#/components/schemas/AudioTrack"
+            },
+            "title": "Tracks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "file",
+          "duration",
+          "release",
+          "claims",
+          "tracks",
+          "plex_message"
+        ],
+        "title": "AudioTracks",
+        "type": "object"
+      },
       "BaiduImport": {
         "properties": {
           "code": {
@@ -3885,6 +4092,50 @@
         "title": "HealthIssues",
         "type": "object"
       },
+      "HeldSubtitle": {
+        "additionalProperties": true,
+        "description": "所属视频还没有对应到集的字幕：等着视频，不放进 Other。",
+        "properties": {
+          "reason": {
+            "description": "waiting 等待确认集号，unready 所属视频还没下载好，outside 所属视频不在这张片单里",
+            "enum": [
+              "waiting",
+              "unready",
+              "outside"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "relative": {
+            "description": "字幕在下载或字幕包里的相对路径",
+            "title": "Relative",
+            "type": "string"
+          },
+          "transfer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transfer Id"
+          },
+          "video": {
+            "description": "同名的视频",
+            "title": "Video",
+            "type": "string"
+          }
+        },
+        "required": [
+          "relative",
+          "video",
+          "reason"
+        ],
+        "title": "HeldSubtitle",
+        "type": "object"
+      },
       "HistoryEntry": {
         "additionalProperties": true,
         "properties": {
@@ -4148,7 +4399,7 @@
       },
       "IssueDecision": {
         "additionalProperties": true,
-        "description": "处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、\nmap 指定文件对应的集号、resequence 把一组文件依次对到连续的集上、\nreplace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件、\nreplace_subtitle 和 keep_subtitle 对同名字幕做同样的选择、keep_extras 和 remove_extras\n决定旧版特典是留下还是随旧版移除、replace_files 选择预览里列出的哪些旧文件由新下载的换掉。",
+        "description": "处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、\nmap 指定文件对应的集号、resequence 把一组文件依次对到连续的集上、\nreplace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件、\nreplace_subtitle 和 keep_subtitle 对同名字幕做同样的选择、keep_extras 和 remove_extras\n决定旧版特典是留下还是随旧版移除、replace_files 选择预览里列出的哪些旧文件由新下载的换掉、\nskip_sidecars 和 attach_sidecars 决定视频已有内封轨的语言还要不要附带外挂字幕。",
         "properties": {
           "action": {
             "anyOf": [
@@ -4165,7 +4416,9 @@
                   "keep_subtitle",
                   "keep_extras",
                   "remove_extras",
-                  "replace_files"
+                  "replace_files",
+                  "skip_sidecars",
+                  "attach_sidecars"
                 ],
                 "type": "string"
               },
@@ -5326,6 +5579,55 @@
         "title": "OpenListConnection",
         "type": "object"
       },
+      "OpeningLine": {
+        "additionalProperties": true,
+        "properties": {
+          "start": {
+            "description": "这句开始的时间（秒）",
+            "title": "Start",
+            "type": "number"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "text"
+        ],
+        "title": "OpeningLine",
+        "type": "object"
+      },
+      "OpeningSide": {
+        "additionalProperties": true,
+        "properties": {
+          "label": {
+            "description": "读的是哪份字幕",
+            "title": "Label",
+            "type": "string"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/OpeningLine"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "message": {
+            "description": "读不出对白时的说明",
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "lines",
+          "message"
+        ],
+        "title": "OpeningSide",
+        "type": "object"
+      },
       "OtherFilm": {
         "additionalProperties": true,
         "description": "下载里不属于这张片单的另一部电影。",
@@ -5460,6 +5762,17 @@
             "title": "Ok",
             "type": "boolean"
           },
+          "subtitle_files": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackSubtitles"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "没有文件清单时没有"
+          },
           "subtitles": {
             "description": "清单里的外挂字幕数",
             "title": "Subtitles",
@@ -5533,6 +5846,26 @@
             },
             "title": "Keep Old",
             "type": "array"
+          },
+          "languages": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "enum": [
+                    "zh-Hans",
+                    "zh-Hant",
+                    "zh"
+                  ],
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "字幕条目 ID → 用户指定的语言，写入时用在文件名上",
+            "title": "Languages"
           },
           "overrides": {
             "description": "明知与预览判断不同仍要采用的集",
@@ -5701,6 +6034,39 @@
           "last"
         ],
         "title": "PackPart",
+        "type": "object"
+      },
+      "PackSubtitles": {
+        "additionalProperties": true,
+        "description": "整包说明和逐个文件实际覆盖的字幕。",
+        "properties": {
+          "claim": {
+            "description": "标题里关于字幕的说明，只代表整包，不代表每个文件",
+            "title": "Claim",
+            "type": "string"
+          },
+          "unmatched": {
+            "description": "对不上任何视频的字幕",
+            "items": {
+              "type": "string"
+            },
+            "title": "Unmatched",
+            "type": "array"
+          },
+          "videos": {
+            "items": {
+              "$ref": "#/components/schemas/VideoSubtitles"
+            },
+            "title": "Videos",
+            "type": "array"
+          }
+        },
+        "required": [
+          "claim",
+          "videos",
+          "unmatched"
+        ],
+        "title": "PackSubtitles",
         "type": "object"
       },
       "ParsedFeedTitle": {
@@ -6137,6 +6503,60 @@
         "title": "PlanReplacement",
         "type": "object"
       },
+      "PlanSidecar": {
+        "additionalProperties": true,
+        "description": "视频已有同语言内封字幕时，下载里另带的一份外挂字幕。",
+        "properties": {
+          "embedded": {
+            "description": "同语言的内封轨",
+            "title": "Embedded",
+            "type": "string"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "最后一条字幕的时间（秒）",
+            "title": "End"
+          },
+          "format": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Format"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "language",
+          "embedded"
+        ],
+        "title": "PlanSidecar",
+        "type": "object"
+      },
       "PlanSummary": {
         "additionalProperties": true,
         "description": "入库预览的汇总，同名和异名的替换都算在内。",
@@ -6152,6 +6572,14 @@
               "$ref": "#/components/schemas/ArcMappingEntry"
             },
             "title": "Arc Mappings",
+            "type": "array"
+          },
+          "audio_unmarked": {
+            "description": "这次入库的视频里，有音轨没标语言的集",
+            "items": {
+              "type": "string"
+            },
+            "title": "Audio Unmarked",
             "type": "array"
           },
           "conflicts": {
@@ -6170,6 +6598,14 @@
           "extras_added": {
             "title": "Extras Added",
             "type": "integer"
+          },
+          "held_subtitles": {
+            "description": "等所属视频确认集号的字幕，这次不写入",
+            "items": {
+              "$ref": "#/components/schemas/HeldSubtitle"
+            },
+            "title": "Held Subtitles",
+            "type": "array"
           },
           "kept": {
             "description": "已入库、这次不动的正片",
@@ -6229,6 +6665,20 @@
             },
             "title": "Seasons",
             "type": "array"
+          },
+          "sidecars": {
+            "description": "与内封字幕同语言的外挂字幕",
+            "items": {
+              "$ref": "#/components/schemas/PlanSidecar"
+            },
+            "title": "Sidecars",
+            "type": "array"
+          },
+          "sidecars_skipped": {
+            "default": false,
+            "description": "已选择只保留内封字幕，sidecars 不写入",
+            "title": "Sidecars Skipped",
+            "type": "boolean"
           }
         },
         "required": [
@@ -6321,6 +6771,39 @@
           "created"
         ],
         "title": "PlanTask",
+        "type": "object"
+      },
+      "PlexAudio": {
+        "additionalProperties": true,
+        "properties": {
+          "label": {
+            "description": "Plex 显示的名称",
+            "title": "Label",
+            "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "selected": {
+            "description": "Plex 现在给这个账号选的音轨",
+            "title": "Selected",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "language",
+          "label",
+          "selected"
+        ],
+        "title": "PlexAudio",
         "type": "object"
       },
       "PlexCounts": {
@@ -7810,6 +8293,18 @@
             ],
             "description": "已合入外挂音轨时的结果"
           },
+          "audio_unmarked": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "有几条音轨没标语言",
+            "title": "Audio Unmarked"
+          },
           "candidates": {
             "anyOf": [
               {
@@ -8126,6 +8621,30 @@
             ],
             "description": "还没决定的同名字幕冲突；处理完之前这一集的字幕不会写入",
             "title": "Subtitle Conflicts"
+          },
+          "subtitle_open": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "另有不同配音或地区版本的同语言字幕，选中的只是默认，不代表用户的选择",
+            "title": "Subtitle Open"
+          },
+          "subtitle_pending": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "找到了可能的中文字幕，语言、用途或对应关系还要确认；没找到时没有这一项",
+            "title": "Subtitle Pending"
           },
           "subtitle_published": {
             "anyOf": [
@@ -11594,6 +12113,33 @@
             ],
             "title": "Bitmap"
           },
+          "copies": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SubtitleCopy"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "内容和语言都相同的几份分别在哪里",
+            "title": "Copies"
+          },
+          "default": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "内封轨在文件里标成默认；播放器按它或自己的设置选轨",
+            "title": "Default"
+          },
           "dialogue_timeline": {
             "anyOf": [
               {
@@ -11604,6 +12150,18 @@
               }
             ],
             "title": "Dialogue Timeline"
+          },
+          "dub": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "名称里写明对应的配音版本，例如普通话",
+            "title": "Dub"
           },
           "edition": {
             "anyOf": [
@@ -11688,6 +12246,18 @@
             ],
             "title": "Language"
           },
+          "language_conflict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "对白读出的简繁，与名称标的不同时才有",
+            "title": "Language Conflict"
+          },
           "language_source": {
             "anyOf": [
               {
@@ -11697,7 +12267,7 @@
                 "type": "null"
               }
             ],
-            "description": "语言的依据：content 按对白内容识别，user 由用户指定；其余来自文件名或轨道标签",
+            "description": "语言的依据：content 按对白内容识别，user 由用户指定，inherited 沿用同一份字幕以前确认的结果；其余来自文件名或轨道标签",
             "title": "Language Source"
           },
           "name": {
@@ -11751,6 +12321,30 @@
             "description": "dialogue、partial、unknown 等",
             "title": "Purpose"
           },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "名称里写明的地区版本，例如香港",
+            "title": "Region"
+          },
+          "same_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "内容和语言与另一个候选相同，列在它的 copies 里",
+            "title": "Same As"
+          },
           "sha256": {
             "anyOf": [
               {
@@ -11761,6 +12355,18 @@
               }
             ],
             "title": "Sha256"
+          },
+          "skipped": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "已选择只保留内封字幕，这份不附带",
+            "title": "Skipped"
           },
           "source": {
             "anyOf": [
@@ -11808,6 +12414,18 @@
             ],
             "description": "可以用，但建议核对的地方，例如片尾说明超出时长",
             "title": "Warning"
+          },
+          "written_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "选用后写入媒体库的文件名后缀，例如 .zh.ass",
+            "title": "Written As"
           }
         },
         "required": [
@@ -11862,6 +12480,36 @@
           "incoming"
         ],
         "title": "SubtitleConflict",
+        "type": "object"
+      },
+      "SubtitleCopy": {
+        "additionalProperties": true,
+        "description": "同一份字幕的一处：媒体库成品、下载文件，或片库保存的上传与下载记录。",
+        "properties": {
+          "kind": {
+            "enum": [
+              "library",
+              "download",
+              "record"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "label",
+          "path"
+        ],
+        "title": "SubtitleCopy",
         "type": "object"
       },
       "SubtitleFile": {
@@ -12216,6 +12864,29 @@
           "existing_subtitles"
         ],
         "title": "SubtitleOnlyVideo",
+        "type": "object"
+      },
+      "SubtitleOpening": {
+        "additionalProperties": true,
+        "description": "同一集现在的字幕和候选字幕的开头几句。",
+        "properties": {
+          "candidate": {
+            "$ref": "#/components/schemas/OpeningSide"
+          },
+          "current": {
+            "$ref": "#/components/schemas/OpeningSide"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "current",
+          "candidate"
+        ],
+        "title": "SubtitleOpening",
         "type": "object"
       },
       "SubtitlePackSearch": {
@@ -14392,6 +15063,36 @@
           "next_check_at"
         ],
         "title": "UpgradeWatch",
+        "type": "object"
+      },
+      "VideoSubtitles": {
+        "additionalProperties": true,
+        "description": "清单里一个视频自己的外挂字幕。``languages`` 为空时，内封或硬字幕要下载后才能核实。",
+        "properties": {
+          "bonus": {
+            "description": "片头片尾、NC 版等附加视频",
+            "title": "Bonus",
+            "type": "boolean"
+          },
+          "languages": {
+            "description": "每份外挂字幕一项，按文件名认出的语言",
+            "items": {
+              "type": "string"
+            },
+            "title": "Languages",
+            "type": "array"
+          },
+          "relative": {
+            "title": "Relative",
+            "type": "string"
+          }
+        },
+        "required": [
+          "relative",
+          "bonus",
+          "languages"
+        ],
+        "title": "VideoSubtitles",
         "type": "object"
       },
       "VolumeCandidate": {
@@ -17030,6 +17731,170 @@
         "summary": "Expand Archive"
       }
     },
+    "/api/collections/{cid}/audio-tracks": {
+      "get": {
+        "description": "这一集每条音轨的语言：文件标签、发布说明、Plex 识别到的值和用户的备注。只读。",
+        "operationId": "audio_track_languages_api_collections__cid__audio_tracks_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AudioTracks"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Audio Track Languages"
+      }
+    },
+    "/api/collections/{cid}/audio-tracks/clip": {
+      "get": {
+        "description": "一条音轨里的几秒，用来听是什么语言。",
+        "operationId": "audio_track_clip_api_collections__cid__audio_tracks_clip_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "index",
+            "required": true,
+            "schema": {
+              "title": "Index",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "at",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "At",
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "audio/wav": {}
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Audio Track Clip"
+      }
+    },
+    "/api/collections/{cid}/audio-tracks/note": {
+      "post": {
+        "description": "记下听出来的语言和依据。只存备注，不改写视频和播放器设置。",
+        "operationId": "audio_track_note_api_collections__cid__audio_tracks_note_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AudioNote"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AudioTracks"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Audio Track Note"
+      }
+    },
     "/api/collections/{cid}/baidu": {
       "get": {
         "operationId": "status_api_collections__cid__baidu_get",
@@ -18651,6 +19516,64 @@
           }
         },
         "summary": "Confirm"
+      }
+    },
+    "/api/collections/{cid}/subtitle-packs/opening": {
+      "get": {
+        "description": "这一集现在的开头几句，和预览里一份字幕的开头几句，用来核对是不是同一集。",
+        "operationId": "opening_api_collections__cid__subtitle_packs_opening_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "item",
+            "required": true,
+            "schema": {
+              "title": "Item",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubtitleOpening"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Opening"
       }
     },
     "/api/collections/{cid}/subtitle-packs/preview": {

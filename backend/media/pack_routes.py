@@ -22,6 +22,9 @@ router = APIRouter(prefix="/collections/{cid}/subtitle-packs")
 # 字幕包上传的上限：原先按 base64 文本计 48 MiB，折合原始字节 36 MiB。
 UPLOAD_LIMIT = 36 * 1024 * 1024
 
+# 压缩包本身不能预览的原因。缺密码和网络错误换个时候再试就好，不记。
+_UNREADABLE = {"ARCHIVE_UNSAFE", "ARCHIVE_LIMIT", "SUBTITLE_EMPTY", "SUBTITLE_INVALID"}
+
 
 def _demo_pack(c):
     name = c["work"]["title"] + ".BD.chs.zip"
@@ -82,6 +85,11 @@ def packages(
         result = {"items": [], "issues": [exc.issue()]}
     if result["issues"]:
         lib.record_activity("subtitle_error", result["issues"][0]["message"], cid)
+    failed = pack_review.failures(lib)
+    for item in result["items"]:
+        if known := failed.get(pack_review.failure_id(source, _identity(source, item["url"]))):
+            at = datetime.fromtimestamp(known["at"], UTC).isoformat(timespec="seconds")
+            item["last_failure"] = {"at": at, "message": known["message"]}
     ident = network.token([cid, source, keyword.strip().casefold(), post])
     at = clock.finish(lib.folder, ident, not result["issues"])
     # 附件是并行读的，各自的等待加起来会超过实际经过的时间。
@@ -114,6 +122,17 @@ def current_preview(request: Request, cid: str):
     lib = request.app.state.library
     lib.collection(cid)
     return {"draft": pack_review.current(lib, cid)}
+
+
+def _identity(source, address):
+    """What an online package stays the same under; a forum attachment's address expires."""
+    return network._attachment_identity(address) if source == "vcb" else address
+
+
+@router.get("/opening", responses=returns(rs.SubtitleOpening))
+def opening(request: Request, cid: str, key: str, item: str):
+    """这一集现在的开头几句，和预览里一份字幕的开头几句，用来核对是不是同一集。"""
+    return pack_review.opening(request.app.state.library, cid, key, item)
 
 
 def _password(value):
@@ -233,12 +252,18 @@ def _from_json(lib, c, body, password):
             or max(len(post), len(address)) > 4096
         ):
             raise HTTPException(422, "请选择有效的在线字幕包")
-        identity = network._attachment_identity(address) if source == "vcb" else address
+        identity = _identity(source, address)
         staged = pack_review.staged_collection(c, [source, post, identity])
         with network.online_routes(lib.config()):
-            return pack_sources.get_package(
+            name, result = pack_sources.get_package(
                 lib.folder, staged, source, post, address, password
             )
+        blocked = next((i for i in result["issues"] if i.get("code") in _UNREADABLE), None)
+        if result["items"]:
+            pack_review.record_failure(lib, source, identity)
+        elif blocked:
+            pack_review.record_failure(lib, source, identity, blocked["message"])
+        return name, result
     raise HTTPException(422, "请选择在线字幕包或上传文件")
 
 
@@ -252,4 +277,5 @@ def confirm(request: Request, cid: str, payload: rq.PackConfirm):
         body.get("choices"),
         body.get("overrides", []),
         body.get("keep_old") or [],
+        body.get("languages"),
     )

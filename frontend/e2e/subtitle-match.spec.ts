@@ -520,3 +520,177 @@ test("固定偏移、独立片尾和分段电影都先预览，确认后才写",
     await request.delete("/api/collections/" + cid).catch(() => {});
   }
 });
+
+test("字幕包按语言整批选择并指定语言，季别没确认时对比开头，不能预览的包不影响原来的选择", async ({ page, request }) => {
+  const collection = await (await request.post("/api/collections", {
+    data: { work_ref: { provider: "tmdb", kind: "tv", source_id: "900001" }, keys: Array.from({ length: 12 }, (_, i) => `S01E${String(i + 1).padStart(2, "0")}`) },
+  })).json();
+  const item = (id: string, n: string, language: string, extra = {}) => ({
+    id, label: `[Orbit] Hoshi Kiroku [${n}].${id}.ass`, language, hint: "S01E" + n, written_as: `.${language === "und" ? "und" : "zh"}.ass`,
+    preview: ["第" + n + "集对白"], review_reason: "", unavailable: "", bonus: false, ...extra,
+  });
+  const doubt = { season_open: true, review_reason: "没有标明是第几季，只对上了集号" };
+  const draft = {
+    id: "d1", name: "整季.zip", confirmed: false, issues: [],
+    items: [
+      item("s1", "01", "zh-Hans"), item("s2", "02", "zh-Hans"), item("t1", "01", "zh-Hant"), item("t2", "02", "zh-Hant"),
+      item("u3", "03", "und"), item("q4", "04", "zh-Hans", doubt),
+      item("sp", "SP", "zh-Hans", { bonus: true, hint: null, review_reason: "片头、片尾或特典，需手动核对" }),
+    ],
+    rows: ["01", "02", "03", "04"].map((n) => ({
+      key: "S01E" + n, title: "", keep: false, selected: { "01": "s1", "02": "s2", "03": "u3" }[n] || "",
+      existing: "", existing_files: [], overruns: {},
+    })),
+  };
+  const packs = ["合集.rar", "另一版.zip"].map((label, i) => ({
+    label, source: "vcb", url: "pack-" + i, post: "", match_level: "exact", match_reason: "",
+  }));
+  let sent: Record<string, unknown> | null = null;
+  await page.route("**/subtitle-packs?**", (route) => route.fulfill({ json: {
+    items: new URL(route.request().url()).searchParams.get("source") === "vcb" ? packs : [], issues: [],
+  } }));
+  await page.route("**/subtitle-packs/preview", (route) => route.request().method() === "GET"
+    ? route.fulfill({ json: { draft } })
+    : route.fulfill({ status: 422, json: { detail: "不处理嵌套压缩包：里面还有「第一季/BD.rar」" } }));
+  await page.route("**/subtitle-packs/opening?**", (route) => route.fulfill({ json: {
+    key: "S01E04",
+    current: { label: "内封 日语", lines: [{ start: 12, text: "おはよう" }], message: "" },
+    candidate: { label: "q4", lines: [{ start: 13, text: "早上好" }], message: "" },
+  } }));
+  await page.route("**/subtitle-packs/confirm", (route) => {
+    sent = route.request().postDataJSON();
+    return route.fulfill({ json: { confirmed: 4 } });
+  });
+  try {
+    await page.goto("/#/collections/" + collection.id);
+    await page.getByRole("button", { name: "字幕", exact: true }).click();
+    const review = page.getByRole("region", { name: "整季匹配预览" });
+    const batch = review.getByRole("group", { name: "按语言整批选择" });
+    await expect(batch).toContainText("另有特典 1 份");
+    await batch.getByRole("button", { name: "选繁体中文（2 份）" }).click();
+    await expect(review.getByText("[Orbit] Hoshi Kiroku [02].t2.ass")).toBeVisible();
+
+    // 一个包预览失败：说明原因，已经选好的不变，失败过的包标出来。
+    const nested = page.locator(".pack-option", { hasText: "合集.rar" });
+    await nested.getByRole("button", { name: "预览匹配" }).click();
+    await expect(page.getByText(/「整季.zip」的预览和已选的集没有变/)).toBeVisible();
+    await expect(nested).toContainText("第一季/BD.rar");
+    await expect(page.locator(".pack-option", { hasText: "另一版.zip" })).not.toContainText("没能预览");
+    await expect(review.getByText("[Orbit] Hoshi Kiroku [02].t2.ass")).toBeVisible();
+
+    await expect(review).toContainText("写入 .und.ass");
+    await review.getByRole("button", { name: "这 1 份都是简体" }).click();
+    await expect(review).not.toContainText("写入 .und.ass");
+
+    await expect(review.getByText("3 / 4 集")).toBeVisible();
+    await review.getByRole("button", { name: "已核对是这一季，按集号选中" }).click();
+    await review.getByRole("button", { name: "调整 S01E04" }).click();
+    await review.getByRole("button", { name: "对比开头的对白" }).click();
+    await expect(review.getByLabel("现在的字幕开头")).toContainText("おはよう");
+    await expect(review.getByLabel("选中的字幕开头")).toContainText("早上好");
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await review.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await review.getByRole("button", { name: "确认匹配（4 集）" }).click();
+    await expect.poll(() => sent).toEqual({
+      id: "d1", choices: { S01E01: "t1", S01E02: "t2", S01E03: "u3", S01E04: "q4" },
+      overrides: ["S01E04"], languages: { u3: "zh-Hans" },
+    });
+  } finally {
+    await request.delete("/api/collections/" + collection.id).catch(() => {});
+  }
+});
+
+test("逐集列出字幕的语言、配音和所在位置，入库预览里决定外挂去留并试听没标语言的音轨", async ({ page, request }) => {
+  const collection = await (await request.post("/api/collections", {
+    data: { work_ref: { provider: "tmdb", kind: "movie", source_id: "900002" }, keys: ["movie"] },
+  })).json();
+  const path = "/api/collections/" + collection.id;
+  const dubbed = {
+    id: "track:1", label: "简体", source: "embedded", language: "zh-Hans", purpose: "dialogue", dub: "普通话", default: true,
+  };
+  const row = {
+    key: "movie", status: "ready", downloaded: true, published: false, subtitle_satisfied: false, subtitle_pending: true,
+    source: "/downloads/Orbit.mkv", audio_unmarked: 1, subtitle_open: true, subtitle: dubbed, issues: [],
+    candidates: [
+      dubbed,
+      { id: "up", label: "Orbit.sc.ass", source: "upload", language: "zh-Hans", purpose: "dialogue", language_source: "inherited",
+        written_as: ".zh.ass", copies: [
+          { kind: "record", label: "Orbit.sc.ass", path: "/data/a.ass" }, { kind: "library", label: "Orbit.zh.ass", path: "/movies/Orbit.zh.ass" },
+        ] },
+      { id: "again", label: "重复的一份", source: "sidecar", language: "zh-Hans", same_as: "up" },
+    ],
+  };
+  await page.route("**" + path, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    const body = await response.json();
+    return route.fulfill({ response, json: { ...body, report: { ...body.report, rows: [row] } } });
+  });
+  let skipped = false;
+  const decisions: unknown[] = [];
+  const track = {
+    index: 1, language: null, title: "", codec: "FLAC", channels: "2.0", default: true, note: null as unknown, state: "unmarked",
+    plex: { language: "en", label: "English (FLAC Stereo)", selected: true },
+  };
+  await page.route("**" + path + "/plans", (route) => route.fulfill({ json: {
+    id: "p1", plan_version: "p1", files: [], issues: [],
+    summary: {
+      added: 1, replaced: 0, kept: 0, conflicts: 0, extras_added: 0, removed_files: 0, removed_bytes: 0, removed_subtitles: 0,
+      replacements: [], old_extras: [], audio_unmarked: ["movie"], sidecars_skipped: skipped,
+      held_subtitles: [{ relative: "Subs/特别篇.sc.ass", video: "特别篇.mkv", reason: "waiting" }],
+      sidecars: [{ key: "movie", label: "Orbit.sc.ass", language: "zh-Hans", format: "ass", end: 3411.77, embedded: "简体" }],
+    },
+  } }));
+  await page.route("**/api/issues/**", (route) => {
+    decisions.push(route.request().postDataJSON());
+    skipped = true;
+    return route.fulfill({ json: {} });
+  });
+  await page.route("**" + path + "/audio-tracks**", (route) => route.fulfill({ json: {
+    key: "movie", file: "Orbit.mkv", duration: 6000, release: "", claims: ["ja"], tracks: [track], plex_message: "",
+  } }));
+  await page.route("**" + path + "/audio-tracks/clip?**", (route) => route.fulfill({ status: 200, contentType: "audio/wav", body: "" }));
+  await page.route("**" + path + "/audio-tracks/note", (route) => {
+    const body = route.request().postDataJSON();
+    decisions.push(body);
+    track.note = { language: body.language, text: body.text, stale: false };
+    return route.fallback();
+  });
+  try {
+    await page.goto("/#/collections/" + collection.id);
+    const episode = page.getByRole("button", { name: /^电影/ });
+    await expect(episode).toContainText("字幕待确认");
+    await episode.click();
+    const options = page.getByRole("list", { name: /的可选字幕$/ });
+    await expect(options.getByRole("listitem")).toHaveCount(2);
+    await expect(options).toContainText("对应普通话配音");
+    await expect(options).toContainText("沿用同一份以前确认的");
+    await expect(options).toContainText("媒体库 /movies/Orbit.zh.ass");
+    await expect(page.getByText(/还不是你的选择/)).toBeVisible();
+
+    await page.getByRole("button", { name: "入库预览", exact: true }).click();
+    await page.getByRole("button", { name: "生成预览" }).click();
+    await page.getByText("1 份字幕等待确认集号").click();
+    await expect(page.getByText("Subs/特别篇.sc.ass")).toBeVisible();
+    const sidecars = page.getByRole("group", { name: "同语言的外挂字幕" });
+    await sidecars.getByText("逐份查看").click();
+    await expect(sidecars).toContainText("最后一句 56:52");
+    await sidecars.getByRole("button", { name: /^只保留内封字幕/ }).click();
+    await expect(sidecars).toContainText("现在只保留内封字幕");
+    expect(decisions.pop()).toEqual({ action: "skip_sidecars" });
+
+    await page.getByText("1 集有音轨没标语言，照常入库").click();
+    await page.getByRole("button", { name: "核对音轨语言" }).click();
+    const audio = page.getByRole("region", { name: "音轨语言" });
+    await expect(audio).toContainText("文件标签：没有标明；Plex 识别为：英语");
+    await audio.getByRole("button", { name: "试听 25:00" }).click();
+    await expect(audio.locator("audio")).toHaveAttribute("src", /index=1&at=1500/);
+    await audio.getByLabel("听到的语言").selectOption("ja");
+    await audio.getByLabel("判断依据").fill("25 分钟处是日语");
+    await audio.getByRole("button", { name: "记下" }).click();
+    await expect(audio).toContainText("你听到的：日语，25 分钟处是日语");
+    expect(decisions.pop()).toEqual({ key: "movie", index: 1, language: "ja", text: "25 分钟处是日语" });
+  } finally {
+    await request.delete(path).catch(() => {});
+  }
+});

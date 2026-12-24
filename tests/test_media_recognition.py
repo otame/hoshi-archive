@@ -131,6 +131,14 @@ def test_subtitle_language_purpose_and_utf16_decoding():
     assert subtitles.language("Subs/JP/[Orbit] 星轨档案 [01].ass") == "ja"
     assert subtitles.language("[Orbit] 星轨档案 [JP BD]/01.ass") == "und"
     assert subtitles.language("[Orbit] 星轨档案 [01].jpsc.ass") == "zh-Hans"
+    # 末尾的标记说的是这个文件，比目录和标题里的先算数。
+    assert subtitles.language("[Orbit] 星轨档案 [01].GB.ass") == "zh-Hans"
+    assert subtitles.language("CHS&CHT/[Orbit] 星轨档案 [01].BIG5.ass") == "zh-Hant"
+    assert subtitles.language("01.en-GB.srt") == "en"
+    # 日语里也有整行汉字：没有简繁独有的字，不能当成中文。
+    lines = ["出発準備完了", "緊急事態", "作戦開始", "全員集合", "了解"]
+    assert subtitles.text_language(lines * 5) == "und"
+    assert subtitles.text_language(["我们马上出发", "这里没有别的船"] * 10) == "zh-Hans"
 
     for enc in ("utf-16-le", "utf-16-be"):
         blob = "1\n00:00:01,000 --> 00:00:03,000\n你好世界\n".encode(enc)

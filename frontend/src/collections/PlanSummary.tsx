@@ -1,7 +1,8 @@
 import { useState } from "react";
 import type { IssueDecision, PlanSummary } from "../api/types";
-import { bytes } from "../lib/format";
+import { bytes, clock } from "../lib/format";
 import { episodeLabel } from "../components/readiness";
+import { AudioTracks } from "./AudioTracks";
 import { ArcMappingList, SeasonBreakdown } from "./ArcMappings";
 import { languageName } from "./ConflictChoice";
 import { extraKinds } from "./extraKinds";
@@ -32,11 +33,13 @@ function Count({ label, value, warn = false }: { label: string; value: string | 
 
 /** 入库预览开头的汇总：各几集、换掉哪些旧片、旧版特典的去留。同名和异名的替换都算在内。 */
 export function PlanOverview({
+  collection,
   summary: s,
   disabled,
   settleExtras,
   settle,
 }: {
+  collection: string;
   summary: PlanSummary;
   disabled: boolean;
   /** 改动过的旧版特典：要留下的和要随旧版移除的，都是完整路径。 */
@@ -61,6 +64,13 @@ export function PlanOverview({
       </dl>
       {s.seasons && s.seasons.length > 1 && <SeasonBreakdown seasons={s.seasons} />}
       {s.arc_mappings && s.arc_mappings.length > 0 && <ArcMappingList arcs={s.arc_mappings} />}
+      {!!s.held_subtitles?.length && <HeldSubtitles held={s.held_subtitles} />}
+      {!!s.sidecars?.length && (
+        <Sidecars sidecars={s.sidecars} skipped={!!s.sidecars_skipped} disabled={disabled} settle={settle} />
+      )}
+      {!!s.audio_unmarked?.length && (
+        <UnmarkedAudio collection={collection} episodes={s.audio_unmarked} disabled={disabled} />
+      )}
       {!!s.library_files?.length && (
         <LibraryFiles
           key={JSON.stringify(s.library_files.map((x) => [x.path, x.identity, x.replaced]))}
@@ -123,6 +133,95 @@ export function PlanOverview({
         </details>
       )}
     </>
+  );
+}
+
+const heldReasons = { waiting: "等待集号", unready: "视频还没下载好", outside: "视频不在片单里" };
+
+/** 视频还没对应到集的字幕：等着视频一起定下来，不会放进 Other。 */
+function HeldSubtitles({ held }: { held: NonNullable<PlanSummary["held_subtitles"]> }) {
+  const waiting = held.filter((x) => x.reason === "waiting");
+  const unready = held.filter((x) => x.reason === "unready");
+  const outside = held.length - waiting.length - unready.length;
+  return (
+    <details className="plan-extras">
+      <summary>
+        {[
+          waiting.length > 0 && `${waiting.length} 份字幕等待确认集号`,
+          unready.length > 0 && `${unready.length} 份字幕的视频还没下载好`,
+          outside > 0 && `${outside} 份字幕的视频不在这张片单里`,
+        ].filter(Boolean).join("，")}
+      </summary>
+      <p className="muted">这次都不写入，也不放进 Other。在「目标集」里给同名视频定下集号以后，字幕跟着到那一集。</p>
+      <ul>
+        {held.map((x) => (
+          <li key={x.relative}>
+            <code>{x.relative}</code>
+            <small className="muted">{heldReasons[x.reason]} · 同名视频 {fileName(x.video)}</small>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** 视频已经有同语言的内封字幕时，外挂的那份要不要附带。 */
+function Sidecars({ sidecars, skipped, disabled, settle }: {
+  sidecars: NonNullable<PlanSummary["sidecars"]>;
+  skipped: boolean;
+  disabled: boolean;
+  settle: (payload: IssueDecision) => void;
+}) {
+  return (
+    <div className="plan-extras" role="group" aria-label="同语言的外挂字幕">
+      <strong>{sidecars.length} 份外挂字幕，视频里已有同语言的内封字幕</strong>
+      <p className="muted">
+        {skipped
+          ? "现在只保留内封字幕，外挂的不写入，也不放进 Other。"
+          : "现在两种都保留，播放器里会各显示一条。"}
+      </p>
+      <details>
+        <summary>逐份查看</summary>
+        <ul>
+          {sidecars.map((x) => (
+            <li key={x.key + x.label}>
+              <b>{episodeLabel(x.key)}</b> <code>{x.label}</code>
+              <small className="muted">
+                {[
+                  languageName(x.language), x.format?.toUpperCase(),
+                  x.end != null && `最后一句 ${clock(x.end)}`, `内封是「${x.embedded}」`,
+                ].filter(Boolean).join(" · ")}
+              </small>
+            </li>
+          ))}
+        </ul>
+      </details>
+      <button disabled={disabled} onClick={() => settle({ action: skipped ? "attach_sidecars" : "skip_sidecars" })}>
+        {skipped ? "也附带外挂字幕，重新生成预览" : "只保留内封字幕，重新生成预览"}
+      </button>
+    </div>
+  );
+}
+
+/** 没标语言的音轨不影响入库，想弄清楚的可以先听一段。 */
+function UnmarkedAudio({ collection, episodes, disabled }: {
+  collection: string;
+  episodes: string[];
+  disabled: boolean;
+}) {
+  const [shown, setShown] = useState(episodes[0]);
+  const episode = episodes.includes(shown) ? shown : episodes[0];
+  return (
+    <details className="plan-extras">
+      <summary>{episodes.length} 集有音轨没标语言，照常入库</summary>
+      <label className="inline">
+        查看哪一集
+        <select value={episode} onChange={(e) => setShown(e.target.value)}>
+          {episodes.map((key) => <option key={key} value={key}>{episodeLabel(key)}</option>)}
+        </select>
+      </label>
+      <AudioTracks key={episode} collection={collection} episode={episode} disabled={disabled} />
+    </details>
   );
 }
 

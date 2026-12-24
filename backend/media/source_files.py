@@ -1,5 +1,6 @@
 """Map downloaded files to episodes and discover nearby and archived subtitles."""
 
+import hashlib
 import re
 from collections import defaultdict
 from functools import lru_cache
@@ -56,7 +57,8 @@ from .subtitles import (
 def _text_candidate(name, path, signature, names=()):
     if signature[2] > LIMIT_FILE:
         raise MediaError("SUBTITLE_LIMIT", "单个字幕超过大小限制")
-    return inspect_text(name, Path(path).read_bytes(), names)
+    raw = Path(path).read_bytes()
+    return {**inspect_text(name, raw, names), "sha256": hashlib.sha256(raw).hexdigest()}
 
 
 def nearby_subtitles(path, roots, indexed=None, published_db=None, names=()):

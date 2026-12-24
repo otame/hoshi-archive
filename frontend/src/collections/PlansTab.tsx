@@ -97,6 +97,7 @@ export function PlansTab({
         <div className="plan">
           {plan.summary && (
             <PlanOverview
+              collection={c.id}
               summary={plan.summary}
               disabled={disabled}
               settle={(payload) =>

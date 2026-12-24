@@ -3,6 +3,7 @@ import { Notice, Pill } from "../components/ui";
 import type { useAction } from "../api/load";
 import { Icon } from "../components/icons";
 import type { CollectionDetail, IssueDecision, ReportRow } from "../api/types";
+import { AudioTracks } from "./AudioTracks";
 import { ConflictChoice, type useConflictChoices } from "./ConflictChoice";
 import { duration, extraKinds } from "./extraKinds";
 import { BdStep, rowState, subtitleState, tierBadge } from "./detailParts";
@@ -101,6 +102,7 @@ export function EpisodeRow({
       )}
       {open && !r.conflict && (
         <EpisodeDetail
+          collection={c.id}
           row={r}
           web={web}
           had={had}
@@ -116,6 +118,7 @@ export function EpisodeRow({
 
 // 点开一集看到的：下载文件和它在媒体库里的位置、用的字幕，还缺字幕时能做的几个决定。
 function EpisodeDetail({
+  collection,
   row: r,
   web,
   had,
@@ -124,6 +127,7 @@ function EpisodeDetail({
   issueAction,
   conflicts,
 }: {
+  collection: string;
   row: ReportRow;
   /** 这一集在库里还是追更的 WEB 版时，那一版的情况。 */
   web: ReportRow | undefined;
@@ -228,6 +232,14 @@ function EpisodeDetail({
               : "还没有对应这一集的文件。"}
           </p>
         )}
+      {(r.source || r.destination) && (
+        <>
+          {!!r.audio_unmarked && (
+            <p className="muted">有 {r.audio_unmarked} 条音轨没标语言，播放器可能显示成别的语言。</p>
+          )}
+          <AudioTracks collection={collection} episode={r.key} disabled={disabled} />
+        </>
+      )}
       <SubtitleOptions
         row={r}
         disabled={disabled}

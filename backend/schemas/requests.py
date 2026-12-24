@@ -193,7 +193,8 @@ class IssueDecision(JsonBody):
     map 指定文件对应的集号、resequence 把一组文件依次对到连续的集上、
     replace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件、
     replace_subtitle 和 keep_subtitle 对同名字幕做同样的选择、keep_extras 和 remove_extras
-    决定旧版特典是留下还是随旧版移除、replace_files 选择预览里列出的哪些旧文件由新下载的换掉。"""
+    决定旧版特典是留下还是随旧版移除、replace_files 选择预览里列出的哪些旧文件由新下载的换掉、
+    skip_sidecars 和 attach_sidecars 决定视频已有内封轨的语言还要不要附带外挂字幕。"""
 
     action: SkipValidation[
         Literal[
@@ -209,6 +210,8 @@ class IssueDecision(JsonBody):
             "keep_extras",
             "remove_extras",
             "replace_files",
+            "skip_sidecars",
+            "attach_sidecars",
         ]
         | None
     ] = None
@@ -288,6 +291,17 @@ class SubtitleTimingApply(JsonBody):
     ending: SkipValidation[str | None] = Field(
         None, description="片尾视频的路径；给了它就不平移正片字幕"
     )
+
+
+class AudioNote(JsonBody):
+    """听过以后记下一条音轨是什么语言。不改写视频。"""
+
+    key: SkipValidation[str]
+    index: SkipValidation[int] = Field(description="音轨在视频里的流编号")
+    language: SkipValidation[Literal["ja", "zh", "yue", "en", "ko", "other"] | None] = Field(
+        None, description="听到的语言；不给就删掉备注"
+    )
+    text: SkipValidation[str] = Field("", description="判断的依据，不超过 200 字")
 
 
 class SubtitleInputJson(JsonBody):
@@ -677,6 +691,9 @@ class PackConfirm(JsonBody):
     )
     keep_old: SkipValidation[list[str]] = Field(
         default_factory=list, description="片库以前写入的同语言字幕也留着的集；其余的集换掉旧件"
+    )
+    languages: SkipValidation[dict[str, Literal["zh-Hans", "zh-Hant", "zh"]] | None] = Field(
+        None, description="字幕条目 ID → 用户指定的语言，写入时用在文件名上"
     )
 
 

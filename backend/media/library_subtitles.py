@@ -16,6 +16,7 @@ from .subtitles import (
     TEXT,
     _converter,
     _decode_subtitle_bytes,
+    edition,
     inspect_text,
     language,
     parse_cues,
@@ -67,9 +68,29 @@ def same_language(found, name, wanted):
     )
 
 
-def superseded(db, video, lang, keep=()):
+def written_edition(db, path, names=()):
+    """片库写的这份字幕对应哪种配音、哪个地区的版本。成品名只有语言，版本要看它当初的来源。"""
+    row = db.execute("SELECT source FROM writes WHERE dest=?", (_path_key(Path(path)),)).fetchone()
+    if not row:
+        return edition(Path(path).name, names)
+    label = db.execute(
+        "SELECT json_extract(item,'$.label') FROM subtitles WHERE json_extract(item,'$.path')=? LIMIT 1",
+        (row["source"],),
+    ).fetchone()
+    return edition(label[0] if label and label[0] else Path(row["source"]).name, names)
+
+
+def other_edition(one, two):
+    """两份字幕写明了不同的配音或地区，语言相同也不是同一份的新旧版。"""
+    return any(
+        one.get(k) and two.get(k) and one[k] != two[k] for k in ("dub", "region")
+    )
+
+
+def superseded(db, video, lang, keep=(), version=None, names=()):
     """换上 ``lang`` 的新字幕以后多余的旧件：片库写入、没被改动过、语言相同的对白字幕。
-    用户自己的文件、别的语言、``keep`` 里的位置都不算。"""
+    用户自己的文件、别的语言、别的配音或地区版本（``version`` 是新字幕的）、``keep`` 里的
+    位置都不算。"""
     keep = {_path_key(Path(p)) for p in keep}
     return [
         {"path": str(path), "identity": token(stamp(path))}
@@ -78,6 +99,7 @@ def superseded(db, video, lang, keep=()):
         and not _extra_edition(path.name)
         and owns_file(db, path)
         and same_language(spoken_language(path), path.name, lang)
+        and not other_edition(written_edition(db, path, names), version or {})
     ]
 
 

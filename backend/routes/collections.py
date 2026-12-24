@@ -291,6 +291,37 @@ def subtitle_timing_apply(request: Request, cid: str, payload: rq.SubtitleTiming
     return action(request.app.state.library, cid, body)
 
 
+@router.get("/collections/{cid}/audio-tracks", responses=returns(rs.AudioTracks))
+def audio_track_languages(request: Request, cid: str, key: str):
+    """这一集每条音轨的语言：文件标签、发布说明、Plex 识别到的值和用户的备注。只读。"""
+    from ..media import audio_tracks
+
+    return audio_tracks.inspect(request.app.state.library, cid, key)
+
+
+@router.get(
+    "/collections/{cid}/audio-tracks/clip",
+    response_class=Response,
+    responses={200: {"content": {"audio/wav": {}}}},
+)
+def audio_track_clip(
+    request: Request, cid: str, key: str, index: int, at: Annotated[float, Query(ge=0)] = 0
+):
+    """一条音轨里的几秒，用来听是什么语言。"""
+    from ..media import audio_tracks
+
+    sound = audio_tracks.clip(request.app.state.library, cid, key, index, at)
+    return Response(sound, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/collections/{cid}/audio-tracks/note", responses=returns(rs.AudioTracks))
+def audio_track_note(request: Request, cid: str, payload: rq.AudioNote):
+    """记下听出来的语言和依据。只存备注，不改写视频和播放器设置。"""
+    from ..media import audio_tracks
+
+    return audio_tracks.annotate(request.app.state.library, cid, payload.raw())
+
+
 @router.get("/collections/{cid}/subtitle-only", responses=returns(rs.SubtitleOnlyOverview))
 def subtitle_only_overview(request: Request, cid: str):
     """只补字幕入口：列出作品在媒体库里已有的视频与全部集（含 S00 特别篇与未入片单的季）。"""

@@ -210,6 +210,13 @@ class Decisions:
                 detail = _settle_library_files(self, c, data)
             elif action in ("keep_extras", "remove_extras"):
                 detail = _settle_extras(c, action, data)
+            elif action in ("skip_sidecars", "attach_sidecars"):
+                d["skip_sidecars"] = action == "skip_sidecars"
+                detail = (
+                    "视频已有内封轨的语言只保留内封字幕"
+                    if d["skip_sidecars"]
+                    else "内封字幕以外，附带同语言的外挂字幕"
+                )
             elif action == "waive":
                 record_waive(d, key, version_id=version_id)
             elif action == "hard_sub":
@@ -267,6 +274,8 @@ class Decisions:
                         "keep_subtitle": "subtitle_chosen",
                         "keep_extras": "extras_chosen",
                         "remove_extras": "extras_chosen",
+                        "skip_sidecars": "subtitle_chosen",
+                        "attach_sidecars": "subtitle_chosen",
                     }.get(action, action),
                     detail,
                     now=stamp,

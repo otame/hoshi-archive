@@ -71,8 +71,8 @@ def entry_mode(collection):
 
 
 def media_choices(decisions):
-    """影响整理结果的决定。一次性预览只管什么时候写入，不改变计划本身。"""
-    return {k: v for k, v in decisions.items() if k != "preview_once"}
+    """影响整理结果的决定。一次性预览只管什么时候写入，音轨备注只供查看，都不改变计划本身。"""
+    return {k: v for k, v in decisions.items() if k not in ("preview_once", "audio_notes")}
 
 
 def owner_scope_label(work, targets):

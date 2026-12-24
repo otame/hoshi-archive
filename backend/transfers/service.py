@@ -163,7 +163,10 @@ def inspect(root, config, collection, body, *, resolved=None):
     if "selected" not in (scope := season_pack.requested(collection, body)):
         scope = season_pack.select(collection)
     payload, _, _, title, _ = prepare(root, config, scope, body, resolved=resolved, listing=True)
-    result = {"title": title, "listed": bool(payload.raw), "subtitles": payload.subtitles, "ok": False}
+    result = {
+        "title": title, "listed": bool(payload.raw), "subtitles": len(payload.subtitle_paths),
+        "ok": False,
+    }
     if not payload.raw:
         return {
             **result, "keys": scope["selected"]["keys"], "offset": scope["selected"]["offset"],
@@ -172,6 +175,9 @@ def inspect(root, config, collection, body, *, resolved=None):
         }
     found = season_pack.coverage(payload.video_paths, scope, release=title)
     ok = season_pack.settled(found)
+    result["subtitle_files"] = season_pack.subtitle_files(
+        payload.video_paths, payload.subtitle_paths, title, scope.get("work")
+    )
     return {**result, **found, "ok": ok, "message": "" if ok else season_pack.describe(found)}
 
 
