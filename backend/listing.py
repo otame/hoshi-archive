@@ -6,7 +6,7 @@
 
 import json
 
-from . import readiness
+from . import readiness, uncounted
 from .media import approval
 from .media.decisions import effective_keys
 from .media.ledger import collection_source_tiers
@@ -152,7 +152,8 @@ def merged_into(cols, followed):
                 (
                     h
                     for h in hosts
-                    if h.get("order") == col.get("order") and keys <= _target_keys(h)
+                    if h.get("order") == col.get("order")
+                    and keys <= _target_keys(h) | uncounted.entries(h).keys()
                 ),
                 None,
             )

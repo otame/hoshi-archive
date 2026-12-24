@@ -5738,7 +5738,7 @@
       },
       "IssueDecision": {
         "additionalProperties": true,
-        "description": "处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、\nmap 指定文件对应的集号、resequence 把一组文件依次对到连续的集上、\nreplace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件、\nreplace_subtitle 和 keep_subtitle 对同名字幕做同样的选择、keep_extras 和 remove_extras\n决定旧版特典是留下还是随旧版移除、replace_files 选择预览里列出的哪些旧文件由新下载的换掉、\nskip_sidecars 和 attach_sidecars 决定视频已有内封轨的语言还要不要附带外挂字幕。",
+        "description": "处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、\nmap 指定文件对应的集号、resequence 把一组文件依次对到连续的集上、\nreplace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件、\nreplace_subtitle 和 keep_subtitle 对同名字幕做同样的选择、keep_extras 和 remove_extras\n决定旧版特典是留下还是随旧版移除、replace_files 选择预览里列出的哪些旧文件由新下载的换掉、\nskip_sidecars 和 attach_sidecars 决定视频已有内封轨的语言还要不要附带外挂字幕、\nleave_out 把实际没有的一集移出目标集、restore 把它加回来。",
         "properties": {
           "action": {
             "anyOf": [
@@ -5757,7 +5757,9 @@
                   "remove_extras",
                   "replace_files",
                   "skip_sidecars",
-                  "attach_sidecars"
+                  "attach_sidecars",
+                  "leave_out",
+                  "restore"
                 ],
                 "type": "string"
               },

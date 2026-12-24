@@ -9,7 +9,7 @@ from datetime import date
 
 from fastapi import HTTPException
 
-from .. import catalog, listing, selection
+from .. import catalog, listing, selection, uncounted
 from ..catalog.common import namespace
 from ..clock import local_time
 from ..media.ledger import active_versions, library_versions, tier_rank
@@ -913,7 +913,9 @@ def delete_subscription(
 
 
 def adopt_appended_targets(library, collection: dict, *, available: list[dict] | None = None) -> list[str]:
-    """Append newly aired same-season tail episodes to a dynamic tracking archive atomically."""
+    """Append newly aired same-season tail episodes to a dynamic tracking archive atomically.
+
+    Returns the episodes that became targets, including left-out ones that came back."""
     if (
         collection.get("target_mode") != "dynamic"
         or (collection.get("work") or {}).get("kind") != "tv"
@@ -930,6 +932,8 @@ def adopt_appended_targets(library, collection: dict, *, available: list[dict] |
         except Exception:
             return []
 
+    # 先移出季终后面的占位集，或把补了播出日期的加回来，再收编新列出的集。
+    restored = uncounted.reconcile(library, cid, available)
     added_keys: list[str] = []
     stamp = library.utcnow()
     with library.guard, library.store.tx() as run:
@@ -937,22 +941,25 @@ def adopt_appended_targets(library, collection: dict, *, available: list[dict] |
             "SELECT * FROM collections WHERE id=? AND state<>'deleted'", (cid,)
         ).mappings().first()
         if not row:
-            return []
+            return restored
         fresh = library.from_row(row)
         if fresh.get("target_mode") != "dynamic" or (fresh.get("work") or {}).get("kind") != "tv":
-            return []
+            return restored
         existing = list(fresh.get("targets") or [])
+        left_out = uncounted.entries(fresh).keys() | uncounted.placeholders(
+            available, local_time(library.clock.now()).date()
+        )
         seasons = {
             int(t["season"])
             for t in existing
             if isinstance(t, dict) and t.get("season") is not None
         }
         if len(seasons) != 1:
-            return []
+            return restored
         season = next(iter(seasons))
         episodes = [int(t["episode"]) for t in existing if t.get("episode") is not None]
         if not episodes:
-            return []
+            return restored
         max_ep = max(episodes)
         existing_keys = {t["key"] for t in existing if t.get("key")}
         additions = sorted(
@@ -964,19 +971,21 @@ def adopt_appended_targets(library, collection: dict, *, available: list[dict] |
                 and t.get("episode") is not None
                 and int(t["episode"]) > max_ep
                 and t.get("key") not in existing_keys
+                and t.get("key") not in left_out
             ],
             key=lambda t: int(t["episode"]),
         )
         if not additions:
-            return []
+            return restored
 
         merged = [*existing, *additions]
         # Invariant: owner_key must never drift when appending tail episodes.
         expected_owner = compute_owner_key(
-            fresh["library_root"], fresh["work"], fresh["order"], merged
+            fresh["library_root"], fresh["work"], fresh["order"],
+            uncounted.whole({**fresh, "targets": merged}),
         )
         if fresh.get("owner_key") and expected_owner != fresh["owner_key"]:
-            return []
+            return restored
 
         run(
             "UPDATE collections SET targets=?, updated=?, next_run=0 WHERE id=?",
@@ -996,7 +1005,7 @@ def adopt_appended_targets(library, collection: dict, *, available: list[dict] |
     if added_keys:
         library.changed.set()
         library.invalidate_reviews(cid)
-    return added_keys
+    return [*restored, *added_keys]
 
 
 def _has_upcoming_air_date(targets: list[dict], published_keys: set[str], now_epoch: float) -> bool:
