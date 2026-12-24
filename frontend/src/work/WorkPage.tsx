@@ -210,6 +210,21 @@ function SeasonSourcePage({
             {error || action.message || data?.mapping_notice}
           </Notice>
           <Notice tone="ok">{remembered}</Notice>
+          {!!data?.episode_renumbering?.length && (
+            <Notice tone="warn">
+              <strong>检测到单集改号（请先确认映射，禁止按旧集号覆盖视频或静默改名）：</strong>
+              {data.episode_renumbering
+                .map(
+                  (r: Data) =>
+                    `Plex ${r.plex_key} → 当前 ${r.provider_key}（单集 ID ${r.provider_episode_id}` +
+                    (r.occupied_by_new_content
+                      ? `；现行 ${r.plex_key} 为 ID ${r.occupying_episode_id} ${r.occupying_date || ""}`
+                      : "") +
+                    "）",
+                )
+                .join("；")}
+            </Notice>
+          )}
           {work && (
             <>
               <div className="season-line">

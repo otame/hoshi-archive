@@ -1042,9 +1042,75 @@ def _episode_destination(ctx, ep, audio):
     return dest
 
 
+def _plex_renumbered_occupant(ctx, ep):
+    """H58：若当前目标集号在 Plex 中对应的已有文件属于另一个单集 ID（改号导致旧号被新内容占用），
+    返回冲突说明，禁止仅按旧集号覆盖视频或静默改名。"""
+    work = ctx.collection.get("work") or {}
+    if work.get("kind") == "movie" or not ctx.config.get("plex_url"):
+        return None
+    target = ctx.targets.get(ep.key) or {}
+    target_ep_id = str(target.get("provider_episode_id") or "")
+    season, episode = target.get("season"), target.get("episode")
+    provider = str(work.get("provider") or "tmdb")
+    if not target_ep_id or season is None or episode is None or provider not in ("tmdb", "tvdb"):
+        return None
+    from .. import plex
+    from ..catalog.plex_matches import _build_or_get_index
+    from ..readiness import _identities
+
+    try:
+        status, works = plex.snapshot(
+            ctx.data_dir, {**ctx.config, "data_dir": ctx.data_dir}, with_works=True, cached_only=True
+        )
+    except Exception:
+        return None
+    if status.get("state") != "ready" or not works:
+        return None
+    by_id = _build_or_get_index(status, works)[0]
+    plex_works = {
+        id(pw): pw
+        for ident in _identities(work)
+        for pw in by_id.get(("tv", ident), ())
+    }
+    wanted_slot = (int(season), int(episode))
+    prefix = provider + ":"
+    for pw in plex_works.values():
+        for guid, pos in (pw.get("episode_ids") or {}).items():
+            if not str(guid).startswith(prefix) or not isinstance(pos, (list, tuple)) or len(pos) < 2:
+                continue
+            if (int(pos[0]), int(pos[1])) != wanted_slot:
+                continue
+            plex_ep_id = str(guid).split(":", 1)[1]
+            if plex_ep_id != target_ep_id:
+                ep_parts = ((pw.get("season_ep_parts") or {}).get(str(season)) or {}).get(str(episode)) or []
+                plex_file = str(ep_parts[0][0]) if ep_parts and ep_parts[0] else ""
+                return {
+                    "plex_key": ep.key,
+                    "plex_episode_id": plex_ep_id,
+                    "target_episode_id": target_ep_id,
+                    "plex_file": plex_file,
+                }
+    return None
+
+
 def _plan_replacement(ctx, row, ep):
     """Old versions this BD clears; one of this collection's own makes it a new version."""
-    ep.replaces = ctx.replaced_by(ep.key, ep.path, ep.dest)
+    preserved = {
+        _path_key(Path(p))
+        for p in (ctx.decisions.get("preserved_files") or ())
+        if isinstance(p, str) and p
+    }
+    ep.replaces = [
+        r
+        for r in ctx.replaced_by(ep.key, ep.path, ep.dest)
+        if not (
+            preserved
+            and (
+                (r.get("dest") and _path_key(Path(r["dest"])) in preserved)
+                or any(_path_key(Path(p)) in preserved for p in r.get("files") or ())
+            )
+        )
+    ]
     if ep.key == "movie":
         ep.replaces += film_subtitles(ctx.data_dir, ep.replaces, ctx.listings)
     if not ep.retired and any(r["own"] for r in ep.replaces):
@@ -1745,6 +1811,19 @@ def _plan_chosen_episode(ctx, row, ep, files, swaps):
     audio = _external_audio(row, ctx.audio_index.get(ep.path, []))
     ep.dest = _episode_destination(ctx, ep, audio)
     row["destination"] = str(ep.dest)
+    # H58：旧集号在 Plex 中被另一个单集 ID 占用时，无论 WEB/BD 均禁止按旧号覆盖或静默改名。
+    renum_conflict = _plex_renumbered_occupant(ctx, ep)
+    if renum_conflict is not None:
+        ep.replaces = []
+        ep.doomed = set()
+        ep.doomed_keys = set()
+        _mark_conflict(row, ep)
+        raise MediaError(
+            "EPISODE_ID_CONFLICT",
+            f"旧集号 {ep.key} 现有文件在 Plex 中对应单集 ID {renum_conflict['plex_episode_id']}，"
+            f"与当前目标 {ep.key}（单集 ID {renum_conflict['target_episode_id']}）不同；"
+            "请先确认映射，禁止按旧集号覆盖视频或静默改名",
+        )
     # A BD clears every older version of this episode, including old files that
     # were put in its season folder by hand or by another tool. A new download
     # counts only on its own evidence (an unmarked file never inherits "BD"); a

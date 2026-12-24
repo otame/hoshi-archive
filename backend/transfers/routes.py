@@ -309,6 +309,16 @@ def boost_transfers(cid: str, request: Request, payload: rq.TransferBatch):
     return result
 
 
+@router.get(
+    "/collections/{cid}/transfers/{tid}/removal-preview",
+    responses=returns(rs.TransferRemovalPreview),
+)
+def preview_transfer_removal(cid: str, tid: str, request: Request):
+    """移除下载前列明云端（115/OpenList）与本地各自保留或移除的文件。"""
+    request.app.state.collection(cid)
+    return call(controls.removal_preview, request.app.state.library, cid, tid)
+
+
 @router.delete("/collections/{cid}/transfers/{tid}")
 def remove_transfer(cid: str, tid: str, request: Request):
     """移除下错的下载：删掉 qB 里的任务和下载的文件，片单里不再有这个下载。"""

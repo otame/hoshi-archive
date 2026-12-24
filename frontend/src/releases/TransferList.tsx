@@ -1,8 +1,9 @@
+import { useState } from "react";
 import { Notice, Pill } from "../components/ui";
 import { api, Data } from "../api/client";
 import { useAction } from "../api/load";
 import { Cloud115Transfer } from "./Cloud115";
-import type { ManifestWait, TransferReconcile } from "../api/types";
+import type { ManifestWait, TransferReconcile, TransferRemovalPreview } from "../api/types";
 import { sourceNames, states, stateTones } from "./releaseLabels";
 import { ManifestRetry, PackReview } from "./PackReview";
 import type { ScopeTarget } from "./packScope";
@@ -35,7 +36,7 @@ function renumbered(task: Data): string {
     : `提交时是 ${asked.join("、")}，已改为不入库，不再占用集号`;
 }
 
-/** 移除下错的下载：删掉 qB 里的任务和已经下载的文件，片单里不再列出它。 */
+/** 移除下错的下载：移除前列明云端（115）与本地各自保留、移除哪些文件。 */
 function RemoveTransfer({
   path,
   disabled,
@@ -46,17 +47,56 @@ function RemoveTransfer({
   onRemoved: (message: string) => void;
 }) {
   const action = useAction();
+  const [preview, setPreview] = useState<TransferRemovalPreview | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+
+  async function loadPreview() {
+    if (preview || loadingPreview) return;
+    setLoadingPreview(true);
+    try {
+      setPreview(await api<TransferRemovalPreview>(path + "/removal-preview"));
+    } catch {
+      // 预览失败时保留兜底说明，仍允许继续查看错误提示。
+    } finally {
+      setLoadingPreview(false);
+    }
+  }
+
   return (
-    <details>
+    <details
+      onToggle={(e) => {
+        if ((e.currentTarget as HTMLDetailsElement).open) void loadPreview();
+      }}
+    >
       <summary>移除这个下载</summary>
-      <p className="muted">
-        从 qB 删除这个任务和已经下载的文件，片单里不再列出它。删掉的文件不能恢复；片库里已有的文件不受影响。
-      </p>
+      {loadingPreview && <p className="muted">正在核对云端与本地保留文件…</p>}
+      {preview ? (
+        <div className="removal-preview">
+          <p className="muted">{preview.summary}</p>
+          {preview.cloud_kept.length > 0 && (
+            <p className="muted">云端保留：{preview.cloud_kept.join("；")}</p>
+          )}
+          {preview.cloud_removed.length > 0 && (
+            <p className="muted">云端取消：{preview.cloud_removed.join("；")}</p>
+          )}
+          {preview.local_kept.length > 0 && (
+            <p className="muted">本地保留：{preview.local_kept.join("；")}</p>
+          )}
+          {preview.local_removed.length > 0 && (
+            <p className="muted">本地移除：{preview.local_removed.join("；")}</p>
+          )}
+          {preview.blocked_reason && <Notice tone="warn">{preview.blocked_reason}</Notice>}
+        </div>
+      ) : (
+        <p className="muted">
+          从下载器移除这个任务（星轨独占的 qB 任务会删掉已下载的文件，115 云端与本地直下文件保留）；片库里已有的成品不受影响。
+        </p>
+      )}
       <Notice tone="error">{action.message}</Notice>
       <button
         type="button"
         className="danger"
-        disabled={disabled || action.busy}
+        disabled={disabled || action.busy || (preview !== null && !preview.can_remove)}
         onClick={() =>
           action.run(async () => {
             const done = await api(path, "DELETE");
@@ -64,7 +104,7 @@ function RemoveTransfer({
           })
         }
       >
-        删除任务和已下载的文件
+        确认移除下载任务
       </button>
     </details>
   );

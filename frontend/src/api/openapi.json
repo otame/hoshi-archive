@@ -99,6 +99,55 @@
         "title": "ActivityPage",
         "type": "object"
       },
+      "AdoptionState": {
+        "additionalProperties": true,
+        "description": "H24：区分「已建立片单」与「库存文件已识别」。",
+        "properties": {
+          "adopted_files": {
+            "title": "Adopted Files",
+            "type": "integer"
+          },
+          "collection_created": {
+            "title": "Collection Created",
+            "type": "boolean"
+          },
+          "inventory_recognized": {
+            "title": "Inventory Recognized",
+            "type": "boolean"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "next_step": {
+            "title": "Next Step",
+            "type": "string"
+          },
+          "phase": {
+            "enum": [
+              "scanning",
+              "ready"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "recognized_files": {
+            "title": "Recognized Files",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "phase",
+          "collection_created",
+          "inventory_recognized",
+          "adopted_files",
+          "recognized_files",
+          "message",
+          "next_step"
+        ],
+        "title": "AdoptionState",
+        "type": "object"
+      },
       "AiredItem": {
         "additionalProperties": true,
         "properties": {
@@ -1511,6 +1560,17 @@
       "CollectionDetail": {
         "additionalProperties": true,
         "properties": {
+          "adoption_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AdoptionState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "认领片单的扫描与库存识别状态；非认领片单为空"
+          },
           "cancelled": {
             "title": "Cancelled",
             "type": "boolean"
@@ -3355,6 +3415,547 @@
         "title": "DurationSource",
         "type": "object"
       },
+      "EditionAvailableTransfer": {
+        "additionalProperties": true,
+        "properties": {
+          "file_count": {
+            "title": "File Count",
+            "type": "integer"
+          },
+          "tier": {
+            "title": "Tier",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "transfer_id": {
+            "title": "Transfer Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transfer_id",
+          "title",
+          "tier",
+          "file_count"
+        ],
+        "title": "EditionAvailableTransfer",
+        "type": "object"
+      },
+      "EditionCompareReport": {
+        "additionalProperties": true,
+        "properties": {
+          "advisory": {
+            "title": "Advisory",
+            "type": "string"
+          },
+          "advisory_only": {
+            "title": "Advisory Only",
+            "type": "boolean"
+          },
+          "auto_action": {
+            "const": "none",
+            "title": "Auto Action",
+            "type": "string"
+          },
+          "available_transfers": {
+            "items": {
+              "$ref": "#/components/schemas/EditionAvailableTransfer"
+            },
+            "title": "Available Transfers",
+            "type": "array"
+          },
+          "collection_id": {
+            "title": "Collection Id",
+            "type": "string"
+          },
+          "episodes": {
+            "items": {
+              "$ref": "#/components/schemas/EditionEpisodeRow"
+            },
+            "title": "Episodes",
+            "type": "array"
+          },
+          "mismatched_files": {
+            "items": {
+              "$ref": "#/components/schemas/EditionFileComparison"
+            },
+            "title": "Mismatched Files",
+            "type": "array"
+          },
+          "offset_applied": {
+            "title": "Offset Applied",
+            "type": "integer"
+          },
+          "read_only": {
+            "title": "Read Only",
+            "type": "boolean"
+          },
+          "release_title": {
+            "title": "Release Title",
+            "type": "string"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/EditionCompareSummary"
+          }
+        },
+        "required": [
+          "collection_id",
+          "read_only",
+          "advisory_only",
+          "auto_action",
+          "release_title",
+          "offset_applied",
+          "available_transfers",
+          "summary",
+          "mismatched_files",
+          "episodes",
+          "advisory"
+        ],
+        "title": "EditionCompareReport",
+        "type": "object"
+      },
+      "EditionCompareRequest": {
+        "additionalProperties": true,
+        "description": "H48：版本特征与发行清单只读比对。",
+        "properties": {
+          "episode_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "跨季/跨分段集号偏移量，例如发行 01–25 对应库内 26–50 时填 25",
+            "title": "Episode Offset"
+          },
+          "manifest": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "手动提供的发行清单条目 [{name, size}]",
+            "title": "Manifest"
+          },
+          "release_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "发行清单名称（可选）",
+            "title": "Release Title"
+          },
+          "transfer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "选用片单内已有下载任务的清单",
+            "title": "Transfer Id"
+          }
+        },
+        "title": "EditionCompareRequest",
+        "type": "object"
+      },
+      "EditionCompareSummary": {
+        "additionalProperties": true,
+        "properties": {
+          "filename_vs_container_mismatches": {
+            "title": "Filename Vs Container Mismatches",
+            "type": "integer"
+          },
+          "likely_same_edition": {
+            "title": "Likely Same Edition",
+            "type": "boolean"
+          },
+          "matched_files": {
+            "title": "Matched Files",
+            "type": "integer"
+          },
+          "matched_subtitles": {
+            "title": "Matched Subtitles",
+            "type": "integer"
+          },
+          "matched_videos": {
+            "title": "Matched Videos",
+            "type": "integer"
+          },
+          "mismatched_count": {
+            "title": "Mismatched Count",
+            "type": "integer"
+          },
+          "total_compared_files": {
+            "title": "Total Compared Files",
+            "type": "integer"
+          },
+          "total_episodes": {
+            "title": "Total Episodes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_episodes",
+          "filename_vs_container_mismatches",
+          "total_compared_files",
+          "matched_files",
+          "matched_videos",
+          "matched_subtitles",
+          "mismatched_count",
+          "likely_same_edition"
+        ],
+        "title": "EditionCompareSummary",
+        "type": "object"
+      },
+      "EditionContainerTracks": {
+        "additionalProperties": true,
+        "properties": {
+          "audio": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Audio",
+            "type": "array"
+          },
+          "audio_codecs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Audio Codecs",
+            "type": "array"
+          },
+          "embedded_subtitles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Embedded Subtitles",
+            "type": "array"
+          },
+          "exists": {
+            "title": "Exists",
+            "type": "boolean"
+          },
+          "external_subtitles": {
+            "items": {
+              "$ref": "#/components/schemas/EditionExternalSubtitle"
+            },
+            "title": "External Subtitles",
+            "type": "array"
+          },
+          "probe_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Probe Error"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "video": {
+            "title": "Video",
+            "type": "string"
+          }
+        },
+        "required": [
+          "exists",
+          "size",
+          "video",
+          "audio",
+          "audio_codecs",
+          "embedded_subtitles",
+          "external_subtitles"
+        ],
+        "title": "EditionContainerTracks",
+        "type": "object"
+      },
+      "EditionEpisodeRow": {
+        "additionalProperties": true,
+        "properties": {
+          "container_tracks": {
+            "$ref": "#/components/schemas/EditionContainerTracks"
+          },
+          "episode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode"
+          },
+          "filename_tags": {
+            "$ref": "#/components/schemas/EditionFilenameTags"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "ledger_history": {
+            "items": {
+              "$ref": "#/components/schemas/EditionHistoryEntry"
+            },
+            "title": "Ledger History",
+            "type": "array"
+          },
+          "manifest_episode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Episode"
+          },
+          "manifest_files": {
+            "items": {
+              "$ref": "#/components/schemas/EditionFileComparison"
+            },
+            "title": "Manifest Files",
+            "type": "array"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "tag_mismatch_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tag Mismatch Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "path",
+          "filename_tags",
+          "container_tracks",
+          "ledger_history",
+          "tag_mismatch_reasons",
+          "manifest_files"
+        ],
+        "title": "EditionEpisodeRow",
+        "type": "object"
+      },
+      "EditionExternalSubtitle": {
+        "additionalProperties": true,
+        "properties": {
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "language",
+          "size"
+        ],
+        "title": "EditionExternalSubtitle",
+        "type": "object"
+      },
+      "EditionFileComparison": {
+        "additionalProperties": true,
+        "properties": {
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          },
+          "kind": {
+            "enum": [
+              "video",
+              "subtitle"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "local_name": {
+            "title": "Local Name",
+            "type": "string"
+          },
+          "local_path": {
+            "title": "Local Path",
+            "type": "string"
+          },
+          "local_size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Local Size"
+          },
+          "manifest_episode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Episode"
+          },
+          "manifest_name": {
+            "title": "Manifest Name",
+            "type": "string"
+          },
+          "manifest_size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Size"
+          },
+          "matched": {
+            "title": "Matched",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "local_name",
+          "local_path",
+          "manifest_name",
+          "matched",
+          "reason"
+        ],
+        "title": "EditionFileComparison",
+        "type": "object"
+      },
+      "EditionFilenameTags": {
+        "additionalProperties": true,
+        "properties": {
+          "audio_tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Audio Tags",
+            "type": "array"
+          },
+          "release_group": {
+            "title": "Release Group",
+            "type": "string"
+          },
+          "source_tier": {
+            "title": "Source Tier",
+            "type": "string"
+          },
+          "subtitle_tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Subtitle Tags",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source_tier",
+          "audio_tags",
+          "subtitle_tags",
+          "release_group"
+        ],
+        "title": "EditionFilenameTags",
+        "type": "object"
+      },
+      "EditionHistoryEntry": {
+        "additionalProperties": true,
+        "properties": {
+          "release_group": {
+            "title": "Release Group",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "tier": {
+            "title": "Tier",
+            "type": "string"
+          },
+          "transfer_id": {
+            "title": "Transfer Id",
+            "type": "string"
+          },
+          "transfer_title": {
+            "title": "Transfer Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tier",
+          "release_group",
+          "transfer_id",
+          "transfer_title",
+          "source",
+          "state"
+        ],
+        "title": "EditionHistoryEntry",
+        "type": "object"
+      },
       "EndingBranch": {
         "additionalProperties": true,
         "description": "一段独立片尾，和正片之后的对白换算到它上面的时间。",
@@ -3512,6 +4113,136 @@
           "progress"
         ],
         "title": "EpisodeReadiness",
+        "type": "object"
+      },
+      "EpisodeRelinkApply": {
+        "additionalProperties": true,
+        "description": "H18：确认同作品、同集号且内容一致后，将单集登记更新到更换容器后的新成品。",
+        "properties": {
+          "confirm_hardsub": {
+            "default": false,
+            "description": "单独确认新成品带有画面字幕",
+            "title": "Confirm Hardsub",
+            "type": "boolean"
+          },
+          "confirm_same_content": {
+            "default": false,
+            "description": "确认新成品与本集内容一致（必须为 true）",
+            "title": "Confirm Same Content",
+            "type": "boolean"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "新成品在媒体库中的绝对路径",
+            "title": "Path"
+          }
+        },
+        "title": "EpisodeRelinkApply",
+        "type": "object"
+      },
+      "EpisodeRelinkOverview": {
+        "additionalProperties": true,
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/RelinkCandidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "collection_id": {
+            "title": "Collection Id",
+            "type": "string"
+          },
+          "current": {
+            "$ref": "#/components/schemas/RelinkCurrentInfo"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "multiple_candidates": {
+            "title": "Multiple Candidates",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "collection_id",
+          "key",
+          "title",
+          "current",
+          "candidates",
+          "multiple_candidates",
+          "message"
+        ],
+        "title": "EpisodeRelinkOverview",
+        "type": "object"
+      },
+      "EpisodeRelinkResult": {
+        "additionalProperties": true,
+        "properties": {
+          "collection_id": {
+            "title": "Collection Id",
+            "type": "string"
+          },
+          "hardsub_confirmed": {
+            "title": "Hardsub Confirmed",
+            "type": "boolean"
+          },
+          "kept_candidates": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Kept Candidates",
+            "type": "array"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "new_path": {
+            "title": "New Path",
+            "type": "string"
+          },
+          "old_path": {
+            "title": "Old Path",
+            "type": "string"
+          },
+          "version_id": {
+            "title": "Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "collection_id",
+          "key",
+          "old_path",
+          "new_path",
+          "version_id",
+          "hardsub_confirmed",
+          "kept_candidates",
+          "message"
+        ],
+        "title": "EpisodeRelinkResult",
         "type": "object"
       },
       "FeedEntry": {
@@ -4183,6 +4914,388 @@
           "days"
         ],
         "title": "Interval",
+        "type": "object"
+      },
+      "InventoryPairingApplyRequest": {
+        "additionalProperties": true,
+        "description": "H44：确认双时间轴预览后执行视频与字幕改名/配对。",
+        "properties": {
+          "confirm": {
+            "default": false,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "rename_only",
+                  "re_pair"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "re_pair",
+            "description": "rename_only 仅改名，re_pair 视频与字幕分别指定集号并重新配对",
+            "title": "Mode"
+          },
+          "preview_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Token"
+          },
+          "subtitle_assignments": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "字幕路径或文件名 → 目标集号（如 S00E01）",
+            "title": "Subtitle Assignments"
+          },
+          "unit_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Id"
+          },
+          "video_assignments": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "视频路径或文件名 → 目标集号（如 S00E01）",
+            "title": "Video Assignments"
+          }
+        },
+        "title": "InventoryPairingApplyRequest",
+        "type": "object"
+      },
+      "InventoryPairingApplyResult": {
+        "additionalProperties": true,
+        "properties": {
+          "batch_id": {
+            "title": "Batch Id",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "rename_only",
+              "re_pair"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "moved": {
+            "title": "Moved",
+            "type": "integer"
+          },
+          "moves": {
+            "items": {
+              "$ref": "#/components/schemas/ReorgMove"
+            },
+            "title": "Moves",
+            "type": "array"
+          },
+          "subtitle_content_untouched": {
+            "title": "Subtitle Content Untouched",
+            "type": "boolean"
+          },
+          "timelines": {
+            "items": {
+              "$ref": "#/components/schemas/PairingTimeline"
+            },
+            "title": "Timelines",
+            "type": "array"
+          }
+        },
+        "required": [
+          "batch_id",
+          "moved",
+          "moves",
+          "mode",
+          "timelines",
+          "subtitle_content_untouched",
+          "message"
+        ],
+        "title": "InventoryPairingApplyResult",
+        "type": "object"
+      },
+      "InventoryPairingOverview": {
+        "additionalProperties": true,
+        "properties": {
+          "available_keys": {
+            "items": {
+              "$ref": "#/components/schemas/PairingAvailableKey"
+            },
+            "title": "Available Keys",
+            "type": "array"
+          },
+          "season": {
+            "title": "Season",
+            "type": "integer"
+          },
+          "subtitles": {
+            "items": {
+              "$ref": "#/components/schemas/PairingSubtitleItem"
+            },
+            "title": "Subtitles",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "unit_id": {
+            "title": "Unit Id",
+            "type": "string"
+          },
+          "videos": {
+            "items": {
+              "$ref": "#/components/schemas/PairingVideoItem"
+            },
+            "title": "Videos",
+            "type": "array"
+          }
+        },
+        "required": [
+          "unit_id",
+          "title",
+          "season",
+          "available_keys",
+          "videos",
+          "subtitles"
+        ],
+        "title": "InventoryPairingOverview",
+        "type": "object"
+      },
+      "InventoryPairingPreview": {
+        "additionalProperties": true,
+        "properties": {
+          "can_apply": {
+            "title": "Can Apply",
+            "type": "boolean"
+          },
+          "conflicts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Conflicts",
+            "type": "array"
+          },
+          "mode": {
+            "enum": [
+              "rename_only",
+              "re_pair"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "preview_token": {
+            "title": "Preview Token",
+            "type": "string"
+          },
+          "season": {
+            "title": "Season",
+            "type": "integer"
+          },
+          "subtitle_content_untouched": {
+            "title": "Subtitle Content Untouched",
+            "type": "boolean"
+          },
+          "subtitle_moves": {
+            "items": {
+              "$ref": "#/components/schemas/PairingMove"
+            },
+            "title": "Subtitle Moves",
+            "type": "array"
+          },
+          "timelines": {
+            "items": {
+              "$ref": "#/components/schemas/PairingTimeline"
+            },
+            "title": "Timelines",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "unit_id": {
+            "title": "Unit Id",
+            "type": "string"
+          },
+          "video_moves": {
+            "items": {
+              "$ref": "#/components/schemas/PairingMove"
+            },
+            "title": "Video Moves",
+            "type": "array"
+          }
+        },
+        "required": [
+          "unit_id",
+          "title",
+          "season",
+          "mode",
+          "video_moves",
+          "subtitle_moves",
+          "timelines",
+          "conflicts",
+          "can_apply",
+          "subtitle_content_untouched",
+          "preview_token"
+        ],
+        "title": "InventoryPairingPreview",
+        "type": "object"
+      },
+      "InventoryPairingPreviewRequest": {
+        "additionalProperties": true,
+        "description": "H44：特别篇/剧集视频与字幕分开改名或重新配对预览。",
+        "properties": {
+          "mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "rename_only",
+                  "re_pair"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "re_pair",
+            "description": "rename_only 仅改名，re_pair 视频与字幕分别指定集号并重新配对",
+            "title": "Mode"
+          },
+          "subtitle_assignments": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "字幕路径或文件名 → 目标集号（如 S00E01）",
+            "title": "Subtitle Assignments"
+          },
+          "unit_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Id"
+          },
+          "video_assignments": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "视频路径或文件名 → 目标集号（如 S00E01）",
+            "title": "Video Assignments"
+          }
+        },
+        "title": "InventoryPairingPreviewRequest",
+        "type": "object"
+      },
+      "InventoryReorgUndoRequest": {
+        "additionalProperties": true,
+        "description": "H44：撤销整组改名或配对变更。",
+        "properties": {
+          "batch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "应用变更返回的批次编号",
+            "title": "Batch Id"
+          }
+        },
+        "title": "InventoryReorgUndoRequest",
+        "type": "object"
+      },
+      "InventoryReorgUndoResult": {
+        "additionalProperties": true,
+        "properties": {
+          "batch_id": {
+            "title": "Batch Id",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "moves": {
+            "items": {
+              "$ref": "#/components/schemas/ReorgMove"
+            },
+            "title": "Moves",
+            "type": "array"
+          },
+          "restored": {
+            "title": "Restored",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "batch_id",
+          "restored",
+          "moves",
+          "message"
+        ],
+        "title": "InventoryReorgUndoResult",
         "type": "object"
       },
       "Issue": {
@@ -6249,6 +7362,303 @@
         "title": "PackSubtitles",
         "type": "object"
       },
+      "PairingAvailableKey": {
+        "additionalProperties": true,
+        "properties": {
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "date"
+        ],
+        "title": "PairingAvailableKey",
+        "type": "object"
+      },
+      "PairingDialogueSample": {
+        "additionalProperties": true,
+        "properties": {
+          "end": {
+            "title": "End",
+            "type": "number"
+          },
+          "start": {
+            "title": "Start",
+            "type": "number"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "text"
+        ],
+        "title": "PairingDialogueSample",
+        "type": "object"
+      },
+      "PairingMove": {
+        "additionalProperties": true,
+        "properties": {
+          "changed": {
+            "title": "Changed",
+            "type": "boolean"
+          },
+          "from_key": {
+            "title": "From Key",
+            "type": "string"
+          },
+          "from_path": {
+            "title": "From Path",
+            "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "to_key": {
+            "title": "To Key",
+            "type": "string"
+          },
+          "to_path": {
+            "title": "To Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_key",
+          "to_key",
+          "from_path",
+          "to_path",
+          "changed"
+        ],
+        "title": "PairingMove",
+        "type": "object"
+      },
+      "PairingSubtitleItem": {
+        "additionalProperties": true,
+        "properties": {
+          "current_key": {
+            "title": "Current Key",
+            "type": "string"
+          },
+          "end_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Seconds"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "sample_lines": {
+            "items": {
+              "$ref": "#/components/schemas/PairingDialogueSample"
+            },
+            "title": "Sample Lines",
+            "type": "array"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "video_name": {
+            "title": "Video Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "size",
+          "language",
+          "sample_lines",
+          "current_key",
+          "video_name"
+        ],
+        "title": "PairingSubtitleItem",
+        "type": "object"
+      },
+      "PairingTimeline": {
+        "additionalProperties": true,
+        "properties": {
+          "duration_diff": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Diff"
+          },
+          "fits_video": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fits Video"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "sample_lines": {
+            "items": {
+              "$ref": "#/components/schemas/PairingDialogueSample"
+            },
+            "title": "Sample Lines",
+            "type": "array"
+          },
+          "subtitle_end_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtitle End Seconds"
+          },
+          "subtitle_from_key": {
+            "title": "Subtitle From Key",
+            "type": "string"
+          },
+          "subtitle_name": {
+            "title": "Subtitle Name",
+            "type": "string"
+          },
+          "subtitles_count": {
+            "title": "Subtitles Count",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "video_duration": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Duration"
+          },
+          "video_from_key": {
+            "title": "Video From Key",
+            "type": "string"
+          },
+          "video_name": {
+            "title": "Video Name",
+            "type": "string"
+          },
+          "video_target_name": {
+            "title": "Video Target Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "video_from_key",
+          "video_name",
+          "video_target_name",
+          "subtitle_from_key",
+          "subtitle_name",
+          "sample_lines",
+          "subtitles_count"
+        ],
+        "title": "PairingTimeline",
+        "type": "object"
+      },
+      "PairingVideoItem": {
+        "additionalProperties": true,
+        "properties": {
+          "current_key": {
+            "title": "Current Key",
+            "type": "string"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "plex_path": {
+            "title": "Plex Path",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "current_key",
+          "plex_path",
+          "title"
+        ],
+        "title": "PairingVideoItem",
+        "type": "object"
+      },
       "ParsedFeedTitle": {
         "additionalProperties": true,
         "description": "从条目标题解析出的集号等信息；解析到哪一步就有哪些值，读不出的旧记录是空对象。",
@@ -7029,10 +8439,75 @@
         "title": "PlexCounts",
         "type": "object"
       },
+      "PlexImportCreated": {
+        "additionalProperties": true,
+        "properties": {
+          "episodes": {
+            "title": "Episodes",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "phase": {
+            "enum": [
+              "scanning",
+              "ready"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "unit_id": {
+            "title": "Unit Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "unit_id",
+          "title",
+          "season",
+          "episodes",
+          "phase"
+        ],
+        "title": "PlexImportCreated",
+        "type": "object"
+      },
       "PlexImportJob": {
         "additionalProperties": true,
         "description": "一批认领的进度。还没有认领过时只有 state=idle。",
         "properties": {
+          "collections": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PlexImportCreated"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "这一批新建的片单及其识别阶段",
+            "title": "Collections"
+          },
           "done": {
             "anyOf": [
               {
@@ -7136,13 +8611,40 @@
       },
       "PlexImportOverview": {
         "additionalProperties": true,
-        "description": "从 Plex 认领的清单（GET /api/plex/import）。",
+        "description": "从 Plex 认领的清单（GET /api/plex/import），支持按作品分页、最近快照与分阶段耗时。",
         "properties": {
+          "from_cache": {
+            "default": false,
+            "description": "本次响应是否优先返回最近快照",
+            "title": "From Cache",
+            "type": "boolean"
+          },
           "job": {
             "$ref": "#/components/schemas/PlexImportJob"
           },
+          "pagination": {
+            "$ref": "#/components/schemas/PlexImportPagination"
+          },
           "plex": {
             "$ref": "#/components/schemas/PlexImportPlex"
+          },
+          "refresh": {
+            "$ref": "#/components/schemas/PlexImportRefresh"
+          },
+          "snapshot_id": {
+            "default": "",
+            "description": "当前快照编号，提交认领时用于拦截过期快照",
+            "title": "Snapshot Id",
+            "type": "string"
+          },
+          "snapshot_updated": {
+            "default": 0.0,
+            "description": "最近一次快照生成时间（Unix 秒）",
+            "title": "Snapshot Updated",
+            "type": "number"
+          },
+          "timings": {
+            "$ref": "#/components/schemas/PlexImportTimings"
           },
           "units": {
             "items": {
@@ -7161,9 +8663,51 @@
           "plex",
           "upgrade_enabled",
           "units",
-          "job"
+          "job",
+          "pagination",
+          "timings",
+          "refresh"
         ],
         "title": "PlexImportOverview",
+        "type": "object"
+      },
+      "PlexImportPagination": {
+        "additionalProperties": true,
+        "properties": {
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "title": "Page Size",
+            "type": "integer"
+          },
+          "total_pages": {
+            "title": "Total Pages",
+            "type": "integer"
+          },
+          "total_units": {
+            "title": "Total Units",
+            "type": "integer"
+          },
+          "total_works": {
+            "title": "Total Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "page",
+          "page_size",
+          "total_works",
+          "total_units",
+          "total_pages",
+          "has_more"
+        ],
+        "title": "PlexImportPagination",
         "type": "object"
       },
       "PlexImportPlex": {
@@ -7226,6 +8770,57 @@
           }
         },
         "title": "PlexImportPlex",
+        "type": "object"
+      },
+      "PlexImportRefresh": {
+        "additionalProperties": true,
+        "properties": {
+          "checked": {
+            "title": "Checked",
+            "type": "integer"
+          },
+          "finished": {
+            "title": "Finished",
+            "type": "number"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "started": {
+            "title": "Started",
+            "type": "number"
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "running",
+              "ready",
+              "error"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "timings": {
+            "additionalProperties": true,
+            "title": "Timings",
+            "type": "object"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "state",
+          "stage",
+          "checked",
+          "total",
+          "started",
+          "finished",
+          "timings"
+        ],
+        "title": "PlexImportRefresh",
         "type": "object"
       },
       "PlexImportSkipped": {
@@ -7293,14 +8888,69 @@
             ],
             "description": "要认领的单位 ID，取自 GET /api/plex/import 的 units[].id",
             "title": "Ids"
+          },
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "清单快照编号；若已过期或目标文件变化则拒绝提交，禁止旧快照授权覆盖",
+            "title": "Snapshot Id"
           }
         },
         "title": "PlexImportStart",
         "type": "object"
       },
+      "PlexImportTimings": {
+        "additionalProperties": true,
+        "properties": {
+          "assemble_ms": {
+            "default": 0.0,
+            "title": "Assemble Ms",
+            "type": "number"
+          },
+          "from_cache": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Cache"
+          },
+          "path_check_ms": {
+            "default": 0.0,
+            "title": "Path Check Ms",
+            "type": "number"
+          },
+          "plex_ms": {
+            "default": 0.0,
+            "title": "Plex Ms",
+            "type": "number"
+          },
+          "queue_ms": {
+            "default": 0.0,
+            "title": "Queue Ms",
+            "type": "number"
+          },
+          "total_ms": {
+            "default": 0.0,
+            "title": "Total Ms",
+            "type": "number"
+          }
+        },
+        "title": "PlexImportTimings",
+        "type": "object"
+      },
       "PlexImportUnit": {
         "additionalProperties": true,
-        "description": "Plex 里可以认领的一个单位：剧集的一季，或一部电影。",
+        "description": "Plex 里可以认领的一个单位：剧集的一季（含 S00 特别篇），或一部电影。",
         "properties": {
           "count": {
             "description": "Plex 里这一季有几集；电影为 1",
@@ -7339,6 +8989,21 @@
             "title": "Root",
             "type": "string"
           },
+          "sample_files": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "该季前几个代表文件名，便于认领前核对",
+            "title": "Sample Files"
+          },
           "season": {
             "anyOf": [
               {
@@ -7348,7 +9013,7 @@
                 "type": "null"
               }
             ],
-            "description": "第几季；电影为 null",
+            "description": "第几季（0 为 S00 特别篇）；电影为 null",
             "title": "Season"
           },
           "section_key": {
@@ -8134,6 +9799,232 @@
         "title": "ReleaseSource",
         "type": "object"
       },
+      "RelinkCandidate": {
+        "additionalProperties": true,
+        "properties": {
+          "audio": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Audio",
+            "type": "array"
+          },
+          "container": {
+            "title": "Container",
+            "type": "string"
+          },
+          "container_changed": {
+            "title": "Container Changed",
+            "type": "boolean"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration"
+          },
+          "exists": {
+            "title": "Exists",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "needs_hardsub_confirm": {
+            "title": "Needs Hardsub Confirm",
+            "type": "boolean"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "probe_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Probe Error"
+          },
+          "release_group": {
+            "title": "Release Group",
+            "type": "string"
+          },
+          "resolution": {
+            "title": "Resolution",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "subtitle_languages": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Subtitle Languages",
+            "type": "array"
+          },
+          "subtitles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Subtitles",
+            "type": "array"
+          },
+          "tier": {
+            "title": "Tier",
+            "type": "string"
+          },
+          "via_plex": {
+            "title": "Via Plex",
+            "type": "boolean"
+          },
+          "video": {
+            "title": "Video",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "container",
+          "exists",
+          "size",
+          "resolution",
+          "video",
+          "audio",
+          "subtitles",
+          "subtitle_languages",
+          "via_plex",
+          "tier",
+          "release_group",
+          "container_changed",
+          "needs_hardsub_confirm"
+        ],
+        "title": "RelinkCandidate",
+        "type": "object"
+      },
+      "RelinkCurrentInfo": {
+        "additionalProperties": true,
+        "properties": {
+          "audio": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Audio",
+            "type": "array"
+          },
+          "container": {
+            "title": "Container",
+            "type": "string"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration"
+          },
+          "exists": {
+            "title": "Exists",
+            "type": "boolean"
+          },
+          "hardsub_confirmed": {
+            "title": "Hardsub Confirmed",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "probe_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Probe Error"
+          },
+          "resolution": {
+            "title": "Resolution",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "subtitle_languages": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Subtitle Languages",
+            "type": "array"
+          },
+          "subtitles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Subtitles",
+            "type": "array"
+          },
+          "tier": {
+            "title": "Tier",
+            "type": "string"
+          },
+          "version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Id"
+          },
+          "video": {
+            "title": "Video",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "container",
+          "exists",
+          "size",
+          "resolution",
+          "video",
+          "audio",
+          "subtitles",
+          "subtitle_languages",
+          "tier",
+          "hardsub_confirmed"
+        ],
+        "title": "RelinkCurrentInfo",
+        "type": "object"
+      },
       "RemovalSkipped": {
         "additionalProperties": true,
         "properties": {
@@ -8156,6 +10047,25 @@
           "reason"
         ],
         "title": "RemovalSkipped",
+        "type": "object"
+      },
+      "ReorgMove": {
+        "additionalProperties": true,
+        "properties": {
+          "from_path": {
+            "title": "From Path",
+            "type": "string"
+          },
+          "to_path": {
+            "title": "To Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_path",
+          "to_path"
+        ],
+        "title": "ReorgMove",
         "type": "object"
       },
       "ReplacedFile": {
@@ -9702,6 +11612,443 @@
           "paused"
         ],
         "title": "SeasonPlanCount",
+        "type": "object"
+      },
+      "SeasonRemapApplyRequest": {
+        "additionalProperties": true,
+        "description": "H43：确认错季改号预览后执行改名。",
+        "properties": {
+          "confirm": {
+            "default": false,
+            "description": "明确确认执行改号（必须为 true）",
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "preview_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "错季改号预览返回的令牌",
+            "title": "Preview Token"
+          },
+          "target_season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Season"
+          },
+          "unit_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Id"
+          },
+          "watch_policy": {
+            "anyOf": [
+              {
+                "enum": [
+                  "keep_on_old_season",
+                  "manual_in_plex",
+                  "recheck_after_scan"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "keep_on_old_season",
+            "title": "Watch Policy"
+          }
+        },
+        "title": "SeasonRemapApplyRequest",
+        "type": "object"
+      },
+      "SeasonRemapApplyResult": {
+        "additionalProperties": true,
+        "properties": {
+          "batch_id": {
+            "title": "Batch Id",
+            "type": "string"
+          },
+          "kept_others_count": {
+            "title": "Kept Others Count",
+            "type": "integer"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "moved": {
+            "title": "Moved",
+            "type": "integer"
+          },
+          "moves": {
+            "items": {
+              "$ref": "#/components/schemas/ReorgMove"
+            },
+            "title": "Moves",
+            "type": "array"
+          },
+          "plex_season": {
+            "title": "Plex Season",
+            "type": "integer"
+          },
+          "source_missing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Missing",
+            "type": "array"
+          },
+          "target_missing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Target Missing",
+            "type": "array"
+          },
+          "target_season": {
+            "title": "Target Season",
+            "type": "integer"
+          },
+          "watch_history": {
+            "$ref": "#/components/schemas/SeasonRemapWatchHistory"
+          }
+        },
+        "required": [
+          "batch_id",
+          "moved",
+          "moves",
+          "plex_season",
+          "target_season",
+          "kept_others_count",
+          "target_missing",
+          "source_missing",
+          "watch_history",
+          "message"
+        ],
+        "title": "SeasonRemapApplyResult",
+        "type": "object"
+      },
+      "SeasonRemapOther": {
+        "additionalProperties": true,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "reason"
+        ],
+        "title": "SeasonRemapOther",
+        "type": "object"
+      },
+      "SeasonRemapPreview": {
+        "additionalProperties": true,
+        "properties": {
+          "can_apply": {
+            "title": "Can Apply",
+            "type": "boolean"
+          },
+          "conflicts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Conflicts",
+            "type": "array"
+          },
+          "kept_others": {
+            "items": {
+              "$ref": "#/components/schemas/SeasonRemapOther"
+            },
+            "title": "Kept Others",
+            "type": "array"
+          },
+          "plex_season": {
+            "title": "Plex Season",
+            "type": "integer"
+          },
+          "preview_token": {
+            "title": "Preview Token",
+            "type": "string"
+          },
+          "sample_filenames": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sample Filenames",
+            "type": "array"
+          },
+          "source_missing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Missing",
+            "type": "array"
+          },
+          "source_season_date": {
+            "title": "Source Season Date",
+            "type": "string"
+          },
+          "subtitles": {
+            "items": {
+              "$ref": "#/components/schemas/SeasonRemapSubtitle"
+            },
+            "title": "Subtitles",
+            "type": "array"
+          },
+          "target_missing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Target Missing",
+            "type": "array"
+          },
+          "target_season": {
+            "title": "Target Season",
+            "type": "integer"
+          },
+          "target_season_date": {
+            "title": "Target Season Date",
+            "type": "string"
+          },
+          "target_season_title": {
+            "title": "Target Season Title",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "unit_id": {
+            "title": "Unit Id",
+            "type": "string"
+          },
+          "videos": {
+            "items": {
+              "$ref": "#/components/schemas/SeasonRemapVideo"
+            },
+            "title": "Videos",
+            "type": "array"
+          },
+          "watch_history": {
+            "$ref": "#/components/schemas/SeasonRemapWatchHistory"
+          }
+        },
+        "required": [
+          "unit_id",
+          "title",
+          "plex_season",
+          "target_season",
+          "source_season_date",
+          "target_season_date",
+          "target_season_title",
+          "sample_filenames",
+          "videos",
+          "subtitles",
+          "kept_others",
+          "target_missing",
+          "source_missing",
+          "watch_history",
+          "conflicts",
+          "can_apply",
+          "preview_token"
+        ],
+        "title": "SeasonRemapPreview",
+        "type": "object"
+      },
+      "SeasonRemapPreviewRequest": {
+        "additionalProperties": true,
+        "description": "H43：错季改号只读预览请求。",
+        "properties": {
+          "target_season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "改号后的目标季号",
+            "title": "Target Season"
+          },
+          "unit_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Plex 认领单位 ID",
+            "title": "Unit Id"
+          },
+          "watch_policy": {
+            "anyOf": [
+              {
+                "enum": [
+                  "keep_on_old_season",
+                  "manual_in_plex",
+                  "recheck_after_scan"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "keep_on_old_season",
+            "description": "原季播放记录处理方式",
+            "title": "Watch Policy"
+          }
+        },
+        "title": "SeasonRemapPreviewRequest",
+        "type": "object"
+      },
+      "SeasonRemapSubtitle": {
+        "additionalProperties": true,
+        "properties": {
+          "conflict": {
+            "title": "Conflict",
+            "type": "string"
+          },
+          "from_key": {
+            "title": "From Key",
+            "type": "string"
+          },
+          "from_path": {
+            "title": "From Path",
+            "type": "string"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "to_key": {
+            "title": "To Key",
+            "type": "string"
+          },
+          "to_path": {
+            "title": "To Path",
+            "type": "string"
+          },
+          "video_name": {
+            "title": "Video Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_key",
+          "to_key",
+          "from_path",
+          "to_path",
+          "video_name",
+          "language",
+          "conflict"
+        ],
+        "title": "SeasonRemapSubtitle",
+        "type": "object"
+      },
+      "SeasonRemapVideo": {
+        "additionalProperties": true,
+        "properties": {
+          "conflict": {
+            "title": "Conflict",
+            "type": "string"
+          },
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "from_key": {
+            "title": "From Key",
+            "type": "string"
+          },
+          "from_path": {
+            "title": "From Path",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "to_key": {
+            "title": "To Key",
+            "type": "string"
+          },
+          "to_path": {
+            "title": "To Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_key",
+          "to_key",
+          "from_path",
+          "to_path",
+          "title",
+          "date",
+          "conflict"
+        ],
+        "title": "SeasonRemapVideo",
+        "type": "object"
+      },
+      "SeasonRemapWatchHistory": {
+        "additionalProperties": true,
+        "properties": {
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "policy": {
+            "title": "Policy",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "watched_count": {
+            "title": "Watched Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "policy",
+          "watched_count",
+          "summary",
+          "note"
+        ],
+        "title": "SeasonRemapWatchHistory",
         "type": "object"
       },
       "SettingsPatch": {
@@ -14205,6 +16552,72 @@
         "title": "TransferRemoval",
         "type": "object"
       },
+      "TransferRemovalPreview": {
+        "additionalProperties": true,
+        "properties": {
+          "blocked_reason": {
+            "title": "Blocked Reason",
+            "type": "string"
+          },
+          "can_remove": {
+            "title": "Can Remove",
+            "type": "boolean"
+          },
+          "cloud_kept": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Cloud Kept",
+            "type": "array"
+          },
+          "cloud_removed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Cloud Removed",
+            "type": "array"
+          },
+          "local_kept": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Local Kept",
+            "type": "array"
+          },
+          "local_removed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Local Removed",
+            "type": "array"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "transfer_id": {
+            "title": "Transfer Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transfer_id",
+          "title",
+          "can_remove",
+          "blocked_reason",
+          "cloud_kept",
+          "cloud_removed",
+          "local_kept",
+          "local_removed",
+          "summary"
+        ],
+        "title": "TransferRemovalPreview",
+        "type": "object"
+      },
       "TransferSubmit": {
         "additionalProperties": true,
         "description": "给片单添加下载任务：release_id（搜索结果）、magnet、torrent_base64 三选一。\n\n请求头 Idempotency-Key 会覆盖 idempotency_key。种子文件很小，又要和幂等键放在同一份\nJSON 里提交，所以仍用 base64，没有改成 multipart。",
@@ -18527,6 +20940,231 @@
         "summary": "Duplicates"
       }
     },
+    "/api/collections/{cid}/edition-compare": {
+      "get": {
+        "description": "H48：分开展示文件名标注、容器实际轨道、历史来源与发行清单大小核对（严格只读）。",
+        "operationId": "edition_compare_get_api_collections__cid__edition_compare_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "transfer_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Transfer Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "episode_offset",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Episode Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EditionCompareReport"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Edition Compare Get"
+      },
+      "post": {
+        "description": "H48：按提供的发行清单与跨季偏移核对库内视频与字幕大小（仅提示，绝不自动覆盖或删除）。",
+        "operationId": "edition_compare_post_api_collections__cid__edition_compare_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditionCompareRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EditionCompareReport"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Edition Compare Post"
+      }
+    },
+    "/api/collections/{cid}/episodes/{key}/relink": {
+      "get": {
+        "description": "按集检查更换容器后的新成品候选，展示原路径、新路径与音视频字幕差异。",
+        "operationId": "episode_relink_overview_api_collections__cid__episodes__key__relink_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EpisodeRelinkOverview"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Episode Relink Overview"
+      },
+      "post": {
+        "description": "确认同作品同集与内容一致后更新单集成品登记，并可单独确认画面字幕。",
+        "operationId": "episode_relink_apply_api_collections__cid__episodes__key__relink_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EpisodeRelinkApply"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EpisodeRelinkResult"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Episode Relink Apply"
+      }
+    },
     "/api/collections/{cid}/films": {
       "get": {
         "operationId": "other_films_api_collections__cid__films_get",
@@ -18921,6 +21559,46 @@
           }
         },
         "summary": "Preview Task"
+      }
+    },
+    "/api/collections/{cid}/refresh": {
+      "post": {
+        "description": "仅刷新当前这一张片单（不重新认领或建新片单），用于刚认领后立即识别库存文件。",
+        "operationId": "refresh_collection_api_collections__cid__refresh_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionDetail"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Refresh Collection"
       }
     },
     "/api/collections/{cid}/resume": {
@@ -20656,6 +23334,55 @@
         "summary": "Manual Reconcile"
       }
     },
+    "/api/collections/{cid}/transfers/{tid}/removal-preview": {
+      "get": {
+        "description": "移除下载前列明云端（115/OpenList）与本地各自保留或移除的文件。",
+        "operationId": "preview_transfer_removal_api_collections__cid__transfers__tid__removal_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tid",
+            "required": true,
+            "schema": {
+              "title": "Tid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferRemovalPreview"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Preview Transfer Removal"
+      }
+    },
     "/api/collections/{cid}/upgrade": {
       "put": {
         "operationId": "configure_api_collections__cid__upgrade_put",
@@ -21753,8 +24480,74 @@
     },
     "/api/plex/import": {
       "get": {
-        "description": "Plex 里可以认领的作品清单，以及上一批认领的进度。",
+        "description": "Plex 里可以认领的作品清单（按作品分页、优先返回带更新时间的最近快照），以及认领进度。",
         "operationId": "overview_api_plex_import_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "maximum": 10000,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 500,
+              "minimum": 0,
+              "title": "Page Size",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "section",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Section",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Refresh",
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -21843,6 +24636,271 @@
           }
         },
         "summary": "Job"
+      }
+    },
+    "/api/plex/import/pairing": {
+      "get": {
+        "description": "H44：分别列出该季/特别篇的视频与外挂字幕及其集号、片长和字幕时间轴摘要。",
+        "operationId": "pairing_overview_api_plex_import_pairing_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "unit_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Unit Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InventoryPairingOverview"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Pairing Overview"
+      }
+    },
+    "/api/plex/import/pairing/apply": {
+      "post": {
+        "description": "H44：确认后执行视频与字幕的改名/重新配对，不改字幕正文，返回批次号供撤销。",
+        "operationId": "pairing_apply_api_plex_import_pairing_apply_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InventoryPairingApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InventoryPairingApplyResult"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Pairing Apply"
+      }
+    },
+    "/api/plex/import/pairing/preview": {
+      "post": {
+        "description": "H44：预览只改名或重新配对后的双时间轴与冲突情况，不改动任何文件。",
+        "operationId": "pairing_preview_api_plex_import_pairing_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InventoryPairingPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InventoryPairingPreview"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Pairing Preview"
+      }
+    },
+    "/api/plex/import/pairing/undo": {
+      "post": {
+        "description": "H44：撤销整组改名/配对变更，还原全部文件到原路径。",
+        "operationId": "pairing_undo_api_plex_import_pairing_undo_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InventoryReorgUndoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InventoryReorgUndoResult"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Pairing Undo"
+      }
+    },
+    "/api/plex/import/refresh": {
+      "post": {
+        "description": "在后台刷新完整认领快照，并单列进度与各阶段耗时。",
+        "operationId": "refresh_overview_api_plex_import_refresh_post",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlexImportRefresh"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Refresh Overview"
+      }
+    },
+    "/api/plex/import/season-remap/apply": {
+      "post": {
+        "description": "H43：确认预览后执行错季改号，原季 Other / 附加文件保持不动。",
+        "operationId": "season_remap_apply_api_plex_import_season_remap_apply_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeasonRemapApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeasonRemapApplyResult"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Season Remap Apply"
+      }
+    },
+    "/api/plex/import/season-remap/preview": {
+      "post": {
+        "description": "H43：错季改号只读预览（视频、同名字幕、原季保留的 Other、缺集与原播放记录说明）。",
+        "operationId": "season_remap_preview_api_plex_import_season_remap_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeasonRemapPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeasonRemapPreview"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Season Remap Preview"
       }
     },
     "/api/plex/status": {

@@ -284,6 +284,11 @@ def _record_episode_position(show: dict, item: dict, season_num: int, start_num:
         show["episode_ids"][guid] = pos
     if last > start_num:
         show.setdefault("multi_episodes", []).append([season_num, start_num, last])
+    title = str(item.get("title") or "").strip()
+    air_date = str(item.get("originallyAvailableAt") or "").strip()[:10]
+    if title or air_date:
+        ep_meta = show.setdefault("season_ep_meta", {}).setdefault(str(season_num), {})
+        ep_meta[str(start_num)] = {"title": title, "date": air_date}
 
 
 def _index_episode_dirs(roots, episodes: list[_ListedEpisode]) -> _EpisodeDirIndex:

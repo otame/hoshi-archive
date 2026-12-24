@@ -1328,8 +1328,23 @@ class StagingProgress(Shape):
     percent: int | None = Field(None, description="当前文件写到百分之几，含写完后的核对")
 
 
+class AdoptionState(Shape):
+    """H24：区分「已建立片单」与「库存文件已识别」。"""
+
+    phase: Literal["scanning", "ready"]
+    collection_created: bool
+    inventory_recognized: bool
+    adopted_files: int
+    recognized_files: int
+    message: str
+    next_step: str
+
+
 class CollectionDetail(_CollectionBase):
     mapping_progress: MappingProgress
+    adoption_state: AdoptionState | None = Field(
+        None, description="认领片单的扫描与库存识别状态；非认领片单为空"
+    )
     decisions: dict[str, Any] = Field(description="用户对这张片单的手动决定；列表接口不带")
     staging: StagingProgress | None = Field(None, description="没有等待写入的文件时为空")
     subscription: Subscription | None = None
@@ -1631,7 +1646,7 @@ class PlexStatus(SettingsLocation):
 
 
 class PlexImportUnit(Shape):
-    """Plex 里可以认领的一个单位：剧集的一季，或一部电影。"""
+    """Plex 里可以认领的一个单位：剧集的一季（含 S00 特别篇），或一部电影。"""
 
     id: str
     section_key: str
@@ -1641,7 +1656,7 @@ class PlexImportUnit(Shape):
     source_id: str
     title: str = Field(description="Plex 里的标题")
     year: str
-    season: int | None = Field(description="第几季；电影为 null")
+    season: int | None = Field(description="第几季（0 为 S00 特别篇）；电影为 null")
     order: str = Field(
         description='认领成哪种集序：aired，或 Plex 里这部剧选的 TMDB 剧集组 "group:<剧集组 ID>"'
     )
@@ -1652,6 +1667,7 @@ class PlexImportUnit(Shape):
     )
     reason: str = Field(description="exists、blocked 时的说明")
     root: str = Field(description="认领后片单所在的媒体库目录")
+    sample_files: list[str] | None = Field(None, description="该季前几个代表文件名，便于认领前核对")
 
 
 class PlexImportSkipped(Shape):
@@ -1659,6 +1675,15 @@ class PlexImportSkipped(Shape):
     title: str
     season: int | None
     reason: str
+
+
+class PlexImportCreated(Shape):
+    id: str
+    unit_id: str
+    title: str
+    season: int | None
+    episodes: int
+    phase: Literal["scanning", "ready"]
 
 
 class PlexImportJob(Shape):
@@ -1670,6 +1695,7 @@ class PlexImportJob(Shape):
     imported: int | None = Field(None, description="认领成功、建了片单的个数")
     episodes: int | None = Field(None, description="登记了多少集")
     skipped: list[PlexImportSkipped] | None = Field(None, description="没有认领的条目和原因")
+    collections: list[PlexImportCreated] | None = Field(None, description="这一批新建的片单及其识别阶段")
     started: float | None = None
     finished: float | None = None
 
@@ -1682,13 +1708,47 @@ class PlexImportPlex(Shape):
     updated: float | None = None
 
 
+class PlexImportPagination(Shape):
+    page: int
+    page_size: int
+    total_works: int
+    total_units: int
+    total_pages: int
+    has_more: bool
+
+
+class PlexImportTimings(Shape):
+    queue_ms: float = 0.0
+    plex_ms: float = 0.0
+    path_check_ms: float = 0.0
+    assemble_ms: float = 0.0
+    total_ms: float = 0.0
+    from_cache: bool | None = None
+
+
+class PlexImportRefresh(Shape):
+    state: Literal["idle", "running", "ready", "error"]
+    stage: str
+    checked: int
+    total: int
+    started: float
+    finished: float
+    timings: dict[str, Any]
+
+
 class PlexImportOverview(Shape):
-    """从 Plex 认领的清单（GET /api/plex/import）。"""
+    """从 Plex 认领的清单（GET /api/plex/import），支持按作品分页、最近快照与分阶段耗时。"""
 
     plex: PlexImportPlex
     upgrade_enabled: bool = Field(description="自动洗版是否开启：开启时认领后会按规则开始找新版本")
     units: list[PlexImportUnit]
     job: PlexImportJob
+    snapshot_id: str = Field("", description="当前快照编号，提交认领时用于拦截过期快照")
+    snapshot_updated: float = Field(0.0, description="最近一次快照生成时间（Unix 秒）")
+    from_cache: bool = Field(False, description="本次响应是否优先返回最近快照")
+    pagination: PlexImportPagination
+    timings: PlexImportTimings
+    refresh: PlexImportRefresh
 
 
 class ArchiveBadge(Shape):
@@ -2147,3 +2207,336 @@ class SubtitleOnlyResult(Shape):
     replaced: bool
     removed: list[str] = Field(description="一起换下的同语言旧字幕，都是片库以前写的")
     already_present: bool
+
+
+# ---- H18：按集重新关联成品 & 移除下载前后保留预览 ----
+
+
+class RelinkVideoInfo(Shape):
+    path: str
+    name: str
+    container: str
+    exists: bool
+    size: int
+    duration: float | None = None
+    resolution: str
+    video: str
+    audio: list[str]
+    subtitles: list[str]
+    subtitle_languages: list[str]
+    probe_error: str | None = None
+
+
+class RelinkCurrentInfo(RelinkVideoInfo):
+    version_id: str | None = None
+    tier: str
+    hardsub_confirmed: bool
+
+
+class RelinkCandidate(RelinkVideoInfo):
+    via_plex: bool
+    tier: str
+    release_group: str
+    container_changed: bool
+    needs_hardsub_confirm: bool
+
+
+class EpisodeRelinkOverview(Shape):
+    collection_id: str
+    key: str
+    title: str
+    current: RelinkCurrentInfo
+    candidates: list[RelinkCandidate]
+    multiple_candidates: bool
+    message: str
+
+
+class EpisodeRelinkResult(Shape):
+    collection_id: str
+    key: str
+    old_path: str
+    new_path: str
+    version_id: str
+    hardsub_confirmed: bool
+    kept_candidates: list[str]
+    message: str
+
+
+class TransferRemovalPreview(Shape):
+    transfer_id: str
+    title: str
+    can_remove: bool
+    blocked_reason: str
+    cloud_kept: list[str]
+    cloud_removed: list[str]
+    local_kept: list[str]
+    local_removed: list[str]
+    summary: str
+
+
+# ---- H43：错季改号预览与执行 ----
+
+
+class SeasonRemapVideo(Shape):
+    from_key: str
+    to_key: str
+    from_path: str
+    to_path: str
+    title: str
+    date: str
+    conflict: str
+
+
+class SeasonRemapSubtitle(Shape):
+    from_key: str
+    to_key: str
+    from_path: str
+    to_path: str
+    video_name: str
+    language: str
+    conflict: str
+
+
+class SeasonRemapOther(Shape):
+    path: str
+    name: str
+    reason: str
+
+
+class SeasonRemapWatchHistory(Shape):
+    policy: str
+    watched_count: int
+    summary: str
+    note: str
+
+
+class SeasonRemapPreview(Shape):
+    unit_id: str
+    title: str
+    plex_season: int
+    target_season: int
+    source_season_date: str
+    target_season_date: str
+    target_season_title: str
+    sample_filenames: list[str]
+    videos: list[SeasonRemapVideo]
+    subtitles: list[SeasonRemapSubtitle]
+    kept_others: list[SeasonRemapOther]
+    target_missing: list[str]
+    source_missing: list[str]
+    watch_history: SeasonRemapWatchHistory
+    conflicts: list[str]
+    can_apply: bool
+    preview_token: str
+
+
+class ReorgMove(Shape):
+    from_path: str
+    to_path: str
+
+
+class SeasonRemapApplyResult(Shape):
+    batch_id: str
+    moved: int
+    moves: list[ReorgMove]
+    plex_season: int
+    target_season: int
+    kept_others_count: int
+    target_missing: list[str]
+    source_missing: list[str]
+    watch_history: SeasonRemapWatchHistory
+    message: str
+
+
+# ---- H44：特别篇/剧集视频与字幕分开改名及重新配对 ----
+
+
+class PairingDialogueSample(Shape):
+    start: float
+    end: float
+    text: str
+
+
+class PairingAvailableKey(Shape):
+    key: str
+    title: str
+    date: str
+
+
+class PairingVideoItem(Shape):
+    path: str
+    name: str
+    current_key: str
+    plex_path: str
+    duration: float | None = None
+    title: str
+
+
+class PairingSubtitleItem(Shape):
+    path: str
+    name: str
+    size: int
+    language: str
+    end_seconds: float | None = None
+    sample_lines: list[PairingDialogueSample]
+    current_key: str
+    video_name: str
+
+
+class InventoryPairingOverview(Shape):
+    unit_id: str
+    title: str
+    season: int
+    available_keys: list[PairingAvailableKey]
+    videos: list[PairingVideoItem]
+    subtitles: list[PairingSubtitleItem]
+
+
+class PairingMove(Shape):
+    from_key: str
+    to_key: str
+    from_path: str
+    to_path: str
+    changed: bool
+    language: str | None = None
+
+
+class PairingTimeline(Shape):
+    key: str
+    title: str
+    video_from_key: str
+    video_name: str
+    video_target_name: str
+    video_duration: float | None = None
+    subtitle_from_key: str
+    subtitle_name: str
+    subtitle_end_seconds: float | None = None
+    duration_diff: float | None = None
+    fits_video: bool | None = None
+    sample_lines: list[PairingDialogueSample]
+    subtitles_count: int
+
+
+class InventoryPairingPreview(Shape):
+    unit_id: str
+    title: str
+    season: int
+    mode: Literal["rename_only", "re_pair"]
+    video_moves: list[PairingMove]
+    subtitle_moves: list[PairingMove]
+    timelines: list[PairingTimeline]
+    conflicts: list[str]
+    can_apply: bool
+    subtitle_content_untouched: bool
+    preview_token: str
+
+
+class InventoryPairingApplyResult(Shape):
+    batch_id: str
+    moved: int
+    moves: list[ReorgMove]
+    mode: Literal["rename_only", "re_pair"]
+    timelines: list[PairingTimeline]
+    subtitle_content_untouched: bool
+    message: str
+
+
+class InventoryReorgUndoResult(Shape):
+    batch_id: str
+    restored: int
+    moves: list[ReorgMove]
+    message: str
+
+
+# ---- H48：片源版本特征与发行清单只读比对 ----
+
+
+class EditionFilenameTags(Shape):
+    source_tier: str
+    audio_tags: list[str]
+    subtitle_tags: list[str]
+    release_group: str
+
+
+class EditionExternalSubtitle(Shape):
+    path: str
+    name: str
+    language: str
+    size: int
+
+
+class EditionContainerTracks(Shape):
+    exists: bool
+    size: int
+    video: str
+    audio: list[str]
+    audio_codecs: list[str]
+    embedded_subtitles: list[str]
+    probe_error: str | None = None
+    external_subtitles: list[EditionExternalSubtitle]
+
+
+class EditionHistoryEntry(Shape):
+    tier: str
+    release_group: str
+    transfer_id: str
+    transfer_title: str
+    source: str
+    state: str
+
+
+class EditionFileComparison(Shape):
+    kind: Literal["video", "subtitle"]
+    local_name: str
+    local_path: str
+    local_size: int | None = None
+    manifest_name: str
+    manifest_size: int | None = None
+    matched: bool
+    reason: str
+    key: str | None = None
+    manifest_episode: int | None = None
+
+
+class EditionEpisodeRow(Shape):
+    key: str
+    episode: int | None = None
+    manifest_episode: int | None = None
+    path: str
+    filename_tags: EditionFilenameTags
+    container_tracks: EditionContainerTracks
+    ledger_history: list[EditionHistoryEntry]
+    tag_mismatch_reasons: list[str]
+    manifest_files: list[EditionFileComparison]
+
+
+class EditionAvailableTransfer(Shape):
+    transfer_id: str
+    title: str
+    tier: str
+    file_count: int
+
+
+class EditionCompareSummary(Shape):
+    total_episodes: int
+    filename_vs_container_mismatches: int
+    total_compared_files: int
+    matched_files: int
+    matched_videos: int
+    matched_subtitles: int
+    mismatched_count: int
+    likely_same_edition: bool
+
+
+class EditionCompareReport(Shape):
+    collection_id: str
+    read_only: bool
+    advisory_only: bool
+    auto_action: Literal["none"]
+    release_title: str
+    offset_applied: int
+    available_transfers: list[EditionAvailableTransfer]
+    summary: EditionCompareSummary
+    mismatched_files: list[EditionFileComparison]
+    episodes: list[EditionEpisodeRow]
+    advisory: str

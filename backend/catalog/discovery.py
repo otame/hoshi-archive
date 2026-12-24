@@ -456,7 +456,7 @@ def get_source_overrides(root, ns: str, subject_ids) -> dict[int, str]:
 
 
 def _format_subject_library_state(enriched: dict, plex_status: dict) -> dict:
-    return {
+    data = {
         "subject_id": int(enriched["subject_id"]),
         "subject_title": str(enriched.get("title") or ""),
         "in_library": bool(enriched.get("in_library")),
@@ -472,6 +472,11 @@ def _format_subject_library_state(enriched: dict, plex_status: dict) -> dict:
         "library_source_reason": enriched.get("library_source_reason"),
         "library_source_count": enriched.get("library_source_count"),
     }
+    if enriched.get("_cross_entry"):
+        data["cross_entry"] = enriched["_cross_entry"]
+    if enriched.get("_episode_renumbering"):
+        data["episode_renumbering"] = enriched["_episode_renumbering"]
+    return data
 
 
 def subject_library_state(

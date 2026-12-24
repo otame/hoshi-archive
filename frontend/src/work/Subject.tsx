@@ -120,6 +120,35 @@ export function Subject({
               initial={v.library_state}
               isMovie={v.type === "Movie"}
             />
+            {v.library_state?.cross_entry && (
+              <div className="notice notice-info" role="note" aria-label="独立短剧覆盖对照">
+                <b>Plex 已有同名独立短剧：{v.library_state.cross_entry.standalone_title}</b>
+                <p>
+                  已有 {v.library_state.cross_entry.existing_count} /{" "}
+                  {v.library_state.cross_entry.expected_count} 集
+                  {v.library_state.cross_entry.title_date_matched > 0
+                    ? `（标题与日期相符 ${v.library_state.cross_entry.title_date_matched} 集）`
+                    : ""}
+                  {v.library_state.cross_entry.missing_count > 0
+                    ? `，尚有 ${v.library_state.cross_entry.missing_count} 集待核（${v.library_state.cross_entry.missing_episodes.join("、")}）`
+                    : "，已全部覆盖"}
+                  。保留原条目归类并共享覆盖状态。
+                </p>
+              </div>
+            )}
+            {!!v.library_state?.episode_renumbering?.length && (
+              <div className="notice notice-warn" role="note" aria-label="单集集号变更对照">
+                <b>检测到单集改号（禁止按旧集号自动覆盖或静默改名）</b>
+                {v.library_state.episode_renumbering.map((r: Data, idx: number) => (
+                  <p key={idx}>
+                    Plex 现用 {r.plex_key} · 当前元数据源 {r.provider_key}（单集 ID{" "}
+                    {r.provider_episode_id}）
+                    {r.occupied_by_new_content &&
+                      ` · 原 ${r.plex_key} 现由新内容（ID ${r.occupying_episode_id}，${r.occupying_date || "日期未定"}）占用`}
+                  </p>
+                ))}
+              </div>
+            )}
           </div>
         </section>
       )}
@@ -197,6 +226,31 @@ export function Subject({
                 <small>
                   {m.keys?.length ? m.keys.join("、") : "尚需确认季和集段"}
                 </small>
+                {m.cross_entry && (
+                  <div className="notice notice-info">
+                    <b>独立短剧对照（保留原有归类）</b>
+                    <p>
+                      库内已有 {m.cross_entry.existing_count} / {m.cross_entry.expected_count} 集，
+                      标题与日期相符 {m.cross_entry.title_date_matched} 集
+                      {m.cross_entry.missing_count > 0
+                        ? `，待核 ${m.cross_entry.missing_count} 集（${m.cross_entry.missing_episodes.join("、")}）`
+                        : ""}
+                    </p>
+                  </div>
+                )}
+                {!!m.episode_renumbering?.length && (
+                  <div className="notice notice-warn">
+                    <b>单集 ID 改号对照（请先确认映射）</b>
+                    {m.episode_renumbering.map((r: Data, idx: number) => (
+                      <p key={idx}>
+                        Plex 现用 {r.plex_key} → 当前 {r.provider_key}（单集 ID{" "}
+                        {r.provider_episode_id}）
+                        {r.occupied_by_new_content &&
+                          `；现行 ${r.plex_key} 为单集 ID ${r.occupying_episode_id}（${r.occupying_title || "新内容"}，${r.occupying_date || "日期未定"}），禁止按旧号覆盖`}
+                      </p>
+                    ))}
+                  </div>
+                )}
                 {m.scope_difference && (
                   <div className="notice notice-warn">
                     <b>对照范围有变更</b>

@@ -179,15 +179,20 @@ def test_adoption_lists_seasons_and_movies_and_leaves_every_file_alone(tmp_path)
     with fake_plex(sections) as base:
         _connect(client, base, plex_section_tiers={"1": "bd"})
         units = _units(client)
-        # 特别篇（S00）不认领；一季、一部电影各是一个单位。
-        assert set(units) == {"1:tmdb:tv:900001:1", "2:tmdb:movie:900002:movie"}
+        # 正篇季、特别篇（S00）与电影各自是一个认领单位。
+        assert set(units) == {
+            "1:tmdb:tv:900001:0",
+            "1:tmdb:tv:900001:1",
+            "2:tmdb:movie:900002:movie",
+        }
         season = units["1:tmdb:tv:900001:1"]
         assert (season["status"], season["count"], season["tier"]) == ("ready", 12, "bd")
         assert season["root"] == str(tv)
+        assert units["1:tmdb:tv:900001:0"]["status"] == "ready"
         assert units["2:tmdb:movie:900002:movie"]["status"] == "ready"
 
         before = _tree(tv, movies)
-        job = _adopt(client, list(units))
+        job = _adopt(client, ["1:tmdb:tv:900001:1", "2:tmdb:movie:900002:movie"])
         assert (job["imported"], job["episodes"], job["skipped"]) == (2, 13, [])
         _drain(library, rounds=8)
         # 原有的文件一个都没动。认领的作品也补字幕：演示模式的在线字幕只有第 11 集对得上，
@@ -229,10 +234,12 @@ def test_adoption_lists_seasons_and_movies_and_leaves_every_file_alone(tmp_path)
         detail = client.get(f"/api/collections/{show['id']}").json()
         assert detail["subtitle_autofill"]["state"] == "queued"
 
-        # 再看清单：已经在片库里，不能重复认领。
+        # 再看清单：已认领的两个已经在片库里，不能重复认领；未选的 S00 仍可认领。
         again = _units(client)
-        assert {u["status"] for u in again.values()} == {"exists"}
-        rejected = _adopt(client, list(again))
+        assert again["1:tmdb:tv:900001:1"]["status"] == "exists"
+        assert again["2:tmdb:movie:900002:movie"]["status"] == "exists"
+        assert again["1:tmdb:tv:900001:0"]["status"] == "ready"
+        rejected = _adopt(client, ["1:tmdb:tv:900001:1", "2:tmdb:movie:900002:movie"])
         assert rejected["imported"] == 0 and len(rejected["skipped"]) == 2
         assert len(client.get("/api/collections").json()["items"]) == 2
 
@@ -862,3 +869,464 @@ def test_a_show_plex_orders_by_a_tmdb_episode_group_is_adopted_in_that_group(tmp
         assert collection["targets"][0]["provider_episode_id"] == "900001-1-7"
         versions = ledger.active_versions(app.state.library.folder, collection["id"])
         assert versions["S02E01"]["dest"] == str(tv / SHOW / "S02" / "Hoshi - S02E01.mkv")
+
+
+def test_relink_episode_container_change_and_transfer_removal_preview(tmp_path, monkeypatch):
+    """H18：单集由 MKV 换为 MP4 后按集重新关联，多候选保留两者待选，移除下载前列明云端与本地保留项。"""
+    import json
+
+    from backend.media import adoption as adoption_mod
+    from backend.transfers import cloud_jobs, controls
+    from backend.transfers.store import db as transfer_db
+
+    app, client, _, tv, _, sections = _library(tmp_path)
+    library = app.state.library
+    season_dir = tv / SHOW / "S01"
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_section_tiers={"1": "bd"})
+        job = _adopt(client, ["1:tmdb:tv:900001:1"])
+        assert job["imported"] == 1
+        _drain(library, rounds=6)
+        cid = client.get("/api/collections").json()["items"][0]["id"]
+
+        # 将 S01E02 从 MKV 换成同集 MP4，并放第二个候选文件验证多候选保护。
+        old_mkv = season_dir / "Hoshi Kiroku - S01E02.mkv"
+        old_mkv.unlink()
+        new_mp4 = _video(season_dir / "Hoshi Kiroku - S01E02.mp4", "mp4-v1")
+        alt_mp4 = _video(season_dir / "Hoshi Kiroku - S01E02 [Alt].mp4", "mp4-v2")
+
+        monkeypatch.setattr(
+            adoption_mod,
+            "probe",
+            lambda p, cfg: {
+                "format": {"duration": "1420.5"},
+                "streams": [
+                    {"codec_type": "video", "width": 1920, "height": 1080, "codec_name": "h264"},
+                    {"codec_type": "audio", "codec_name": "aac", "channels": 2, "tags": {"language": "jpn"}},
+                ],
+            },
+        )
+        overview = client.get(f"/api/collections/{cid}/episodes/S01E02/relink").json()
+        assert overview["current"]["path"] == str(old_mkv)
+        assert overview["current"]["exists"] is False
+        assert overview["multiple_candidates"] is True
+        assert {c["path"] for c in overview["candidates"]} == {str(new_mp4), str(alt_mp4)}
+        assert overview["candidates"][0]["resolution"] == "1920x1080"
+        assert overview["candidates"][0]["duration"] == 1420.5
+
+        # 未确认内容一致时拒绝更新登记。
+        refused = client.post(
+            f"/api/collections/{cid}/episodes/S01E02/relink",
+            json={"path": str(new_mp4), "confirm_same_content": False},
+        )
+        assert refused.status_code == 422
+
+        # 确认内容一致并单独确认画面字幕：更新登记且保留另一个候选文件。
+        applied = client.post(
+            f"/api/collections/{cid}/episodes/S01E02/relink",
+            json={
+                "path": str(new_mp4),
+                "confirm_same_content": True,
+                "confirm_hardsub": True,
+            },
+        )
+        assert applied.status_code == 200, applied.text
+        body = applied.json()
+        assert body["new_path"] == str(new_mp4)
+        assert body["hardsub_confirmed"] is True
+        assert body["kept_candidates"] == [str(alt_mp4)]
+        assert new_mp4.is_file() and alt_mp4.is_file()
+        versions = ledger.active_versions(library.folder, cid)
+        assert versions["S01E02"]["dest"] == str(new_mp4)
+
+        # 移除下载前列明云端（115）与本地各自保留哪些文件。
+        search = client.post(f"/api/collections/{cid}/searches", json={"sources": ["nyaa"]}).json()
+        rel = next(i for i in search["items"] if i["type"] == "bdrip")
+        dl = client.post(f"/api/collections/{cid}/transfers", json={"release_id": rel["id"]}).json()
+        preview = client.get(
+            f"/api/collections/{cid}/transfers/{dl['id']}/removal-preview"
+        ).json()
+        assert preview["can_remove"] is True
+        assert any("媒体库已登记成品" in s for s in preview["local_kept"])
+
+        # 模拟 115 直下任务：明确列明云端文件与本地已下载文件都会保留。
+        with transfer_db(library.folder, "demo") as con:
+            con.execute(
+                "UPDATE transfers SET client=?, status='downloading' WHERE id=?",
+                (cloud_jobs.DIRECT, dl["id"]),
+            )
+            con.execute(
+                """INSERT OR REPLACE INTO cloud_jobs(
+                       transfer_id,kind,account,folder,root,btih,phase,message,
+                       cloud_progress,done,total,manifest,journal,submitted,due,attempts
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    dl["id"],
+                    "direct",
+                    "acc-1",
+                    "/115-offline/demo",
+                    "/115-offline",
+                    "deadbeef",
+                    "sync",
+                    "回传中",
+                    1.0,
+                    1,
+                    1,
+                    json.dumps([{"name": "S01E02.mp4", "size": 100, "sha1": "abc"}]),
+                    "[]",
+                    1.0,
+                    0.0,
+                    0,
+                ),
+            )
+        monkeypatch.setattr(controls, "db", transfer_db)
+        direct_preview = client.get(
+            f"/api/collections/{cid}/transfers/{dl['id']}/removal-preview"
+        ).json()
+        assert any("115 云端" in s for s in direct_preview["cloud_kept"])
+        assert any("本地" in s and "原处" in s for s in direct_preview["local_kept"])
+        assert direct_preview["local_removed"] == []
+
+
+def test_adoption_distinguishes_created_from_recognized_and_refreshes_single_item(tmp_path):
+    """H24：认领后区分「已建立片单」与「库存文件已识别」，重复看详情不建新单，支持仅刷新当前条目。"""
+    app, client, _, tv, movies, sections = _library(tmp_path)
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_section_tiers={"1": "bd", "2": "bd"})
+        job = _adopt(client, ["2:tmdb:movie:900002:movie"])
+        assert job["imported"] == 1
+        assert len(job["collections"]) == 1
+        cid = job["collections"][0]["id"]
+        assert job["collections"][0]["phase"] == "scanning"
+
+        # 后台 worker 尚未跑完时：已建立片单，但库存文件尚未识别；反复打开详情不产生新片单。
+        first = client.get(f"/api/collections/{cid}").json()
+        second = client.get(f"/api/collections/{cid}").json()
+        assert first["adoption_state"]["collection_created"] is True
+        assert first["adoption_state"]["inventory_recognized"] is False
+        assert first["adoption_state"]["phase"] == "scanning"
+        assert second["id"] == cid
+        assert len(client.get("/api/collections").json()["items"]) == 1
+
+        # 仅刷新当前条目后，立即识别出原路径、片长与字幕状态，不建重复片单。
+        refreshed = client.post(f"/api/collections/{cid}/refresh").json()
+        assert refreshed["adoption_state"]["phase"] == "ready"
+        assert refreshed["adoption_state"]["inventory_recognized"] is True
+        row = refreshed["report"]["rows"][0]
+        assert row["published"] is True
+        assert row["destination"].endswith("Hoshi Kiroku Movie.mkv")
+        assert len(client.get("/api/collections").json()["items"]) == 1
+
+
+def test_wrong_season_remap_preview_and_apply_preserves_original_others(tmp_path, monkeypatch):
+    """H43：Plex 季号错占（S02 实际是 S03 的 13 集）先预览后执行，原季 Other 附加文件全部不动。"""
+    from backend.media import inventory_reorg
+
+    app, client, _ = _app(tmp_path)
+    tv = Path(app.state.library.config()["tv_root"])
+    show_dir = tv / "虚构学社 (2024) {tmdb-900050}"
+    s02 = show_dir / "S02"
+    others_dir = s02 / "Other"
+    episodes = []
+    subs_content = {}
+    for n in range(1, 14):
+        vid = _video(s02 / f"Fictional Club - S02E{n:02d}.mkv", f"s03-ep-{n}")
+        sub = s02 / f"Fictional Club - S02E{n:02d}.zh.ass"
+        body = f"[Events]\nDialogue: 0,0:00:01.00,0:00:05.00,Default,,0,0,0,,第三季第{n}话\n"
+        sub.write_text(body, encoding="utf-8")
+        subs_content[n] = body
+        episodes.append(_episode("10", 2, n, vid))
+    other_files = []
+    for i in range(1, 10):
+        extra = _video(others_dir / f"S02 Extra {i:02d}.mkv", f"extra-{i}")
+        other_files.append((extra, extra.read_bytes()))
+
+    sections = [
+        {
+            "key": "1",
+            "type": "show",
+            "title": "Anime",
+            "locations": [str(tv)],
+            "shows": [_show("10", "虚构学社", "900050")],
+            "episodes": episodes,
+        }
+    ]
+    fake_meta_eps = [
+        {"key": f"S02E{n:02d}", "season": 2, "episode": n, "title": f"第二季第{n}话", "date": f"2023-04-{n:02d}"}
+        for n in range(1, 13)
+    ] + [
+        {"key": f"S03E{n:02d}", "season": 3, "episode": n, "title": f"第三季第{n}话", "date": f"2024-07-{n:02d}"}
+        for n in range(1, 14)
+    ]
+    monkeypatch.setattr(inventory_reorg, "get_episodes", lambda *a, **kw: fake_meta_eps)
+
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_section_tiers={"1": "bd"})
+        uid = "1:tmdb:tv:900050:2"
+        preview_res = client.post(
+            "/api/plex/import/season-remap/preview",
+            json={"unit_id": uid, "target_season": 3, "watch_policy": "keep_on_old_season"},
+        )
+        assert preview_res.status_code == 200, preview_res.text
+        preview = preview_res.json()
+        assert len(preview["videos"]) == 13
+        assert len(preview["subtitles"]) == 13
+        assert len(preview["kept_others"]) == 9
+        assert preview["target_missing"] == []
+        assert len(preview["source_missing"]) == 12
+        assert preview["watch_history"]["policy"] == "keep_on_old_season"
+        assert preview["can_apply"] is True
+        # 预览不改名任何文件。
+        assert (s02 / "Fictional Club - S02E01.mkv").is_file()
+        assert not (show_dir / "S03").exists()
+
+        # 未确认不得执行改名。
+        denied = client.post(
+            "/api/plex/import/season-remap/apply",
+            json={
+                "unit_id": uid,
+                "target_season": 3,
+                "preview_token": preview["preview_token"],
+                "confirm": False,
+            },
+        )
+        assert denied.status_code == 422
+        assert (s02 / "Fictional Club - S02E01.mkv").is_file()
+
+        # 确认后将 13 集视频与同名字幕改号到 S03，原 S02 的 9 个附加文件保持不动。
+        applied = client.post(
+            "/api/plex/import/season-remap/apply",
+            json={
+                "unit_id": uid,
+                "target_season": 3,
+                "preview_token": preview["preview_token"],
+                "confirm": True,
+            },
+        )
+        assert applied.status_code == 200, applied.text
+        data = applied.json()
+        assert data["kept_others_count"] == 9
+        assert data["target_missing"] == []
+        assert len(data["source_missing"]) == 12
+        for n in range(1, 14):
+            assert (show_dir / "S03" / f"Fictional Club - S03E{n:02d}.mkv").is_file()
+            sub_after = show_dir / "S03" / f"Fictional Club - S03E{n:02d}.zh.ass"
+            assert sub_after.read_text(encoding="utf-8") == subs_content[n]
+        for extra_path, raw_bytes in other_files:
+            assert extra_path.is_file() and extra_path.read_bytes() == raw_bytes
+
+
+def test_s00_adoption_and_separate_video_subtitle_pairing_with_undo(tmp_path, monkeypatch):
+    """H44：S00 认领 + 视频与字幕分开改名/重新配对，预览双时间轴，冲突保留原件，支持整组撤销且不改字幕正文。"""
+    from backend.media import inventory_reorg
+
+    app, client, _ = _app(tmp_path)
+    tv = Path(app.state.library.config()["tv_root"])
+    s00 = tv / "星穹外传 (2022) {tmdb-900060}" / "S00"
+    # 视频 1 实际是后篇（3503s），视频 2 实际是前篇（3024s）；字幕 1（3021s）与字幕 2（3474s）集号正确。
+    v1 = _video(s00 / "Star OVA - S00E01.mkv", "ova-part2-video")
+    v2 = _video(s00 / "Star OVA - S00E02.mkv", "ova-part1-video")
+    s1 = s00 / "Star OVA - S00E01.zh.ass"
+    s2 = s00 / "Star OVA - S00E02.zh.ass"
+    s1_text = (
+        "[Script Info]\nScriptType: v4.00+\n[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 0,0:03:13.00,0:03:16.00,Default,,0,0,0,,前篇标题：逆光之翼\n"
+        "Dialogue: 0,0:50:18.00,0:50:21.00,Default,,0,0,0,,前篇尾声\n"
+    )
+    s2_text = (
+        "[Script Info]\nScriptType: v4.00+\n[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 0,0:00:52.00,0:00:56.00,Default,,0,0,0,,后篇开场对白\n"
+        "Dialogue: 0,0:57:50.00,0:57:54.00,Default,,0,0,0,,后篇尾声\n"
+    )
+    s1.write_text(s1_text, encoding="utf-8")
+    s2.write_text(s2_text, encoding="utf-8")
+    s1_bytes, s2_bytes = s1.read_bytes(), s2.read_bytes()
+    v1_bytes, v2_bytes = v1.read_bytes(), v2.read_bytes()
+
+    sections = [
+        {
+            "key": "1",
+            "type": "show",
+            "title": "Anime",
+            "locations": [str(tv)],
+            "shows": [_show("20", "星穹外传", "900060")],
+            "episodes": [_episode("20", 0, 1, v1), _episode("20", 0, 2, v2)],
+        }
+    ]
+    fake_s00_eps = [
+        {"key": "S00E01", "season": 0, "episode": 1, "title": "前篇 逆光之翼", "date": "2022-05-01"},
+        {"key": "S00E02", "season": 0, "episode": 2, "title": "后篇 星海回响", "date": "2022-11-01"},
+    ]
+    monkeypatch.setattr(inventory_reorg, "get_episodes", lambda *a, **kw: fake_s00_eps)
+    monkeypatch.setattr(
+        inventory_reorg,
+        "probe",
+        lambda p, cfg: {
+            "format": {"duration": "3503.0" if Path(p).read_bytes() == v1_bytes else "3024.0"},
+            "streams": [],
+        },
+    )
+
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_section_tiers={"1": "bd"})
+        units = _units(client)
+        uid = "1:tmdb:tv:900060:0"
+        assert uid in units and units[uid]["season"] == 0 and units[uid]["status"] == "ready"
+
+        # 分别列出视频集号与字幕集号。
+        overview = client.get("/api/plex/import/pairing", params={"unit_id": uid}).json()
+        assert len(overview["videos"]) == 2 and len(overview["subtitles"]) == 2
+
+        # 预览重新配对：视频对调（v2->E01, v1->E02），字幕保持原集号（s1->E01, s2->E02）。
+        payload = {
+            "unit_id": uid,
+            "mode": "re_pair",
+            "video_assignments": {str(v2): "S00E01", str(v1): "S00E02"},
+            "subtitle_assignments": {str(s1): "S00E01", str(s2): "S00E02"},
+        }
+        prev = client.post("/api/plex/import/pairing/preview", json=payload).json()
+        assert prev["can_apply"] is True
+        assert prev["subtitle_content_untouched"] is True
+        by_key = {t["key"]: t for t in prev["timelines"]}
+        assert by_key["S00E01"]["video_duration"] == 3024.0
+        assert by_key["S00E01"]["subtitle_end_seconds"] == 3021.0
+        assert by_key["S00E02"]["video_duration"] == 3503.0
+        assert by_key["S00E02"]["subtitle_end_seconds"] == 3474.0
+
+        # 同时验证 rename_only 模式与冲突保护（两个视频指到同一集时保留原件）。
+        clash = client.post(
+            "/api/plex/import/pairing/preview",
+            json={
+                "unit_id": uid,
+                "mode": "rename_only",
+                "video_assignments": {str(v1): "S00E01", str(v2): "S00E01"},
+                "subtitle_assignments": {str(s1): "S00E01", str(s2): "S00E02"},
+            },
+        ).json()
+        assert clash["can_apply"] is False and clash["conflicts"]
+
+        # 确认执行配对：两段视频互换成功，字幕正文一字未改，随后撤销整组变更全部还原。
+        applied = client.post(
+            "/api/plex/import/pairing/apply",
+            json={**payload, "preview_token": prev["preview_token"], "confirm": True},
+        )
+        assert applied.status_code == 200, applied.text
+        batch_id = applied.json()["batch_id"]
+        assert v1.read_bytes() == v2_bytes
+        assert v2.read_bytes() == v1_bytes
+        assert s1.read_bytes() == s1_bytes
+        assert s2.read_bytes() == s2_bytes
+
+        undone = client.post("/api/plex/import/pairing/undo", json={"batch_id": batch_id})
+        assert undone.status_code == 200, undone.text
+        assert v1.read_bytes() == v1_bytes
+        assert v2.read_bytes() == v2_bytes
+        assert s1.read_bytes() == s1_bytes
+        assert s2.read_bytes() == s2_bytes
+
+
+def test_adoption_overview_paginates_caches_searches_when_plex_slow_and_rejects_stale_snapshot(
+    tmp_path, monkeypatch
+):
+    """H47：2600 项认领清单按作品分页、优先返回带更新时间快照、记录四阶段耗时、Plex 慢时可单项检索且旧快照不得授权覆盖。"""
+    import json
+    import time as time_mod
+    from contextlib import closing
+
+    from backend import plex as plex_mod
+
+    app, client, _ = _app(tmp_path)
+    tv = Path(app.state.library.config()["tv_root"])
+    client.put("/api/settings", json={"plex_url": "http://127.0.0.1:1", "plex_token": "tok"})
+    cfg = app.state.library.config()
+    server = plex_mod._server_id(cfg)
+    cfg_hash = plex_mod.sync._config_hash(cfg)
+
+    # 放入 2,600 个条目（仅前几条在磁盘建文件用于提交测试，其余作为大规模分页样本）。
+    real_file = _video(tv / "星图样本-0001 (2025)" / "S01" / "Sample - S01E01.mkv", "sample-1")
+    works = []
+    for idx in range(1, 2601):
+        fp = str(real_file) if idx == 1 else str(tv / f"星图样本-{idx:04d} (2025)" / "S01" / f"S{idx:04d}E01.mkv")
+        works.append(
+            {
+                "kind": "tv",
+                "section_key": "1",
+                "section_title": "Anime",
+                "section_locations": [str(tv)],
+                "ids": [f"tmdb:{800000 + idx}"],
+                "titles": [f"星图样本-{idx:04d}"],
+                "year": "2025",
+                "seasons": {"1": [1]},
+                "episode_ids": {},
+                "rating_key": str(idx),
+                "season_tiers": {"1": {"1": "bd"}},
+                "season_reasons": {"1": {"bd": "filename_bd"}},
+                "season_ep_parts": {"1": {"1": [[fp, "bd", "filename_bd"]]}},
+            }
+        )
+    now = time_mod.time()
+    with closing(plex_mod._db(app.state.library.folder)) as conn, conn:
+        conn.execute(
+            """INSERT OR REPLACE INTO library(
+                   server,updated,attempted,error,counts,works,sections,schema_version,config_hash
+               ) VALUES(?,?,?,'',?,?,?,?,?)""",
+            (
+                server,
+                now,
+                now,
+                json.dumps({"sections": 1, "works": len(works), "episodes": len(works)}),
+                json.dumps(works, ensure_ascii=False),
+                json.dumps([{"key": "1", "type": "show", "title": "Anime", "locations": [str(tv)]}]),
+                plex_mod.sync.PLEX_SCHEMA_VERSION,
+                cfg_hash,
+            ),
+        )
+
+    # 首次打开按作品分页快速返回，带 snapshot_id、更新时间与四阶段耗时。
+    first = client.get("/api/plex/import", params={"page": 1, "page_size": 25}).json()
+    assert first["pagination"]["total_works"] == 2600
+    assert first["pagination"]["has_more"] is True
+    assert len(first["units"]) == 25
+    assert first["snapshot_id"] and first["snapshot_updated"] > 0
+    for field in ("queue_ms", "plex_ms", "path_check_ms", "assemble_ms"):
+        assert field in first["timings"]
+
+    # 等待后台全量快照完成后，再次打开优先命中缓存快照。
+    deadline = time_mod.time() + 10
+    while app.state.plex_importer._refresh_progress()["state"] == "running" and time_mod.time() < deadline:
+        time_mod.sleep(0.05)
+    second = client.get("/api/plex/import", params={"page": 1, "page_size": 25}).json()
+    assert second["from_cache"] is True
+    assert second["snapshot_updated"] > 0
+    snap_id = second["snapshot_id"]
+
+    # 模拟 Plex 较慢/同步中：单项检索仍走本地快照可用。
+    orig_snapshot = plex_mod.snapshot
+
+    def slow_plex(root, config, **kwargs):
+        if kwargs.get("cached_only"):
+            return orig_snapshot(root, config, **kwargs)
+        return {"state": "syncing", "syncing": True, "message": "Plex 响应缓慢"}, []
+
+    monkeypatch.setattr(plex_mod, "snapshot", slow_plex)
+    searched = client.get("/api/plex/import", params={"q": "星图样本-0042"}).json()
+    assert len(searched["units"]) == 1
+    assert searched["units"][0]["title"] == "星图样本-0042"
+    monkeypatch.setattr(plex_mod, "snapshot", orig_snapshot)
+
+    # 旧快照不得授权覆盖：过期 snapshot_id 与文件变更均返回 409。
+    stale = client.post(
+        "/api/plex/import",
+        json={"ids": ["1:tmdb:tv:800001:1"], "snapshot_id": "snap-expired-old"},
+    )
+    assert stale.status_code == 409
+
+    # 文件从磁盘移走后，拿着先前的 snapshot_id 提交也必须被拦截。
+    real_file.unlink()
+    changed = client.post(
+        "/api/plex/import",
+        json={"ids": ["1:tmdb:tv:800001:1"], "snapshot_id": snap_id},
+    )
+    assert changed.status_code == 409

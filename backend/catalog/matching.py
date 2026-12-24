@@ -9,6 +9,7 @@ import unicodedata
 from collections import defaultdict
 from datetime import date
 
+from .. import plex
 from ..bd_structure import seasons_in
 from . import discovery, fixtures, metadata
 from .common import (
@@ -20,6 +21,11 @@ from .common import (
     namespace,
     numeric_id,
     read_url,
+)
+from .plex_matches import (
+    _build_or_get_index,
+    _public_renumbering,
+    detect_renumbered_episodes,
 )
 from .scopes import allowed_keys, episode_keys, excluded_keys, target_groups
 
@@ -361,6 +367,205 @@ def _source_signature(con, config, subject):
     return hashlib.sha256(compact(scope).encode()).hexdigest()
 
 
+def work_episode_renumbering(root, config, provider, kind, source_id, episodes) -> list[dict]:
+    """H58：读取本地 Plex 缓存快照，列出该作品在 Plex 与当前元数据源之间改过号的单集。"""
+    if kind != "tv" or provider not in ("tmdb", "tvdb") or not config.get("plex_url"):
+        return []
+    try:
+        status, works = plex.snapshot(
+            root, {**config, "data_dir": root}, with_works=True, cached_only=True
+        )
+    except Exception:
+        return []
+    if status.get("state") != "ready" or not works:
+        return []
+    by_id = _build_or_get_index(status, works)[0]
+    found: list[dict] = []
+    seen: set[tuple[str, str, str]] = set()
+    for pw in by_id.get(("tv", f"{provider}:{source_id}"), ()):
+        for entry in _public_renumbering(detect_renumbered_episodes(pw, episodes, provider)):
+            key = (entry["provider_episode_id"], entry["plex_key"], entry["provider_key"])
+            if key not in seen:
+                seen.add(key)
+                found.append(entry)
+    return found
+
+
+def _standalone_plex_files(root, config, provider: str, work: dict, episodes: list[dict]) -> dict:
+    """读取 Plex 本地快照中该独立短剧已有的文件及集数信息（不联网）。"""
+    if not config.get("plex_url"):
+        return {"existing_files": [], "existing_slots": set(), "ep_meta": {}}
+    try:
+        status, works = plex.snapshot(
+            root, {**config, "data_dir": root}, with_works=True, cached_only=True
+        )
+    except Exception:
+        return {"existing_files": [], "existing_slots": set(), "ep_meta": {}}
+    if status.get("state") != "ready" or not works:
+        return {"existing_files": [], "existing_slots": set(), "ep_meta": {}}
+    by_id = _build_or_get_index(status, works)[0]
+    ref = ("tv", f"{provider}:{work['source_id']}")
+    files: list[str] = []
+    slots: set[tuple[int, int]] = set()
+    ep_meta: dict[tuple[int, int], dict] = {}
+    for pw in by_id.get(ref, ()):
+        for raw_s, eps in (pw.get("seasons") or {}).items():
+            try:
+                s_num = int(raw_s)
+            except (TypeError, ValueError):
+                continue
+            if s_num < 1:
+                continue
+            for e_num in eps or ():
+                slots.add((s_num, int(e_num)))
+                parts = ((pw.get("season_ep_parts") or {}).get(str(s_num)) or {}).get(str(e_num)) or []
+                for part in parts:
+                    if part and part[0] and str(part[0]) not in files:
+                        files.append(str(part[0]))
+            meta_s = (pw.get("season_ep_meta") or {}).get(str(s_num)) or {}
+            for e_str, info in meta_s.items():
+                if str(e_str).isdecimal() and isinstance(info, dict):
+                    ep_meta[(s_num, int(e_str))] = info
+    return {"existing_files": files, "existing_slots": slots, "ep_meta": ep_meta}
+
+
+def _cross_entry_compare(
+    root, config, subj: dict, provider: str, order: str, standalone_work: dict, main_s00_eps: list[dict]
+) -> dict:
+    """H57：比对独立短剧与主系列特别篇的标题、日期及 Plex 已有文件，不改动原有归类。"""
+    try:
+        standalone_eps = [
+            e
+            for e in metadata.get_episodes(
+                config, provider, "tv", standalone_work["source_id"], order
+            )
+            if isinstance(e, dict) and e.get("season") == 1
+        ]
+    except CatalogError:
+        standalone_eps = []
+    plex_info = _standalone_plex_files(root, config, provider, standalone_work, standalone_eps)
+    main_pairs = {
+        (fold(str(e.get("title") or "")), str(e.get("date") or "")[:10])
+        for e in main_s00_eps
+        if e.get("title") and e.get("date")
+    }
+    title_date_matched = 0
+    matched_keys: list[str] = []
+    for e in standalone_eps:
+        key = str(e.get("key") or "")
+        if key:
+            matched_keys.append(key)
+        pair = (fold(str(e.get("title") or "")), str(e.get("date") or "")[:10])
+        if pair in main_pairs:
+            title_date_matched += 1
+        else:
+            slot = (int(e.get("season") or 1), int(e.get("episode") or 0))
+            pm = plex_info["ep_meta"].get(slot)
+            if pm and (fold(str(pm.get("title") or "")), str(pm.get("date") or "")[:10]) in main_pairs:
+                title_date_matched += 1
+    expected_count = (
+        len(standalone_eps)
+        or (int(subj["episode_count"]) if isinstance(subj.get("episode_count"), int) else 0)
+        or len(main_s00_eps)
+    )
+    present_nums = {ep for s, ep in plex_info["existing_slots"] if s == 1}
+    missing = (
+        [f"S01E{ep:02d}" for ep in range(1, expected_count + 1) if ep not in present_nums]
+        if expected_count
+        else []
+    )
+    return {
+        "standalone_work_id": str(standalone_work["source_id"]),
+        "standalone_title": str(standalone_work.get("title") or ""),
+        "existing_files": plex_info["existing_files"][:20],
+        "existing_count": len(present_nums),
+        "expected_count": expected_count,
+        "missing_count": len(missing),
+        "missing_episodes": missing,
+        "title_date_matched": title_date_matched,
+        "keys": matched_keys
+        or [f"S01E{ep:02d}" for ep in sorted(present_nums)],
+        "main_series_keys": [str(e.get("key") or "") for e in main_s00_eps if e.get("key")],
+        "shared_coverage": True,
+        "preserved_main_mapping": True,
+    }
+
+
+def _find_standalone_for_special(root, config, subj: dict, provider: str, main_ids: set[str]) -> list[dict]:
+    """在本地 Plex 快照里找与短剧条目精确同名+同首播年的独立剧集（排除主系列与无关短片）。"""
+    if subj.get("type") == "Movie" or not config.get("plex_url"):
+        return []
+    year = str(subj.get("date") or "")[:4]
+    if not year:
+        return []
+    try:
+        status, works = plex.snapshot(
+            root, {**config, "data_dir": root}, with_works=True, cached_only=True
+        )
+    except Exception:
+        return []
+    if status.get("state") != "ready" or not works:
+        return []
+    by_name = _build_or_get_index(status, works)[1]
+    names = [
+        n
+        for n in (subj.get("title"), subj.get("original_title"), *(subj.get("aliases") or ()))
+        if n
+    ]
+    found_ids: list[str] = []
+    seen: set[str] = set()
+    prefix = provider + ":"
+    for name in names:
+        for pw in by_name.get(("tv", fold(name), year), ()):
+            for ident in pw.get("ids") or ():
+                if str(ident).startswith(prefix):
+                    sid = str(ident).split(":", 1)[1]
+                    if sid not in main_ids and sid not in seen:
+                        seen.add(sid)
+                        found_ids.append(sid)
+    result = []
+    for sid in found_ids:
+        try:
+            result.append(metadata.get_work(config, provider, "tv", sid))
+        except CatalogError:
+            continue
+    return result
+
+
+def _annotate_renumbering_on_item(root, config, provider: str, order: str, item: dict):
+    """H58：为候选条目附上 Plex 集号与当前元数据源集号的改号对照，发现旧号被新内容占用时标为待核对。"""
+    work = item.get("work") or {}
+    if work.get("kind") != "tv" or provider not in ("tmdb", "tvdb"):
+        return
+    try:
+        episodes = metadata.get_episodes(config, provider, "tv", work["source_id"], order)
+    except CatalogError:
+        return
+    renumbered = work_episode_renumbering(
+        root, config, provider, "tv", work["source_id"], episodes
+    )
+    if not renumbered:
+        return
+    keys = set(item.get("keys") or ())
+    touched = [
+        entry
+        for entry in renumbered
+        if not keys or entry["plex_key"] in keys or entry["provider_key"] in keys
+    ]
+    if not touched:
+        return
+    item["episode_renumbering"] = touched
+    if any(entry["plex_key"] in keys and entry["occupied_by_new_content"] for entry in touched):
+        item["status"] = "review"
+        for entry in touched:
+            if entry["plex_key"] in keys and entry["occupied_by_new_content"]:
+                item.setdefault("evidence", []).append(
+                    f"Plex 现用 {entry['plex_key']}（单集 ID {entry['provider_episode_id']}）"
+                    f"在当前元数据源为 {entry['provider_key']}，原 {entry['plex_key']} 已被新内容"
+                    f"（ID {entry['occupying_episode_id']}）占用，请先确认映射"
+                )
+
+
 def _response(subj, items, version):
     # Evidence may describe a useful *proposed* range even when it is unsafe to check boxes.
     for item in items:
@@ -477,6 +682,8 @@ def choices(
             )
         )
     if locked and not q and not source_id:
+        for item in locked:
+            _annotate_renumbering_on_item(root, config, provider, order, item)
         if namespace(config) == "live":
             _update_background(root, config)
         return _response(subj, locked, None)
@@ -503,6 +710,44 @@ def choices(
                 continue
             if _filter_candidate(item, rows, provider, order):
                 candidates.append(item)
+        # H57：主系列特别篇映射同时检查 Plex 中是否存在同名独立短剧，保留原有归类并列展示。
+        special_targets = [
+            t
+            for t in payload["targets"]
+            if isinstance(t, dict) and t.get("type") == "tv" and t.get("season") == 0
+        ]
+        if special_targets:
+            main_ids = {str(t["id"]) for t in special_targets if t.get("id") is not None}
+            main_s00_eps: list[dict] = []
+            for t in special_targets:
+                if t.get("id") is None:
+                    continue
+                try:
+                    all_eps = metadata.get_episodes(config, provider, "tv", str(t["id"]), order)
+                    s_keys, _ = episode_keys([t], all_eps)
+                    main_s00_eps.extend(e for e in all_eps if e.get("key") in set(s_keys))
+                except CatalogError:
+                    continue
+            for standalone in _find_standalone_for_special(root, config, subj, provider, main_ids):
+                if excluded_keys(rows, provider, order, "tv", standalone["source_id"]) is None:
+                    continue
+                cross = _cross_entry_compare(
+                    root, config, subj, provider, order, standalone, main_s00_eps
+                )
+                candidates.append(
+                    dict(
+                        work=standalone,
+                        order=order,
+                        keys=cross["keys"],
+                        status="suggested",
+                        identity_match=False,
+                        cross_entry=cross,
+                        evidence=[
+                            f"Plex 已有同名独立短剧（{cross['existing_count']}/{cross['expected_count']} 集在库，"
+                            f"标题与日期相符 {cross['title_date_matched']} 集），确认后可与主系列特别篇共享覆盖状态"
+                        ],
+                    )
+                )
         if len(candidates) > 1:
             for item in candidates:
                 item["status"] = "suggested"
@@ -525,6 +770,22 @@ def choices(
                     continue
                 for work in metadata.search_works(config, provider, term, kind):
                     found[(work["kind"], work["source_id"])] = work
+        special_targets = [
+            t
+            for t in payload["targets"]
+            if isinstance(t, dict) and t.get("type") == "tv" and t.get("season") == 0
+        ]
+        main_s00_eps_manual: list[dict] = []
+        if source_id and special_targets:
+            for t in special_targets:
+                if t.get("id") is None:
+                    continue
+                try:
+                    all_eps = metadata.get_episodes(config, provider, "tv", str(t["id"]), order)
+                    s_keys, _ = episode_keys([t], all_eps)
+                    main_s00_eps_manual.extend(e for e in all_eps if e.get("key") in set(s_keys))
+                except CatalogError:
+                    continue
         for work in list(found.values())[:30]:
             # 按别名可另选其他集段，手输目标 ID 还可复核整部排除。两者都不恢复自动匹配。
             blocked = excluded_keys(rows, provider, order, work["kind"], work["source_id"])
@@ -553,16 +814,32 @@ def choices(
                 == fold(subj["original_title"])
                 and work.get("date") == subj["date"]
             )
+            cross = None
+            suggested_keys: list[str] = []
+            if source_id and work["kind"] == "tv" and special_targets:
+                cross = _cross_entry_compare(
+                    root, config, subj, provider, order, work, main_s00_eps_manual
+                )
+                if cross["existing_count"] > 0 or cross["title_date_matched"] > 0:
+                    suggested_keys = cross["keys"]
+                    evidence.append(
+                        f"独立短剧已有 {cross['existing_count']}/{cross['expected_count']} 集，"
+                        f"标题与日期相符 {cross['title_date_matched']} 集"
+                    )
             item = dict(
                 work=work,
                 order=order,
-                keys=[],
+                keys=suggested_keys,
                 status="suggested",
                 evidence=evidence,
                 identity_match=identity_match,
+                **({"cross_entry": cross} if cross else {}),
             )
             candidates.append(item)
-    return _response(subj, locked + candidates, version)
+    combined = locked + candidates
+    for item in combined:
+        _annotate_renumbering_on_item(root, config, provider, order, item)
+    return _response(subj, combined, version)
 
 
 def decide(root, config, subject_id, provider, kind, source_id, order, keys, action):

@@ -553,6 +553,113 @@ def _remove_locked(library, cid, tids, single):
     return {"removed": list(notes), "skipped": skipped, "message": message}
 
 
+def removal_preview(library, cid, tid):
+    """移除下载前列明云端（115 / OpenList）和本地各自会保留、移除哪些文件。只读，不改动任何文件。"""
+    from pathlib import Path
+
+    from ..media.ledger import active_versions
+    from .cloud_jobs import DIRECT, LOCKED, direct_files, job_for
+    from .service import client_key, list_transfers
+
+    config = library.config()
+    root, mode = library.folder, config["mode"]
+    rows = {r["id"]: r for r in list_transfers(root, config, cid)}
+    row = rows.get(tid)
+    if row is None:
+        raise TransferError("NOT_FOUND", "这张片单里没有这个下载", 404)
+    published_versions = active_versions(root, cid)
+    published_tids = {v.get("transfer_id") for v in published_versions.values()}
+    library_files = sorted(
+        {str(v["dest"]) for v in published_versions.values() if v.get("dest")}
+    )
+    with db(root, mode) as con:
+        shared = bool(
+            con.execute(
+                "SELECT 1 FROM links WHERE transfer_id=? AND collection<>? LIMIT 1",
+                (tid, cid),
+            ).fetchone()
+        )
+    job = job_for(root, tid) if mode == "live" else None
+    blocked_reason = ""
+    if row.get("cloud_phase") in LOCKED:
+        blocked_reason = "正在交接文件或等待 qB 校验，暂时不能移除"
+    elif row["status"] == "retiring":
+        blocked_reason = "片库正在清理这个下载的源文件，暂时不能移除"
+    elif row["status"] == "retired" or tid in published_tids:
+        blocked_reason = "这个下载已经有文件入库，入库后的源文件会按做种设置清理"
+
+    cloud_kept: list[str] = []
+    cloud_removed: list[str] = []
+    local_kept: list[str] = []
+    local_removed: list[str] = []
+
+    if library_files:
+        local_kept.append(f"媒体库已登记成品（{len(library_files)} 个文件，保持原样）")
+
+    is_direct = row["client"] == DIRECT
+    cloud_phase = (job or {}).get("phase") or row.get("cloud_phase")
+    if job or is_direct or cloud_phase:
+        remote_dir = (job or {}).get("folder") or (job or {}).get("root") or ""
+        cloud_files = load((job or {}).get("manifest")) if job and job.get("manifest") else []
+        cloud_names = [
+            str(f.get("target") or f.get("name") or "")
+            for f in cloud_files
+            if isinstance(f, dict) and (f.get("target") or f.get("name"))
+        ]
+        if cloud_names:
+            cloud_kept.extend(
+                f"115 云端保留：{remote_dir + '/' if remote_dir else ''}{name}"
+                for name in cloud_names[:20]
+            )
+            if len(cloud_names) > 20:
+                cloud_kept.append(f"115 云端其余 {len(cloud_names) - 20} 个文件保留")
+        else:
+            cloud_kept.append(
+                f"115 云端离线目录与文件保留（{remote_dir or '默认离线目录'}）"
+            )
+        if not shared and cloud_phase in ("queued", "cloud"):
+            cloud_removed.append("115 进行中的云下载任务将被取消（已完成的云端文件保留）")
+
+    if is_direct:
+        found_local = []
+        if job:
+            try:
+                found_local = [str(p) for p in direct_files(job, config)]
+            except Exception:
+                found_local = []
+        if found_local:
+            local_kept.extend(f"本地已回传文件留在原处：{Path(p).name}" for p in found_local[:20])
+            if len(found_local) > 20:
+                local_kept.append(f"本地其余 {len(found_local) - 20} 个已回传文件留在原处")
+        else:
+            local_kept.append("本地直下文件留在原处（不会自动删除已下载的本地文件）")
+        summary = "移除此 115 直下任务只清除星轨记录：115 云端文件与本地已下载文件都会保留在原处"
+    elif shared:
+        local_kept.append("qB 里的共享种子和本地下载文件由其他片单继续使用，保持不变")
+        summary = "此下载由其他片单共用：只从当前片单移除，本地下载文件和媒体库成品均保留"
+    elif mode != "live" or row["status"] in {"queued", "rejected"}:
+        local_kept.append("尚未交给 qB，本地无下载器文件需要删除")
+        summary = "此下载尚未交给 qB，仅移除片单内的任务记录，媒体库已有文件保留"
+    elif row["client"] != client_key(config):
+        local_kept.append("原 qB 连接已变更，原下载器中的任务与本地文件均保留不删")
+        summary = "原 qB 连接已变更：仅移除星轨记录，原有 qB 任务与本地文件均保留"
+    else:
+        local_removed.append(f"qB 中由星轨添加的独占任务及本地下载文件：{row.get('title') or tid}")
+        summary = "将删除星轨独占的 qB 任务和本地下载文件；115 云端文件（如有）与媒体库成品均保留"
+
+    return {
+        "transfer_id": tid,
+        "title": str(row.get("title") or ""),
+        "can_remove": not blocked_reason,
+        "blocked_reason": blocked_reason,
+        "cloud_kept": cloud_kept,
+        "cloud_removed": cloud_removed,
+        "local_kept": local_kept,
+        "local_removed": local_removed,
+        "summary": summary,
+    }
+
+
 def remove(library, cid, tid):
     return _remove(library, cid, [tid], single=True)
 

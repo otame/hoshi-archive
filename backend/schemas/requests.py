@@ -659,6 +659,85 @@ class PlexImportStart(JsonBody):
         None,
         description="true 时这一批片单先标成「这部不洗」，自动洗版不动它们，之后可以逐张恢复",
     )
+    snapshot_id: SkipValidation[str | None] = Field(
+        None,
+        description="清单快照编号；若已过期或目标文件变化则拒绝提交，禁止旧快照授权覆盖",
+    )
+
+
+class EpisodeRelinkApply(JsonBody):
+    """H18：确认同作品、同集号且内容一致后，将单集登记更新到更换容器后的新成品。"""
+
+    path: SkipValidation[str | None] = Field(None, description="新成品在媒体库中的绝对路径")
+    confirm_same_content: SkipValidation[bool] = Field(
+        False, description="确认新成品与本集内容一致（必须为 true）"
+    )
+    confirm_hardsub: SkipValidation[bool] = Field(
+        False, description="单独确认新成品带有画面字幕"
+    )
+
+
+class SeasonRemapPreviewRequest(JsonBody):
+    """H43：错季改号只读预览请求。"""
+
+    unit_id: SkipValidation[str | None] = Field(None, description="Plex 认领单位 ID")
+    target_season: SkipValidation[int | None] = Field(None, description="改号后的目标季号")
+    watch_policy: SkipValidation[
+        Literal["keep_on_old_season", "manual_in_plex", "recheck_after_scan"] | None
+    ] = Field("keep_on_old_season", description="原季播放记录处理方式")
+
+
+class SeasonRemapApplyRequest(JsonBody):
+    """H43：确认错季改号预览后执行改名。"""
+
+    unit_id: SkipValidation[str | None] = None
+    target_season: SkipValidation[int | None] = None
+    watch_policy: SkipValidation[
+        Literal["keep_on_old_season", "manual_in_plex", "recheck_after_scan"] | None
+    ] = "keep_on_old_season"
+    preview_token: SkipValidation[str | None] = Field(None, description="错季改号预览返回的令牌")
+    confirm: SkipValidation[bool] = Field(False, description="明确确认执行改号（必须为 true）")
+
+
+class InventoryPairingPreviewRequest(JsonBody):
+    """H44：特别篇/剧集视频与字幕分开改名或重新配对预览。"""
+
+    unit_id: SkipValidation[str | None] = None
+    mode: SkipValidation[Literal["rename_only", "re_pair"] | None] = Field(
+        "re_pair", description="rename_only 仅改名，re_pair 视频与字幕分别指定集号并重新配对"
+    )
+    video_assignments: SkipValidation[dict[str, str] | None] = Field(
+        None, description="视频路径或文件名 → 目标集号（如 S00E01）"
+    )
+    subtitle_assignments: SkipValidation[dict[str, str] | None] = Field(
+        None, description="字幕路径或文件名 → 目标集号（如 S00E01）"
+    )
+
+
+class InventoryPairingApplyRequest(InventoryPairingPreviewRequest):
+    """H44：确认双时间轴预览后执行视频与字幕改名/配对。"""
+
+    preview_token: SkipValidation[str | None] = None
+    confirm: SkipValidation[bool] = False
+
+
+class InventoryReorgUndoRequest(JsonBody):
+    """H44：撤销整组改名或配对变更。"""
+
+    batch_id: SkipValidation[str | None] = Field(None, description="应用变更返回的批次编号")
+
+
+class EditionCompareRequest(JsonBody):
+    """H48：版本特征与发行清单只读比对。"""
+
+    transfer_id: SkipValidation[str | None] = Field(None, description="选用片单内已有下载任务的清单")
+    episode_offset: SkipValidation[int | None] = Field(
+        None, description="跨季/跨分段集号偏移量，例如发行 01–25 对应库内 26–50 时填 25"
+    )
+    release_title: SkipValidation[str | None] = Field(None, description="发行清单名称（可选）")
+    manifest: SkipValidation[list[dict[str, Any]] | None] = Field(
+        None, description="手动提供的发行清单条目 [{name, size}]"
+    )
 
 
 # ---- 整季字幕包 ----
