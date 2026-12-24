@@ -62,6 +62,11 @@ _EXPLICIT_BD_RE = re.compile(
     r"|[\[【(]\s*BD(?:\s+(?:\d{3,4}[pi]|HEVC|AV1|[xh]\.?26[45]|Hi10P|10bit|Rip|Remux|Box))?\s*[\]】)]",
     re.IGNORECASE,
 )
+# "DVD order" names an episode order, not a source.
+_DVD_RE = re.compile(
+    r"(?<![a-z0-9])(?:R\d[A-Z]{0,2}[- .]?)?DVD(?:[- .]?(?:Rip|Remux|ISO|R|5|9))?(?![a-z0-9])(?![- .]*order)",
+    re.IGNORECASE,
+)
 _BARE_BD_RE = re.compile(r"(?<![a-z0-9])BD(?![a-z0-9])", re.IGNORECASE)
 _BD_ENCODE_SIG_RE = re.compile(
     r"(?<![a-z0-9])Ma(?:10p|444)[ ._-]?(?:\d{3,4}p|10p)(?![a-z0-9])",
@@ -427,6 +432,9 @@ def classify_release_source_evidence(text) -> tuple[str, str]:
         return "disc", "explicit"
     if _EXPLICIT_WEB_RE.search(body):
         return "web", "explicit"
+    # A DVD says so itself; FLAC or a BD group's name must not turn it into a BD.
+    if _DVD_RE.search(body) and not _BLU_RAY_TOKEN_RE.search(body):
+        return "dvd", "explicit"
     if _EXPLICIT_BD_RE.search(body):
         return "bd", "explicit"
     if _BARE_BD_RE.search(body) and _TECH_QUALITY_RE.search(body):
@@ -451,7 +459,7 @@ def classify_release_source(text, *, explicit_only=False) -> str:
     prevents leading group names from overriding explicit WEB markers.
     """
     kind, strength = classify_release_source_evidence(text)
-    if explicit_only and strength != "explicit":
+    if explicit_only and strength != "explicit" or kind == "dvd":
         return "unknown"
     return kind
 
@@ -535,7 +543,7 @@ def _inspect_path_evidence(
 def _inspect_path_source(
     text, *, roots=(), allow_parent=True, allow_grandparent=True, explicit_only=False
 ) -> str:
-    """Inspect filename and release folder segments independently (returns disc/bd/web/unknown)."""
+    """Inspect filename and release folder segments independently (disc/bd/dvd/web/unknown)."""
     return _inspect_path_evidence(
         text,
         roots=roots,
@@ -543,6 +551,11 @@ def _inspect_path_source(
         allow_grandparent=allow_grandparent,
         explicit_only=explicit_only,
     )[0]
+
+
+def is_dvd_source(text, *, roots=()) -> bool:
+    """The name says DVD: neither BD nor WEB, whatever its codec or group suggests."""
+    return _inspect_path_source(text, roots=roots, explicit_only=True) == "dvd"
 
 
 def has_bd_or_disc_source(text, *, roots=()) -> bool:

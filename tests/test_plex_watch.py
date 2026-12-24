@@ -2,6 +2,7 @@
 
 import json
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -269,7 +270,7 @@ def test_filling_in_one_episode_leaves_the_rest_of_the_season_alone(tmp_path):
         magnet = f"magnet:?xt=urn:btih:{letter * 40}&dn=Show"
         return service.submit(library.folder, library.config(), c, {"magnet": magnet, **body})["id"]
 
-    def state(status, **rows):
+    def state(status, today=None, **rows):
         with transfer_db(library.folder, "live") as conn:
             conn.execute("UPDATE transfers SET status=?", (status,))
         found = {}
@@ -277,7 +278,7 @@ def test_filling_in_one_episode_leaves_the_rest_of_the_season_alone(tmp_path):
         report = {"rows": [{"key": k, **v} for k, v in rows.items()]}
         return readiness.describe(
             {**c, "report": report, "download_progress": sizes[c["id"]]},
-            activity=found[c["id"]], by_id=PLEX,
+            activity=found[c["id"]], by_id=PLEX, today=today,
         )
 
     submit("a", role="episode", target_keys=["S01E03"])
@@ -290,6 +291,10 @@ def test_filling_in_one_episode_leaves_the_rest_of_the_season_alone(tmp_path):
     finished = state("retired", S01E03=DONE)
     assert [e["stage"] for e in finished["episodes"]] == ["library", "library", "plex", "waiting"]
     assert (finished["requested"]["done"], finished["settled"]) == (1, 3)
+    # 剩下那集还没播出时单独计数；到了播出日就和其他等下载的一样。
+    c["targets"][3]["date"] = "2026-03-01"
+    assert state("retired", today=date(2026, 2, 28), S01E03=DONE)["unaired"] == 1
+    assert "unaired" not in state("retired", today=date(2026, 3, 1), S01E03=DONE)
     # 整季的包在下时，每一集都可能由它带来。
     submit("b")
     season = state("downloading")

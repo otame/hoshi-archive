@@ -897,6 +897,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/collections/{cid}/subtitle-only/repair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Subtitle Repair
+         * @description 原位修好一份播放器打不开的外挂字幕，原件先备份。
+         */
+        post: operations["subtitle_repair_api_collections__cid__subtitle_only_repair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/collections/{cid}/subtitle-packs": {
         parameters: {
             query?: never;
@@ -1477,7 +1497,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Apply */
+        /**
+         * Apply
+         * @description 确认入库。整理繁忙时按这一版计划排队，``queued`` 给出任务号，用预览任务的接口查询。
+         */
         post: operations["apply_api_plans__pid__apply_post"];
         delete?: never;
         options?: never;
@@ -2458,6 +2481,12 @@ export interface components {
         ActivePlanTaskSummary: {
             /** Created */
             created: number;
+            /**
+             * Kind
+             * @default preview
+             * @enum {string}
+             */
+            kind?: "preview" | "apply";
             /**
              * Position
              * @default 0
@@ -3840,6 +3869,11 @@ export interface components {
              * @default true
              */
             read_only?: boolean;
+            /**
+             * Renumbered
+             * @description 同一集在 Plex 里用了别的季号或集序时的参考清单
+             */
+            renumbered?: components["schemas"]["RenumberedCopy"][];
             summary: components["schemas"]["DuplicateSummary"];
             /**
              * Work
@@ -4768,6 +4802,12 @@ export interface components {
              */
             confirm?: boolean;
             /**
+             * Confirm Unpaired
+             * @description 预览列出了会和视频脱开的字幕时，确认仍要这样改
+             * @default false
+             */
+            confirm_unpaired?: boolean;
+            /**
              * Mode
              * @description rename_only 仅改名，re_pair 视频与字幕分别指定集号并重新配对
              * @default re_pair
@@ -4777,7 +4817,7 @@ export interface components {
             preview_token?: string | null;
             /**
              * Subtitle Assignments
-             * @description 字幕路径或文件名 → 目标集号（如 S00E01）
+             * @description 字幕路径或文件名 → 目标集号（如 S00E01）；仅改名时没写的同名字幕跟着视频改
              */
             subtitle_assignments?: {
                 [key: string]: string;
@@ -4882,6 +4922,11 @@ export interface components {
             title: string;
             /** Unit Id */
             unit_id: string;
+            /**
+             * Unpaired Subtitles
+             * @description 改名后不再和任何视频同名的字幕，应用前要单独确认
+             */
+            unpaired_subtitles?: string[];
             /** Video Moves */
             video_moves: components["schemas"]["PairingMove"][];
             /**
@@ -4906,7 +4951,7 @@ export interface components {
             mode?: ("rename_only" | "re_pair") | null;
             /**
              * Subtitle Assignments
-             * @description 字幕路径或文件名 → 目标集号（如 S00E01）
+             * @description 字幕路径或文件名 → 目标集号（如 S00E01）；仅改名时没写的同名字幕跟着视频改
              */
             subtitle_assignments?: {
                 [key: string]: string;
@@ -5196,6 +5241,12 @@ export interface components {
             size_bytes: number;
             /** Source */
             source: string;
+            /**
+             * State
+             * @description 下载器里的原任务已经收到清单，还是仍在处理；两种都不用重复提交
+             * @enum {string}
+             */
+            state: "received" | "waiting";
             /** Videos */
             videos: number;
         } & {
@@ -5582,6 +5633,15 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** OpeningChoice */
+        OpeningChoice: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** OpeningLine */
         OpeningLine: {
             /**
@@ -5596,6 +5656,11 @@ export interface components {
         };
         /** OpeningSide */
         OpeningSide: {
+            /**
+             * Id
+             * @description 读的是 choices 里的哪一份
+             */
+            id?: string | null;
             /**
              * Label
              * @description 读的是哪份字幕
@@ -5630,6 +5695,18 @@ export interface components {
              */
             holder_action?: string;
             /**
+             * Holder Pending
+             * @description 占用整理资源的任务还有几项没处理
+             * @default 0
+             */
+            holder_pending?: number;
+            /**
+             * Holder Since
+             * @description 占用整理资源的任务从什么时候开始
+             * @default
+             */
+            holder_since?: string;
+            /**
              * Holder Title
              * @default
              */
@@ -5647,6 +5724,12 @@ export interface components {
             stage: "idle" | "downloading" | "waiting_organize" | "identifying" | "selectable_subtitles" | "ready_to_archive" | "archived";
             /** Stage Label */
             stage_label: string;
+            /**
+             * Waiting Since
+             * @description 这张片单从什么时候开始等待整理，没在等时为空
+             * @default
+             */
+            waiting_since?: string;
         } & {
             [key: string]: unknown;
         };
@@ -5819,6 +5902,8 @@ export interface components {
             /** Ok */
             ok: boolean;
             /** @description 没有文件清单时没有 */
+            sizes?: components["schemas"]["PackSizes"] | null;
+            /** @description 没有文件清单时没有 */
             subtitle_files?: components["schemas"]["PackSubtitles"] | null;
             /**
              * Subtitles
@@ -5980,6 +6065,36 @@ export interface components {
             label?: number | null;
             /** Last */
             last: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PackSizes
+         * @description 下单前的体积。没有选的文件也会随整个种子下载，再在清理下载源时删掉。
+         */
+        PackSizes: {
+            /**
+             * Download
+             * @description 实际会下载的字节数
+             */
+            download: number;
+            /**
+             * Library
+             * @description 对上了集、会入库的视频字节数，不含字幕和字体
+             */
+            library: number;
+            /**
+             * Total
+             * @description 整个种子的字节数
+             */
+            total: number;
+            /** Unused Bytes */
+            unused_bytes: number;
+            /**
+             * Unused Videos
+             * @description 会下载但不入库的视频有几个
+             */
+            unused_videos: number;
         } & {
             [key: string]: unknown;
         };
@@ -6237,6 +6352,25 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * PlanApplied
+         * @description 确认入库的结果。整理繁忙时按原计划版本排队，``queued`` 里是任务。
+         */
+        PlanApplied: {
+            queued?: components["schemas"]["PlanTask"] | null;
+            /**
+             * Renamed
+             * @description 只改命名时，改了几个文件
+             */
+            renamed: number;
+            /**
+             * Scheduled
+             * @description 已安排后台写入
+             */
+            scheduled: boolean;
+        } & {
+            [key: string]: unknown;
+        };
         /** PlanApply */
         PlanApply: {
             /**
@@ -6420,9 +6554,11 @@ export interface components {
         };
         /**
          * PlanTask
-         * @description 排队中的入库预览。同一张片单重复提交得到同一个任务。
+         * @description 排队中的入库预览或入库确认。同一张片单重复提交得到同一个任务。
          */
         PlanTask: {
+            /** @description 排队的入库确认执行完的结果 */
+            applied?: components["schemas"]["PlanApplied"] | null;
             /** Created */
             created: number;
             /**
@@ -6435,6 +6571,12 @@ export interface components {
              * @description 正在占用整理资源的作品名
              */
             holder_title?: string | null;
+            /**
+             * Kind
+             * @default preview
+             * @enum {string}
+             */
+            kind?: "preview" | "apply";
             /**
              * Last Progress At
              * @description 本单最后一次进展时间
@@ -6932,6 +7074,11 @@ export interface components {
             };
             /** Total */
             total: number;
+            /**
+             * Unaired
+             * @description stages.waiting 里还没到播出日期的有几集
+             */
+            unaired?: number | null;
             watch?: components["schemas"]["WatchState"] | null;
         } & {
             [key: string]: unknown;
@@ -7175,6 +7322,48 @@ export interface components {
             id: string;
             /** Reason */
             reason: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * RenumberedCopy
+         * @description Plex 记在别的集号下、但很可能就是片单里这一集的文件。只作参考，不参与清理判断。
+         */
+        RenumberedCopy: {
+            /** Audio */
+            audio: string[];
+            /** Embedded Subtitles */
+            embedded_subtitles: string[];
+            /**
+             * Key
+             * @description 片单里的集号
+             */
+            key: string;
+            /**
+             * Matched By
+             * @description id 单集编号相同；date 播出日期相同；title 单集标题相同
+             * @enum {string}
+             */
+            matched_by: "id" | "date" | "title";
+            /** Minutes */
+            minutes?: number | null;
+            /** Own Minutes */
+            own_minutes?: number | null;
+            /**
+             * Own Path
+             * @description 片单里这一集现有的文件，还没入库时为空
+             * @default
+             */
+            own_path?: string;
+            /** Path */
+            path: string;
+            /**
+             * Plex Key
+             * @description Plex 里的集号
+             */
+            plex_key: string;
+            /** Size */
+            size: number;
         } & {
             [key: string]: unknown;
         };
@@ -7781,6 +7970,8 @@ export interface components {
              * @default false
              */
             confirm?: boolean;
+            /** First Episode */
+            first_episode?: number | null;
             /**
              * Preview Token
              * @description 错季改号预览返回的令牌
@@ -7841,6 +8032,12 @@ export interface components {
             conflicts: string[];
             /** Kept Others */
             kept_others: components["schemas"]["SeasonRemapOther"][];
+            /**
+             * Numbering Note
+             * @description 目标集号是怎么推算的；沿用原集号时为空
+             * @default
+             */
+            numbering_note?: string;
             /** Plex Season */
             plex_season: number;
             /** Preview Token */
@@ -7876,6 +8073,11 @@ export interface components {
          * @description H43：错季改号只读预览请求。
          */
         SeasonRemapPreviewRequest: {
+            /**
+             * First Episode
+             * @description 目标首集的集号，其余各集顺延；不填时自动推算
+             */
+            first_episode?: number | null;
             /**
              * Target Season
              * @description 改号后的目标季号
@@ -8344,6 +8546,11 @@ export interface components {
              * @description 要清理源文件的片单 ID
              */
             ids?: string[] | null;
+            /**
+             * Keep
+             * @description 要留在下载目录的文件，用预览里 ``protected`` 的 ``id``
+             */
+            keep?: string[] | null;
             /**
              * Token
              * @description 预览返回的 token；文件有变化时返回 409
@@ -8868,6 +9075,11 @@ export interface components {
             /** Bitmap */
             bitmap?: boolean | null;
             /**
+             * Broken Head
+             * @description 文件头损坏，播放器打不开
+             */
+            broken_head?: boolean | null;
+            /**
              * Converted From
              * @description 导入时按原文转成了 UTF-8，这里是原来的编码
              */
@@ -8940,6 +9152,11 @@ export interface components {
              */
             needs_assignment?: boolean | null;
             /**
+             * Player Note
+             * @description 对白是中文、封装却没标明时，提醒播放器里显示的语言会不同
+             */
+            player_note?: string | null;
+            /**
              * Preview
              * @description 开头几句对白
              */
@@ -8959,6 +9176,11 @@ export interface components {
              * @description 名称里写明的地区版本，例如香港
              */
             region?: string | null;
+            /**
+             * Repaired Head
+             * @description 原文件的文件头损坏，导入时只修了文件头
+             */
+            repaired_head?: boolean | null;
             /**
              * Same As
              * @description 内容和语言与另一个候选相同，列在它的 copies 里
@@ -9142,6 +9364,11 @@ export interface components {
              * @description 写入前按原文转成了 UTF-8，这里是原来的编码
              */
             converted_from?: string | null;
+            /**
+             * Kept
+             * @description 旁边同语言、但不是片库写的字幕，没有改动
+             */
+            kept: string[];
             /** Key */
             key: string;
             /** Language */
@@ -9151,6 +9378,11 @@ export interface components {
              * @description 一起换下的同语言旧字幕，都是片库以前写的
              */
             removed: string[];
+            /**
+             * Repaired Head
+             * @description 原文件的文件头损坏，写入前只修了文件头
+             */
+            repaired_head: boolean;
             /** Replaced */
             replaced: boolean;
             /** Subtitle Path */
@@ -9174,6 +9406,11 @@ export interface components {
             path: string;
             /** Relative */
             relative: string;
+            /**
+             * Unplayable Subtitles
+             * @description 播放器打不开、可以照原文修好的外挂字幕：文件头损坏，或 UTF-16 编码
+             */
+            unplayable_subtitles: string[];
         } & {
             [key: string]: unknown;
         };
@@ -9183,6 +9420,11 @@ export interface components {
          */
         SubtitleOpening: {
             candidate: components["schemas"]["OpeningSide"];
+            /**
+             * Choices
+             * @description 这一集现在能读的几份字幕，内封的写明轨号
+             */
+            choices: components["schemas"]["OpeningChoice"][];
             current: components["schemas"]["OpeningSide"];
             /** Key */
             key: string;
@@ -9219,6 +9461,40 @@ export interface components {
             last_success?: string | null;
             /** Source */
             source: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SubtitleRepair
+         * @description 把视频旁边一份播放器打不开的字幕原位修好，只改文件头或编码。
+         */
+        SubtitleRepair: {
+            /**
+             * Name
+             * @description ``unplayable_subtitles`` 里列出的字幕文件名
+             */
+            name: string;
+            /**
+             * Video Path
+             * @description 媒体库里视频的绝对路径
+             */
+            video_path: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** SubtitleRepaired */
+        SubtitleRepaired: {
+            /**
+             * Backup
+             * @description 修复前的原件存在哪里
+             */
+            backup: string;
+            /** Converted From */
+            converted_from?: string | null;
+            /** Repaired Head */
+            repaired_head: boolean;
+            /** Subtitle Relative */
+            subtitle_relative: string;
         } & {
             [key: string]: unknown;
         };
@@ -12967,6 +13243,41 @@ export interface operations {
             };
         };
     };
+    subtitle_repair_api_collections__cid__subtitle_only_repair_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleRepair"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleRepaired"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     packages_api_collections__cid__subtitle_packs_get: {
         parameters: {
             query?: {
@@ -13074,6 +13385,7 @@ export interface operations {
             query: {
                 key: string;
                 item: string;
+                source?: string | null;
             };
             header?: never;
             path: {
@@ -14286,13 +14598,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description 成功 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["PlanApplied"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

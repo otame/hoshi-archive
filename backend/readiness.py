@@ -12,6 +12,8 @@ from collections import Counter
 from . import plex
 from .catalog.common import namespace
 from .catalog.plex_matches import _build_or_get_index
+from .clock import local_today
+from .release_seasons import air_date
 
 # In the order an episode moves through them.
 # `library`: Plex already has the episode although this collection holds no file for it.
@@ -80,7 +82,7 @@ def _requested(collection, activity, episodes):
     }
 
 
-def describe(collection, *, activity=None, by_id=None, watch=None, machine="", web=""):
+def describe(collection, *, activity=None, by_id=None, watch=None, machine="", web="", today=None):
     """`by_id` is the Plex index, or None while no Plex library has been read.
     `activity` says which episodes the downloads are for (`controls.Activity`)."""
     work = collection.get("work") or {}
@@ -159,6 +161,13 @@ def describe(collection, *, activity=None, by_id=None, watch=None, machine="", w
     later = set(report.get("later") or ())
     counted = [episode for episode in episodes if episode["key"] not in later]
     stages = Counter(episode["stage"] for episode in counted)
+    today = today or local_today()
+    dates = {t.get("key"): air_date(t.get("date")) for t in collection.get("targets") or []}
+    # Waiting because it has not aired is nothing to act on; waiting for a download may be.
+    unaired = sum(
+        episode["stage"] == "waiting" and bool(dates[episode["key"]]) and dates[episode["key"]] > today
+        for episode in counted
+    )
     own = stages["ready"] + stages["plex"]
     settled = own + stages["library"]
     # Once tracking is stopped, episodes that never arrived are no longer expected.
@@ -200,6 +209,7 @@ def describe(collection, *, activity=None, by_id=None, watch=None, machine="", w
         "ready": stages["ready"] + stages["library"],
         "settled": settled,
         **({"requested": requested} if requested else {}),
+        **({"unaired": unaired} if unaired else {}),
         "stages": {stage: stages[stage] for stage in STAGES if stages[stage]},
         "done": done,
         # off: no Plex library to compare with; unseen: Plex does not list this work yet.

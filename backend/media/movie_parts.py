@@ -207,8 +207,8 @@ def overview(videos, dest, decisions, draft_items, config):
 def apply(library, cid, choices, *, replace=False):
     """给选定的几段各写一份字幕。全部核对通过才开始写，中途失败时恢复原样。"""
     from .subtitle_only import (
-        _LANG_CODES,
         _load_subtitle_source,
+        _suffix,
         _write_sidecar,
         inspect_subtitle_only,
         request_scan,
@@ -241,12 +241,11 @@ def apply(library, cid, choices, *, replace=False):
                 text = option["fits"][path]["text"] if option else "这份字幕不能用"
                 problems.append(f"{segment['name']}：{text}")
                 continue
-            code = _LANG_CODES.get(meta["language"])
-            if code is None:
+            if not str(meta["language"]).startswith("zh"):
                 problems.append(f"{segment['name']}：不是中文字幕")
                 continue
             video = Path(path)
-            dest = video.with_name(f"{video.stem}.{code}{Path(name).suffix.lower()}")
+            dest = video.with_name(video.stem + _suffix(name, meta["language"]))
             before = dest.read_bytes() if dest.is_file() else None
             if before is not None and before != raw and not replace:
                 problems.append(f"{segment['name']}：已有另一份字幕 {dest.name}，勾选覆盖后才会替换")

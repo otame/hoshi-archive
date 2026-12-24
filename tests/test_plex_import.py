@@ -1014,9 +1014,10 @@ def test_adoption_distinguishes_created_from_recognized_and_refreshes_single_ite
         # 文件已经在库里，不能说成「待下载」；别的作品占着后台时也一样。
         assert first["organize_progress"]["stage"] == "waiting_organize"
         assert "库存文件" in first["organize_progress"]["stage_label"]
-        with app.state.library.working(cid="other", title="另一部作品"):
+        with app.state.library.working(cid="other", title="另一部作品", pending_files=7):
             queued = client.get(f"/api/collections/{cid}").json()["organize_progress"]
         assert "库存文件" in queued["stage_label"] and queued["holder_title"] == "另一部作品"
+        assert queued["holder_since"] and queued["waiting_since"] and queued["holder_pending"] == 7
         assert second["id"] == cid
         assert len(client.get("/api/collections").json()["items"]) == 1
 
@@ -1091,6 +1092,26 @@ def test_wrong_season_remap_preview_and_apply_preserves_original_others(tmp_path
         # 预览不改名任何文件。
         assert (s02 / "Fictional Club - S02E01.mkv").is_file()
         assert not (show_dir / "S03").exists()
+
+        # 指定目标首集时整体顺延，不从第 1 集重排；目标季放不下或别处已有同一集时不能执行。
+        shifted = client.post(
+            "/api/plex/import/season-remap/preview",
+            json={"unit_id": uid, "target_season": 3, "first_episode": 2},
+        ).json()
+        assert [v["to_key"] for v in shifted["videos"]] == [f"S03E{n:02d}" for n in range(2, 14)]
+        assert not shifted["can_apply"] and "S02E13" in shifted["conflicts"][0]
+        sections[0]["episodes"].append(
+            _episode("10", 3, 5, _video(tv / "别处" / "Club - S03E05.mkv", "other-copy"))
+        )
+        client.post("/api/plex/sync")
+        assert settled(client)["state"] == "ready"
+        held = client.post(
+            "/api/plex/import/season-remap/preview", json={"unit_id": uid, "target_season": 3}
+        ).json()
+        assert not held["can_apply"] and "S03E05" in held["conflicts"][0], held["conflicts"]
+        sections[0]["episodes"].pop()
+        client.post("/api/plex/sync")
+        assert settled(client)["state"] == "ready"
 
         # 未确认不得执行改名。
         denied = client.post(
@@ -1170,6 +1191,7 @@ def test_s00_adoption_and_separate_video_subtitle_pairing_with_undo(tmp_path, mo
     fake_s00_eps = [
         {"key": "S00E01", "season": 0, "episode": 1, "title": "前篇 逆光之翼", "date": "2022-05-01"},
         {"key": "S00E02", "season": 0, "episode": 2, "title": "后篇 星海回响", "date": "2022-11-01"},
+        {"key": "S00E03", "season": 0, "episode": 3, "title": "访谈", "date": "2022-12-01"},
     ]
     monkeypatch.setattr(inventory_reorg, "get_episodes", lambda *a, **kw: fake_s00_eps)
     monkeypatch.setattr(
@@ -1219,6 +1241,34 @@ def test_s00_adoption_and_separate_video_subtitle_pairing_with_undo(tmp_path, mo
         ).json()
         assert clash["can_apply"] is False and clash["conflicts"]
 
+        # 只给视频换号时同名字幕一起走；硬把字幕留下要另外确认；别的季的集号不能用。
+        renamed = {
+            "unit_id": uid, "mode": "rename_only",
+            "video_assignments": {str(v1): "S00E02", str(v2): "S00E01"},
+        }
+        follow = client.post("/api/plex/import/pairing/preview", json=renamed).json()
+        assert {m["from_key"]: m["to_key"] for m in follow["subtitle_moves"]} == {
+            "S00E01": "S00E02", "S00E02": "S00E01",
+        }
+        assert follow["can_apply"] and not follow["unpaired_subtitles"]
+        foreign = client.post(
+            "/api/plex/import/pairing/preview",
+            json={**renamed, "video_assignments": {str(v1): "S01E26"}},
+        ).json()
+        assert not foreign["can_apply"] and "S01E26" in foreign["conflicts"][0]
+        apart = {
+            **renamed, "video_assignments": {str(v1): "S00E03"},
+            "subtitle_assignments": {str(s1): "S00E01"},
+        }
+        left = client.post("/api/plex/import/pairing/preview", json=apart).json()
+        assert left["unpaired_subtitles"] == [s1.name]
+        refused = client.post(
+            "/api/plex/import/pairing/apply",
+            json={**apart, "preview_token": left["preview_token"], "confirm": True},
+        )
+        assert refused.status_code == 409 and s1.name in refused.json()["detail"]
+        assert v1.read_bytes() == v1_bytes
+
         # 确认执行配对：两段视频互换成功，字幕正文一字未改，随后撤销整组变更全部还原。
         applied = client.post(
             "/api/plex/import/pairing/apply",
@@ -1251,7 +1301,7 @@ def _adopted_specials(tmp_path, monkeypatch):
     subs = [s00 / f"Orbit - S00E0{n}.zh.ass" for n in (1, 2)]
     for n, sub in enumerate(subs, 1):
         sub.write_text(
-            "[Events]\nFormat: Start, End, Style, Text\n"
+            "[Script Info]\n\n[Events]\nFormat: Start, End, Style, Text\n"
             f"Dialogue: 0:00:00.10,0:00:00.90,Default,第{n}集标题\n", encoding="utf-8",
         )
     episodes = [

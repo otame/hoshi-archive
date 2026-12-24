@@ -477,6 +477,16 @@ def test_subtitle_only_entry_for_s00_and_missing_plex_season(tmp_path, monkeypat
     assert Path(s02_res.json()["subtitle_path"]).is_file()
     assert s02_video.read_bytes() == b"vid-s02"
 
+    # 单集入口的繁中也写成 .zh，和字幕包预览的后缀一致；旁边不是片库写的繁中如实列出。
+    own = s02_video.with_suffix(".chi.srt")
+    own.write_text("1\n00:00:00,100 --> 00:00:02,000\n使用者自己放的\n", encoding="utf-8")
+    hant = client.post(
+        f"/api/collections/{cid}/subtitle-only",
+        json={"key": "S02E01", "draft_item_id": draft_item_id, "language": "zh-Hant", "replace": True},
+    ).json()
+    assert Path(hant["subtitle_path"]).name == s02_video.stem + ".zh.srt"
+    assert hant["kept"] == [own.name] and hant["removed"] == [] and own.is_file()
+
     # 3. 媒体库外的视频路径被拒绝。
     outside = tmp_path / "outside.mkv"
     outside.write_bytes(b"other")
@@ -686,12 +696,12 @@ def test_specials_pack_trusts_the_same_release_and_refuses_regular_numbers(tmp_p
         run("UPDATE collections SET report=? WHERE id=?", (json.dumps({"rows": rows}), c["id"]))
     address = f"/api/collections/{c['id']}/subtitle-packs/preview"
 
-    def preview(names, end="00:00:02,000"):
+    def preview(names, end="00:00:02,000", archive="特别篇.chs.zip"):
         packed = io.BytesIO()
         with zipfile.ZipFile(packed, "w") as z:
             for i, label in enumerate(names):
                 z.writestr(label, f"1\n00:00:00,100 --> {end}\n这是第{i}份字幕。\n")
-        sent = {"file": ("特别篇.chs.zip", packed.getvalue(), "application/zip")}
+        sent = {"file": (archive, packed.getvalue(), "application/zip")}
         draft = client.post(address, files=sent).json()
         return draft["items"], [row["selected"] for row in draft["rows"]]
 
@@ -710,6 +720,29 @@ def test_specials_pack_trusts_the_same_release_and_refuses_regular_numbers(tmp_p
     assert [bool(i["review_reason"]) for i in items] == [False, False, True] and not picked[2]
     assert "同名" in items[1]["match_note"] and "第 2 季" in items[1]["match_note"]
 
+    # 只有编号、没写明是特别篇的，片长装得下或读不出都不预选；整包都是特别篇的，有片长的照常。
+    whole = "[Orbit] Hoshi Kiroku TV+SP.chs.zip"
+    items, picked = preview(
+        [f"[Orbit] Hoshi Kiroku [{n:02d}].chs.srt" for n in (1, 2, 3)], "00:00:01,000", whole
+    )
+    assert not any(picked) and [i["hint"] for i in items] == keys
+    assert all("可能是同号的正篇" in i["review_reason"] for i in items)
+    items, picked = preview(
+        [f"[Orbit] Hoshi Kiroku OVA [{n:02d}].chs.srt" for n in (1, 2, 3)], "00:00:01,000", whole
+    )
+    assert not any(picked) and [i["hint"] for i in items] == keys
+    assert all("特别篇的编号" in i["review_reason"] for i in items)
+    items, picked = preview([f"Hoshi [{n:02d}].chs.srt" for n in (1, 2, 3)], "00:00:01,000")
+    assert all(picked[:2]) and not picked[2] and "没有片长" in items[2]["review_reason"]
+
+    # 第 13 话就是库里 S00E02 现在的字幕：指向它自己那一份，不改选同号的第 02 话。
+    beside = Path(rows[1]["destination"]).with_suffix(".zh.srt")
+    beside.write_text("1\n00:00:00,100 --> 00:00:01,000\n这是第1份字幕。\n", encoding="utf-8")
+    items, picked = preview(["Hoshi [02].chs.srt", "Hoshi [13].chs.srt"], "00:00:01,000")
+    assert items[1]["hint"] == "S00E02" and "完全相同" in items[1]["match_note"]
+    assert not any(picked) and "S00E02" in items[0]["review_reason"]
+    beside.unlink()
+
     # 24 分钟的正篇只有编号碰巧对得上：片长不符，读不出片长的那一集也不能预选。
     items, picked = preview([f"[Orbit] Hoshi Kiroku [{n:02d}].chs.srt" for n in (1, 2, 3)], "00:23:40,000")
     assert not any(picked) and [i["hint"] for i in items] == [None] * 3
@@ -723,7 +756,10 @@ def test_short_utf16_subtitle_written_for_one_episode_still_counts_after_a_resca
     ))
     before = {key: stamp(video) for key, video in videos.items()}
     # 只有一句、分不出简繁也认不出用途的短篇字幕，UTF-16 编码。
-    text = "[Events]\nFormat: Start, End, Style, Text\nDialogue: 0:00:00.10,0:00:00.90,ED,晚安\n"
+    text = (
+        "[Script Info]\n[Events]\nFormat: Start, End, Style, Text\n"
+        "Dialogue: 0:00:00.10,0:00:00.90,ED,晚安\n"
+    )
     sent = client.post(
         f"/api/collections/{c['id']}/subtitle-only",
         files={"file": ("迷你动画 01.ass", text.encode("utf-16"), "text/plain")},
@@ -743,10 +779,43 @@ def test_short_utf16_subtitle_written_for_one_episode_still_counts_after_a_resca
     assert first["subtitle_satisfied"] and first["subtitle_published"]
     assert (first["subtitle"]["language"], first["subtitle"]["language_source"]) == ("zh-Hans", "user")
     assert not second["subtitle_satisfied"]
+
+    # 文件头损坏的中文字幕播放器打不开：不算有字幕；照原文只修文件头，原件留底。
+    def broken(head):
+        return (head + text.partition("\n")[2].replace("ED", "Default")).encode()
+
+    own = videos["S01E02"].with_suffix(".zh.ass")
+    base = f"/api/collections/{c['id']}/subtitle-only"
+    for head, fixed in (
+        ("\ufeff\ufeff[Script Info]\n", "[Script Info]\n"),
+        ("Script Info]\n", "[Script Info]\n"),
+        ("0[Script Info]\n", "[Script Info]\n"),
+        ("星港字幕组[Script Info]\n", "[Script Info]\n; 星港字幕组\n"),
+        ("", "[Script Info]\n"),
+    ):
+        own.write_bytes(broken(head))
+        client.post(f"/api/collections/{c['id']}/retry")
+        _drain(lib)
+        row = lib.collection(c["id"])["report"]["rows"][1]
+        assert not row["subtitle_satisfied"]
+        assert any("文件头损坏" in (o.get("invalid") or "") for o in row["candidates"])
+        listed = {v["path"]: v["unplayable_subtitles"] for v in client.get(base).json()["videos"]}
+        assert listed == {str(videos["S01E01"]): [], str(videos["S01E02"]): [own.name]}
+        mended = client.post(
+            base + "/repair", json={"video_path": str(videos["S01E02"]), "name": own.name}
+        )
+        assert mended.status_code == 200, mended.text
+        assert own.read_bytes().removeprefix(b"\xef\xbb\xbf") == broken(fixed)
+        assert Path(mended.json()["backup"]).read_bytes() == broken(head)
+        _drain(lib)
+        assert lib.collection(c["id"])["report"]["rows"][1]["subtitle_satisfied"]
+    assert client.post(
+        base + "/repair", json={"video_path": str(videos["S01E02"]), "name": own.name}
+    ).status_code == 409
     assert {key: stamp(video) for key, video in videos.items()} == before
 
 
-def test_numbers_alone_do_not_pass_for_a_later_season(tmp_path):
+def test_numbers_alone_do_not_pass_for_a_later_season(tmp_path, monkeypatch):
     client, lib, first, _ = client_and_order(tmp_path)
 
     def text(season, n):
@@ -790,6 +859,24 @@ def test_numbers_alone_do_not_pass_for_a_later_season(tmp_path):
     rs.SubtitleOpening.model_validate(beside)
     assert beside["candidate"]["lines"][0]["text"].startswith("第2季第1集")
     assert not beside["current"]["lines"] and beside["current"]["message"]
+    # 内封有几条时先读完整对白，招牌歌词轨排在后面，可以指定改读。
+    report = lib.collection(c["id"])["report"]
+    report["rows"][0]["candidates"] = [
+        {"id": f"track:{n}", "source": "embedded", "label": label, "purpose": "unknown"}
+        for n, label in ((3, "Signs & Songs"), (4, "Full Subtitles"))
+    ]
+    with lib.store.tx() as run:
+        run("UPDATE collections SET report=? WHERE id=?", (json.dumps(report), c["id"]))
+    with monkeypatch.context() as patch:
+        patch.setattr(pack_review, "opening_lines", lambda path, config, track=None: [
+            {"start": 1.0, "text": f"轨 {track}"}
+        ])
+        asked = {"key": "S02E01", "item": chosen}
+        first = client.get(base + "/opening", params=asked).json()
+        other = client.get(base + "/opening", params={**asked, "source": "track:3"}).json()
+    assert [first["current"]["id"], other["current"]["id"]] == ["track:4", "track:3"]
+    assert [x["id"] for x in first["choices"]] == ["track:4", "track:3"]
+    assert "4" in first["current"]["label"]
     body = {"id": draft["id"], "choices": {"S02E01": chosen}}
     assert client.post(base + "/confirm", json=body).status_code == 422
     assert client.post(base + "/confirm", json={**body, "overrides": ["S02E01"]}).status_code == 200

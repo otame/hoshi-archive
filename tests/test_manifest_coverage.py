@@ -133,8 +133,33 @@ def test_chosen_episodes_are_checked_file_by_file_before_download(tmp_path):
             "Show S01E02.mkv", "Show S01E03.mkv", "Show S01E04.mkv", "Show S01E04 alternate.mkv",
             "Show S01E06.mkv", "Show S01E05.5.mkv", "Show S02E01.mkv", "Show S01E02.chs.ass",
         ]
+        # 只核对一集：带上集号偏移，已经有的和别的集都不算缺。
+        single, _ = check(["Show - 14.mkv"], ["S01E02"], role="episode", episode_offset=-12)
+        assert single["ok"] and single["files"][0]["keys"] == ["S01E02"] and not single["missing"]
+        # 提交时不接受的参数组合，核对时就说明。
+        for path in ("", "/inspect"):
+            mixed = api.post(endpoint + path, json={
+                "release_id": "r", "origin_id": "o", "target_keys": KEYS[:1], "subtitle_assumption": "detect",
+            })
+            assert mixed.status_code == 400 and "subtitle_assumption" in mixed.text
+        # 电影提交时定过的文件记在这个下载上。
+        film = api.post("/api/collections", json={
+            "work_ref": {"provider": "tmdb", "kind": "movie", "source_id": "900002"}, "keys": ["movie"],
+        }).json()
+        sent = api.post(f"/api/collections/{film['id']}/transfers", json={
+            "torrent_base64": torrent("Avant-Title", ["Avant-Title.mkv"], False),
+            "files": {"Avant-Title.mkv": "movie"},
+        })
+        assert sent.status_code == 202, sent.text
+        row, = service.list_transfers(api.app.state.library.folder, {"mode": "demo"}, film["id"])
+        assert service._link_meta(row)["selected"]["files"] == {"Avant-Title.mkv": "movie"}
+
         wrong, body = check(paths, KEYS[1:6])
         assert not wrong["ok"] and wrong["missing"] == ["S01E05"] and wrong["subtitles"] == 1
+        # 没选的视频也会随整包下载，三种体积分开报（夹具里每个文件 1 字节）。
+        assert wrong["sizes"] == {
+            "total": 8, "download": 8, "library": 3, "unused_videos": 4, "unused_bytes": 4,
+        }
         assert [f["state"] for f in wrong["files"]] == [
             "match", "match", "duplicate", "duplicate", "match", "unknown", "outside",
         ]
@@ -523,8 +548,17 @@ def test_missing_metadata_is_taken_from_the_same_torrent_only(waiting, monkeypat
     with pytest.raises(TransferError) as changed:
         manifests.fetch(library, "season", task.id)
     assert changed.value.code == "HASH_CONFLICT" and not sent
+
+    # 新版 qB 对已有的任务答 409：读原来的任务说明结果，不报外部错误让人反复提交。
+    def conflict(payload, tag):
+        sent.append((payload.raw, tag))
+        raise TransferError("UPSTREAM_HTTP", "外部服务返回 HTTP 409", 502, http_status=409)
+
+    monkeypatch.setattr(task.qb, "add", conflict)
+    task.qb.rows[0].update(save_path="/downloads", content_path="")
     found = manifests.fetch(library, "season", task.id)
     assert (found["source"], found["videos"]) == ("nyaa", 2)
+    assert found["state"] == "waiting" and "不用重复提交" in found["message"]
     row, = service.list_transfers(task.root, task.config, "season")
     assert row["id"] == task.id and sent == [(base64.b64decode(raw), row["tag"])]
     with pytest.raises(TransferError, match="没有在等文件清单"):

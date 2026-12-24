@@ -8,6 +8,15 @@
             "title": "Created",
             "type": "number"
           },
+          "kind": {
+            "default": "preview",
+            "enum": [
+              "preview",
+              "apply"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
           "position": {
             "default": 0,
             "title": "Position",
@@ -3078,6 +3087,14 @@
             "title": "Read Only",
             "type": "boolean"
           },
+          "renumbered": {
+            "description": "同一集在 Plex 里用了别的季号或集序时的参考清单",
+            "items": {
+              "$ref": "#/components/schemas/RenumberedCopy"
+            },
+            "title": "Renumbered",
+            "type": "array"
+          },
           "summary": {
             "$ref": "#/components/schemas/DuplicateSummary"
           },
@@ -5069,6 +5086,12 @@
             "title": "Confirm",
             "type": "boolean"
           },
+          "confirm_unpaired": {
+            "default": false,
+            "description": "预览列出了会和视频脱开的字幕时，确认仍要这样改",
+            "title": "Confirm Unpaired",
+            "type": "boolean"
+          },
           "mode": {
             "anyOf": [
               {
@@ -5109,7 +5132,7 @@
                 "type": "null"
               }
             ],
-            "description": "字幕路径或文件名 → 目标集号（如 S00E01）",
+            "description": "字幕路径或文件名 → 目标集号（如 S00E01）；仅改名时没写的同名字幕跟着视频改",
             "title": "Subtitle Assignments"
           },
           "unit_id": {
@@ -5374,6 +5397,14 @@
             "title": "Unit Id",
             "type": "string"
           },
+          "unpaired_subtitles": {
+            "description": "改名后不再和任何视频同名的字幕，应用前要单独确认",
+            "items": {
+              "type": "string"
+            },
+            "title": "Unpaired Subtitles",
+            "type": "array"
+          },
           "video_moves": {
             "items": {
               "$ref": "#/components/schemas/PairingMove"
@@ -5437,7 +5468,7 @@
                 "type": "null"
               }
             ],
-            "description": "字幕路径或文件名 → 目标集号（如 S00E01）",
+            "description": "字幕路径或文件名 → 目标集号（如 S00E01）；仅改名时没写的同名字幕跟着视频改",
             "title": "Subtitle Assignments"
           },
           "unit_id": {
@@ -6095,6 +6126,15 @@
             "title": "Source",
             "type": "string"
           },
+          "state": {
+            "description": "下载器里的原任务已经收到清单，还是仍在处理；两种都不用重复提交",
+            "enum": [
+              "received",
+              "waiting"
+            ],
+            "title": "State",
+            "type": "string"
+          },
           "videos": {
             "title": "Videos",
             "type": "integer"
@@ -6104,6 +6144,7 @@
           "source",
           "videos",
           "size_bytes",
+          "state",
           "message"
         ],
         "title": "ManifestFetched",
@@ -6963,6 +7004,25 @@
         "title": "OpenListConnection",
         "type": "object"
       },
+      "OpeningChoice": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "OpeningChoice",
+        "type": "object"
+      },
       "OpeningLine": {
         "additionalProperties": true,
         "properties": {
@@ -6986,6 +7046,18 @@
       "OpeningSide": {
         "additionalProperties": true,
         "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "读的是 choices 里的哪一份",
+            "title": "Id"
+          },
           "label": {
             "description": "读的是哪份字幕",
             "title": "Label",
@@ -7040,6 +7112,18 @@
             "title": "Holder Action",
             "type": "string"
           },
+          "holder_pending": {
+            "default": 0,
+            "description": "占用整理资源的任务还有几项没处理",
+            "title": "Holder Pending",
+            "type": "integer"
+          },
+          "holder_since": {
+            "default": "",
+            "description": "占用整理资源的任务从什么时候开始",
+            "title": "Holder Since",
+            "type": "string"
+          },
           "holder_title": {
             "default": "",
             "title": "Holder Title",
@@ -7079,6 +7163,12 @@
           },
           "stage_label": {
             "title": "Stage Label",
+            "type": "string"
+          },
+          "waiting_since": {
+            "default": "",
+            "description": "这张片单从什么时候开始等待整理，没在等时为空",
+            "title": "Waiting Since",
             "type": "string"
           }
         },
@@ -7407,6 +7497,17 @@
           "ok": {
             "title": "Ok",
             "type": "boolean"
+          },
+          "sizes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackSizes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "没有文件清单时没有"
           },
           "subtitle_files": {
             "anyOf": [
@@ -7764,6 +7865,45 @@
           "last"
         ],
         "title": "PackPart",
+        "type": "object"
+      },
+      "PackSizes": {
+        "additionalProperties": true,
+        "description": "下单前的体积。没有选的文件也会随整个种子下载，再在清理下载源时删掉。",
+        "properties": {
+          "download": {
+            "description": "实际会下载的字节数",
+            "title": "Download",
+            "type": "integer"
+          },
+          "library": {
+            "description": "对上了集、会入库的视频字节数，不含字幕和字体",
+            "title": "Library",
+            "type": "integer"
+          },
+          "total": {
+            "description": "整个种子的字节数",
+            "title": "Total",
+            "type": "integer"
+          },
+          "unused_bytes": {
+            "title": "Unused Bytes",
+            "type": "integer"
+          },
+          "unused_videos": {
+            "description": "会下载但不入库的视频有几个",
+            "title": "Unused Videos",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "download",
+          "library",
+          "unused_videos",
+          "unused_bytes"
+        ],
+        "title": "PackSizes",
         "type": "object"
       },
       "PackSubtitles": {
@@ -8387,6 +8527,38 @@
         "title": "PathMapping",
         "type": "object"
       },
+      "PlanApplied": {
+        "additionalProperties": true,
+        "description": "确认入库的结果。整理繁忙时按原计划版本排队，``queued`` 里是任务。",
+        "properties": {
+          "queued": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanTask"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "renamed": {
+            "description": "只改命名时，改了几个文件",
+            "title": "Renamed",
+            "type": "integer"
+          },
+          "scheduled": {
+            "description": "已安排后台写入",
+            "title": "Scheduled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "scheduled",
+          "renamed"
+        ],
+        "title": "PlanApplied",
+        "type": "object"
+      },
       "PlanApply": {
         "additionalProperties": true,
         "properties": {
@@ -8727,8 +8899,19 @@
       },
       "PlanTask": {
         "additionalProperties": true,
-        "description": "排队中的入库预览。同一张片单重复提交得到同一个任务。",
+        "description": "排队中的入库预览或入库确认。同一张片单重复提交得到同一个任务。",
         "properties": {
+          "applied": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanApplied"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "排队的入库确认执行完的结果"
+          },
           "created": {
             "title": "Created",
             "type": "number"
@@ -8756,6 +8939,15 @@
             ],
             "description": "正在占用整理资源的作品名",
             "title": "Holder Title"
+          },
+          "kind": {
+            "default": "preview",
+            "enum": [
+              "preview",
+              "apply"
+            ],
+            "title": "Kind",
+            "type": "string"
           },
           "last_progress_at": {
             "anyOf": [
@@ -9872,6 +10064,18 @@
             "title": "Total",
             "type": "integer"
           },
+          "unaired": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "stages.waiting 里还没到播出日期的有几集",
+            "title": "Unaired"
+          },
           "watch": {
             "anyOf": [
               {
@@ -10649,6 +10853,93 @@
           "reason"
         ],
         "title": "RemovalSkipped",
+        "type": "object"
+      },
+      "RenumberedCopy": {
+        "additionalProperties": true,
+        "description": "Plex 记在别的集号下、但很可能就是片单里这一集的文件。只作参考，不参与清理判断。",
+        "properties": {
+          "audio": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Audio",
+            "type": "array"
+          },
+          "embedded_subtitles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Embedded Subtitles",
+            "type": "array"
+          },
+          "key": {
+            "description": "片单里的集号",
+            "title": "Key",
+            "type": "string"
+          },
+          "matched_by": {
+            "description": "id 单集编号相同；date 播出日期相同；title 单集标题相同",
+            "enum": [
+              "id",
+              "date",
+              "title"
+            ],
+            "title": "Matched By",
+            "type": "string"
+          },
+          "minutes": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minutes"
+          },
+          "own_minutes": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Own Minutes"
+          },
+          "own_path": {
+            "default": "",
+            "description": "片单里这一集现有的文件，还没入库时为空",
+            "title": "Own Path",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "plex_key": {
+            "description": "Plex 里的集号",
+            "title": "Plex Key",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "plex_key",
+          "matched_by",
+          "path",
+          "size",
+          "audio",
+          "embedded_subtitles"
+        ],
+        "title": "RenumberedCopy",
         "type": "object"
       },
       "ReorgMove": {
@@ -12237,6 +12528,17 @@
             "title": "Confirm",
             "type": "boolean"
           },
+          "first_episode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Episode"
+          },
           "preview_token": {
             "anyOf": [
               {
@@ -12404,6 +12706,12 @@
             "title": "Kept Others",
             "type": "array"
           },
+          "numbering_note": {
+            "default": "",
+            "description": "目标集号是怎么推算的；沿用原集号时为空",
+            "title": "Numbering Note",
+            "type": "string"
+          },
           "plex_season": {
             "title": "Plex Season",
             "type": "integer"
@@ -12501,6 +12809,18 @@
         "additionalProperties": true,
         "description": "H43：错季改号只读预览请求。",
         "properties": {
+          "first_episode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "目标首集的集号，其余各集顺延；不填时自动推算",
+            "title": "First Episode"
+          },
           "target_season": {
             "anyOf": [
               {
@@ -13883,6 +14203,21 @@
             ],
             "description": "要清理源文件的片单 ID",
             "title": "Ids"
+          },
+          "keep": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "要留在下载目录的文件，用预览里 ``protected`` 的 ``id``",
+            "title": "Keep"
           },
           "token": {
             "anyOf": [
@@ -15317,6 +15652,18 @@
             ],
             "title": "Bitmap"
           },
+          "broken_head": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "文件头损坏，播放器打不开",
+            "title": "Broken Head"
+          },
           "converted_from": {
             "anyOf": [
               {
@@ -15529,6 +15876,18 @@
             "description": "需用户手动指定后才会采用",
             "title": "Needs Assignment"
           },
+          "player_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "对白是中文、封装却没标明时，提醒播放器里显示的语言会不同",
+            "title": "Player Note"
+          },
           "preview": {
             "anyOf": [
               {
@@ -15579,6 +15938,18 @@
             ],
             "description": "名称里写明的地区版本，例如香港",
             "title": "Region"
+          },
+          "repaired_head": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "原文件的文件头损坏，导入时只修了文件头",
+            "title": "Repaired Head"
           },
           "same_as": {
             "anyOf": [
@@ -16035,6 +16406,14 @@
             "description": "写入前按原文转成了 UTF-8，这里是原来的编码",
             "title": "Converted From"
           },
+          "kept": {
+            "description": "旁边同语言、但不是片库写的字幕，没有改动",
+            "items": {
+              "type": "string"
+            },
+            "title": "Kept",
+            "type": "array"
+          },
           "key": {
             "title": "Key",
             "type": "string"
@@ -16050,6 +16429,11 @@
             },
             "title": "Removed",
             "type": "array"
+          },
+          "repaired_head": {
+            "description": "原文件的文件头损坏，写入前只修了文件头",
+            "title": "Repaired Head",
+            "type": "boolean"
           },
           "replaced": {
             "title": "Replaced",
@@ -16081,7 +16465,9 @@
           "language",
           "replaced",
           "removed",
-          "already_present"
+          "kept",
+          "already_present",
+          "repaired_head"
         ],
         "title": "SubtitleOnlyResult",
         "type": "object"
@@ -16114,12 +16500,21 @@
           "relative": {
             "title": "Relative",
             "type": "string"
+          },
+          "unplayable_subtitles": {
+            "description": "播放器打不开、可以照原文修好的外挂字幕：文件头损坏，或 UTF-16 编码",
+            "items": {
+              "type": "string"
+            },
+            "title": "Unplayable Subtitles",
+            "type": "array"
           }
         },
         "required": [
           "path",
           "relative",
-          "existing_subtitles"
+          "existing_subtitles",
+          "unplayable_subtitles"
         ],
         "title": "SubtitleOnlyVideo",
         "type": "object"
@@ -16130,6 +16525,14 @@
         "properties": {
           "candidate": {
             "$ref": "#/components/schemas/OpeningSide"
+          },
+          "choices": {
+            "description": "这一集现在能读的几份字幕，内封的写明轨号",
+            "items": {
+              "$ref": "#/components/schemas/OpeningChoice"
+            },
+            "title": "Choices",
+            "type": "array"
           },
           "current": {
             "$ref": "#/components/schemas/OpeningSide"
@@ -16142,6 +16545,7 @@
         "required": [
           "key",
           "current",
+          "choices",
           "candidate"
         ],
         "title": "SubtitleOpening",
@@ -16202,6 +16606,64 @@
           "elapsed"
         ],
         "title": "SubtitlePackSearch",
+        "type": "object"
+      },
+      "SubtitleRepair": {
+        "additionalProperties": true,
+        "description": "把视频旁边一份播放器打不开的字幕原位修好，只改文件头或编码。",
+        "properties": {
+          "name": {
+            "description": "``unplayable_subtitles`` 里列出的字幕文件名",
+            "title": "Name",
+            "type": "string"
+          },
+          "video_path": {
+            "description": "媒体库里视频的绝对路径",
+            "title": "Video Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "video_path",
+          "name"
+        ],
+        "title": "SubtitleRepair",
+        "type": "object"
+      },
+      "SubtitleRepaired": {
+        "additionalProperties": true,
+        "properties": {
+          "backup": {
+            "description": "修复前的原件存在哪里",
+            "title": "Backup",
+            "type": "string"
+          },
+          "converted_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Converted From"
+          },
+          "repaired_head": {
+            "title": "Repaired Head",
+            "type": "boolean"
+          },
+          "subtitle_relative": {
+            "title": "Subtitle Relative",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subtitle_relative",
+          "backup",
+          "repaired_head"
+        ],
+        "title": "SubtitleRepaired",
         "type": "object"
       },
       "SubtitleReview": {
@@ -22967,6 +23429,56 @@
         "summary": "Movie Part Subtitles"
       }
     },
+    "/api/collections/{cid}/subtitle-only/repair": {
+      "post": {
+        "description": "原位修好一份播放器打不开的外挂字幕，原件先备份。",
+        "operationId": "subtitle_repair_api_collections__cid__subtitle_only_repair_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubtitleRepair"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubtitleRepaired"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Subtitle Repair"
+      }
+    },
     "/api/collections/{cid}/subtitle-packs": {
       "get": {
         "description": "搜索一个来源的字幕包。``refresh`` 时不用缓存；同一个搜索正在进行时等它的结果。",
@@ -23164,6 +23676,22 @@
             "schema": {
               "title": "Item",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source"
             }
           }
         ],
@@ -25198,6 +25726,7 @@
     },
     "/api/plans/{pid}/apply": {
       "post": {
+        "description": "确认入库。整理繁忙时按这一版计划排队，``queued`` 给出任务号，用预览任务的接口查询。",
         "operationId": "apply_api_plans__pid__apply_post",
         "parameters": [
           {
@@ -25224,10 +25753,12 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/PlanApplied"
+                }
               }
             },
-            "description": "Successful Response"
+            "description": "成功"
           },
           "422": {
             "content": {

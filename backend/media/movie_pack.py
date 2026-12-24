@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 from ..bd_structure import episode_evidence
 from ..release_titles import film_marked
-from .core import classify_in, film_matches, source_keys
+from .core import classify_in, confirmed_key, film_matches, source_keys
 
 # A reel is far smaller than the film it comes with; a second film is not.
 REEL_SHARE = 4
@@ -114,6 +114,8 @@ def _sort_transfer(collection, members, decisions, neighbours):
     for asset in members:
         ident, relative = asset_id(asset)
         keys = decided(decisions, ident, relative)
+        if keys is None and (picked := confirmed_key(asset.get("selected"), relative)) is not None:
+            keys = [picked] if picked else []  # 提交下载时定过的
         video = classify_in(collection, relative) == "video"
         if keys:
             own[ident] = asset

@@ -318,8 +318,11 @@ def apply(library, cid, state, version):
                         "UPDATE transfer_observations SET requested=NULL WHERE transfer_id=?",
                         (ident,),
                     )
+                    _show_paused(con, ident)
                 notes["个种子已在下载器暂停"] += 1
             elif remote and state == "pausing":
+                with db(root, mode) as con:
+                    _show_paused(con, ident)
                 notes["个种子原已在下载器暂停"] += 1
             elif not remote:
                 if state != "resuming" and _awaiting_qb(row, library.now()):
@@ -348,6 +351,15 @@ def apply(library, cid, state, version):
     if pending:
         raise pending
     return "。".join(f"{count} {message}" for message, count in notes.items())
+
+
+def _show_paused(con, ident):
+    """暂停的片单不再同步下载器，这里不改的话会一直停在「正在下载」。"""
+    con.execute(
+        """UPDATE transfers SET status='paused_remote',message='已在下载器暂停'
+           WHERE id=? AND status='downloading'""",
+        (ident,),
+    )
 
 
 def _forget(con, cid, ident, *, shared):

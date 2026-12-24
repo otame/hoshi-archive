@@ -1,8 +1,7 @@
-import { useState } from "react";
 import { Notice } from "../components/ui";
-import { api, Data } from "../api/client";
+import type { Data } from "../api/client";
 import type { useAction } from "../api/load";
-import type { CollectionDetail, IssueDecision, PlanApply } from "../api/types";
+import type { CollectionDetail, IssueDecision } from "../api/types";
 import { PlanOverview } from "./PlanSummary";
 import type { usePlan } from "./usePlan";
 
@@ -23,8 +22,13 @@ export function PlansTab({
   issueAction: (payload: IssueDecision) => Promise<void>;
   changed: () => void;
 }) {
-  const [outcome, setOutcome] = useState("");
-  const { plan, task } = preview;
+  const { plan, task, applied } = preview;
+  const applying = task?.kind === "apply";
+  const outcome = !applied
+    ? ""
+    : applied.scheduled
+      ? "已安排入库，后台会依次写入，进度显示在页面上方。"
+      : "已更新文件命名。";
   return (
     <section className="panel">
       <div className="sectionline">
@@ -37,12 +41,7 @@ export function PlansTab({
         <div className="inline">
           <button
             disabled={disabled || !!task}
-            onClick={() =>
-              action.run(async () => {
-                setOutcome("");
-                await preview.create();
-              })
-            }
+            onClick={() => action.run(preview.create)}
           >
             生成预览
           </button>
@@ -59,15 +58,7 @@ export function PlansTab({
               }
               onClick={() =>
                 action.run(async () => {
-                  const { scheduled } = await api<{ scheduled: boolean }>(
-                    "/plans/" + plan.id + "/apply",
-                    "POST",
-                    { plan_version: plan.plan_version } satisfies PlanApply,
-                  );
-                  setOutcome(
-                    scheduled ? "已安排入库，后台会依次写入，进度显示在页面上方。" : "已更新文件命名。",
-                  );
-                  preview.clear();
+                  await preview.confirm(plan);
                   change();
                 })
               }
@@ -80,8 +71,12 @@ export function PlansTab({
       <Notice>
         {task
           ? task.state === "queued"
-            ? `后台正在整理其他文件，这份预览排在第 ${task.position ?? 1} 个，轮到后自动显示在这里。`
-            : "正在生成预览…"
+            ? `后台正在整理其他文件，${
+                applying
+                  ? `已按这份计划排在第 ${task.position ?? 1} 个，轮到后自动入库。计划有变化时会要求重新预览。`
+                  : `这份预览排在第 ${task.position ?? 1} 个，轮到后自动显示在这里。`
+              }`
+            : applying ? "正在核对计划并安排入库…" : "正在生成预览…"
           : outcome}
       </Notice>
       <Notice tone="error">{preview.error}</Notice>

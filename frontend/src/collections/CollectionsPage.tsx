@@ -8,7 +8,7 @@ import { usePollTick } from "../lib/polling";
 import type { CollectionBase, CollectionList } from "../api/types";
 import { CollectionCard, PosterCard } from "./cards";
 import { countWorks, useSameItems, useWorkGroups, type WorkGroup } from "./groups";
-import { isSettled, settledFault } from "./status";
+import { isSettled, restingAs, settledFault } from "./status";
 import { LibraryFilters } from "./LibraryFilters";
 import { SelectionBar } from "./SelectionBar";
 import { useLibraryFilters } from "./useLibraryFilters";
@@ -82,14 +82,17 @@ export function Collections({ search }: { search: string }) {
   // 未就绪的排在前面单独一栏：要留意、要处理的就是这几部。有一季没就绪，或者还挂着要人
   // 处理的事（换 BD 时旧版还在、照样能看），这部作品就算未就绪。
   const ready = (g: WorkGroup) => g.members.every((c) => isSettled(c) && !settledFault(c));
-  const pending = groups.filter((g) => !ready(g));
-  const shelves: { name: string; groups: WorkGroup[] }[] =
-    pending.length && pending.length < groups.length
-      ? [
-          { name: "未就绪", groups: pending },
-          { name: "已就绪", groups: groups.filter(ready) },
-        ]
-      : [{ name: "", groups }];
+  // 点名要的集都到了、或者只剩没播出的，不用人处理，不和未就绪的混在一起。
+  const shelfOf = (g: WorkGroup) => {
+    if (ready(g)) return "已就绪";
+    const open = g.members.filter((c) => !isSettled(c) || settledFault(c)).map(restingAs);
+    if (open.some((rest) => !rest)) return "未就绪";
+    return open.includes("topped") ? "本次已补齐" : "等待播出";
+  };
+  const sorted = ["未就绪", "本次已补齐", "等待播出", "已就绪"]
+    .map((name) => ({ name, groups: groups.filter((g) => shelfOf(g) === name) }))
+    .filter((shelf) => shelf.groups.length);
+  const shelves = sorted.length > 1 ? sorted : [{ name: "", groups }];
   return (
     <>
       <Frame title="片库" tag={all.length ? `${works} 部作品` : undefined} />

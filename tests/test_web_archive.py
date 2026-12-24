@@ -344,6 +344,8 @@ def test_web_specials_are_downloaded_alone_and_never_take_regular_episodes(app, 
         "regular": "[Orbit] Hoshi Kiroku [01-13] [WEB-DL 1080p][CHS]",
         "mixed": "[Orbit] Hoshi Kiroku TV [01-13]+SP [WEB-DL 1080p][CHS]",
         "named": "[Orbit] Hoshi Kiroku SP Anniversary [WEB-DL 1080p][CHS]",
+        "labelled": "[Orbit] Hoshi Kiroku [特別篇] - 02 [1080P][WEB-DL][AAC AVC][CHT][MP4]",
+        "trailing": "[Orbit] Hoshi Kiroku - 02 特别篇 [1080P][WEB-DL][CHS]",
     }
     releases = [
         sources.make_item("mikan", title, f"/Home/Episode/{n}", f"/Download/{n}.torrent")
@@ -358,7 +360,12 @@ def test_web_specials_are_downloaded_alone_and_never_take_regular_episodes(app, 
     result = find(client, {**MIKAN, "keys": ["S00E01", "S00E02"]})
     items = {name: next(i for i in result["items"] if i["title"] == t) for name, t in titles.items()}
     assert items["pack"]["pack_status"] == "season"
-    assert items["single"]["target_key"] == "S00E02"
+    assert items["single"]["target_key"] == items["labelled"]["target_key"] == "S00E02"
+    # 编号写在前面的是正篇第 2 集，不能当成特别篇。
+    assert items["trailing"]["skip_reason"]
+    regular = find(client, MIKAN)["items"]
+    labelled = next(i for i in regular if i["title"] == titles["labelled"])
+    assert "特别篇" in labelled["skip_reason"] and not labelled.get("target_key")
     assert items["regular"]["skip_reason"] and items["mixed"]["skip_reason"]
     paths = [f"[{n:02d}].mkv" for n in range(1, 14)]
     monkeypatch.setattr(

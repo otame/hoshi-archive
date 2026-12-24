@@ -228,7 +228,8 @@ function CandidateNote({ candidate: s }: { candidate: SubtitleCandidate }) {
     s.preview?.slice(0, 2).join(" / "),
   ].filter(Boolean).join(" · ");
   const fault = s.invalid || s.warning ||
-    (s.converted_from && `原文件是 ${s.converted_from} 编码，已按原文转成 UTF-8`);
+    (s.converted_from && `原文件是 ${s.converted_from} 编码，已按原文转成 UTF-8`) ||
+    (s.repaired_head && "原文件的文件头损坏，已只修文件头");
   return (
     <>
       {text && <small>{text}</small>}
@@ -242,6 +243,7 @@ function CandidateNote({ candidate: s }: { candidate: SubtitleCandidate }) {
         <small className="is-warn">对白读起来是{languageName(s.language_conflict)}，和名称不一致</small>
       )}
       {s.skipped && <small>已选择只保留内封字幕，这份不附带</small>}
+      {s.player_note && <small className="is-warn">{s.player_note}</small>}
       {fault && <small className="is-warn">{fault}</small>}
     </>
   );

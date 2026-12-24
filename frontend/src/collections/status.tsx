@@ -146,6 +146,19 @@ export function settledFault(c: CollectionBase): string {
   return c.subscription?.last_error ? "追更规则异常" : "";
 }
 
+/** 没到「每一集就绪」，但眼下没有要做的：点名要的集都到了，或者剩下的都还没播出。 */
+export function restingAs(c: CollectionBase): "topped" | "unaired" | null {
+  if (statusTone(c) === "warn" || c.cancelled || controlNames[c.state]) return null;
+  const r = c.readiness;
+  if (!r) return null;
+  if (r.requested && r.requested.done >= r.requested.total) return "topped";
+  const open = Object.entries(r.stages).reduce(
+    (sum, [stage, count]) => sum + (stage === "ready" || stage === "library" ? 0 : count),
+    0,
+  );
+  return r.unaired && r.unaired === open ? "unaired" : null;
+}
+
 // 就绪的不贴胶囊：它由就绪标记来说（列表里跟在片名后面，片单页里在状态行开头），
 // 也不再补一句「已归档」「已完结」。还挂着事、停止了跟踪、源文件要人处理的才另外说。
 export function StatusPill({ collection: c }: { collection: CollectionBase }) {

@@ -139,6 +139,13 @@ def test_subtitle_language_purpose_and_utf16_decoding():
     lines = ["出発準備完了", "緊急事態", "作戦開始", "全員集合", "了解"]
     assert subtitles.text_language(lines * 5) == "und"
     assert subtitles.text_language(["我们马上出发", "这里没有别的船"] * 10) == "zh-Hans"
+    # 名字沿用了视频的「softSub(eng)」，对白是中文：以对白为准。日语标记不改，双语字幕常这样写。
+    chinese = "\n".join(
+        f"{n}\n00:00:{n:02},000 --> 00:00:{n:02},900\n我们马上出发{n}\n" for n in range(1, 31)
+    ).encode()
+    for name, expected in (("01.softSub(eng).srt", ("zh-Hans", "content")), ("01.jp.srt", ("ja", None))):
+        info = subtitles.inspect_text(name, chinese)
+        assert (info["language"], info.get("language_source")) == expected
 
     for enc in ("utf-16-le", "utf-16-be"):
         blob = "1\n00:00:01,000 --> 00:00:03,000\n你好世界\n".encode(enc)

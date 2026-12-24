@@ -242,6 +242,78 @@ def _drop_regular_numbers(items, rows):
         item.update(hint=None, review_reason=item["review_reason"] or reason)
 
 
+#: 名称自己写明是特别篇的说法。
+_SPECIAL_MARK = re.compile(
+    r"(?<![a-z])(?:sps?|ova|oad|ona|specials?|s0{1,2}(?:e\d+)?|mini|picture[ ._-]*drama)(?![a-z])"
+    r"|特[别別典]|番外|[朗郎][读讀読]|迷你|短篇|[总總]集|回[顾顧]|剧场|劇場",
+    re.I,
+)
+
+
+_SPECIAL_NUMBER = re.compile(
+    r"(?<![a-z])(?:sp|ova|oad|specials?|番外篇?|特[别別]篇)[\s._\[\](（-]*0*(\d{1,2})(?!\d)", re.I
+)
+
+
+def _doubt_plain_numbers(items, archive, arcs, rows, targets):
+    """特别篇和正篇各有一套编号：没写明是特别篇、只对上编号的字幕不预选，留给用户核对。
+    包名写了 SP、OVA 也只在整个包都是特别篇、这一集又有片长可核对时算数。写明 OVA 02 的给出
+    集号提示，但发行的编号和集表的特别篇编号不一定是同一套，也不预选。"""
+    pack = unicodedata.normalize("NFKC", archive)
+    whole = _SPECIAL_MARK.search(pack) and not re.search(
+        r"[+&]|含|附[带帶]|(?<![a-z])tv(?![a-z])|全集|合集|正篇|s0?[1-9]", pack, re.I
+    )
+    for item in items:
+        if not item["hint"] and not item["review_reason"] and not item["bonus"]:
+            leaf = PurePosixPath(unicodedata.normalize("NFKC", item["label"]).replace("\\", "/")).name
+            numbers = {int(n) for n in _SPECIAL_NUMBER.findall(leaf)}
+            key = f"S00E{numbers.pop():02d}" if len(numbers) == 1 else None
+            if key in targets:
+                item.update(
+                    hint=key,
+                    review_reason=f"按特别篇的编号对应 {key}，发行和集表的编号不一定相同，请核对内容",
+                )
+            continue
+        measured = (rows.get(item["hint"]) or {}).get("duration_seconds")
+        if (
+            whole and measured
+            or not item["hint"] or item["review_reason"] or item.get("same_name")
+            or item.get("key") or item["id"] in arcs or infer_keys(item["label"])[0]
+            or _SPECIAL_MARK.search(unicodedata.normalize("NFKC", item["label"]))
+        ):
+            continue
+        item["review_reason"] = (
+            f"只有编号对得上 {item['hint']}，这一集还没有片长可以核对，请核对后再选用"
+            if whole else
+            f"只有编号对得上 {item['hint']}，没有写明是特别篇，可能是同号的正篇，请核对后再选用"
+        )
+
+
+def _follow_existing(items, existing):
+    """包里有一份和某个特别篇现有的字幕完全相同：它就是这一集的，文件名里的编号说的是别的
+    编号法。同一集里别的字幕只是编号碰巧相同，不预选。"""
+    owners = defaultdict(set)
+    for key, files in existing.items():
+        for file in files if key.startswith("S00E") else ():
+            if file["content_key"]:
+                continue
+            for ident in file["same"]:
+                owners[ident].add(key)
+    by_id = {item["id"]: item for item in items}
+    for ident, keys in owners.items():
+        item = by_id[ident]
+        if len(keys) != 1 or item["hint"] in keys or infer_keys(item["label"])[0]:
+            continue
+        [key] = keys
+        for other in items:
+            if other["hint"] == key and not other["review_reason"] and other["id"] not in owners:
+                other["review_reason"] = (
+                    f"{key} 现有的字幕和包里「{PurePosixPath(item['label']).name}」完全相同，"
+                    "这一份只是编号相同，请核对"
+                )
+        item.update(hint=key, match_note=f"内容和媒体库里 {key} 现有的字幕完全相同")
+
+
 def _disallowed(item, policy):
     lang = item["language"]
     if policy.get("strict_simplified") and lang in ("und", "zh"):
@@ -636,9 +708,7 @@ def make_draft(library, collection, name, result):
         items.append(item)
     if wanted_seasons == {0}:
         _drop_regular_numbers(items, current_rows)
-    for item in items:
-        if item["hint"] and not item["unavailable"] and not item["review_reason"]:
-            grouped[item["hint"]].append(item)
+        _doubt_plain_numbers(items, name, arc_hints, current_rows, targets_by_key)
     if not items:
         message = (
             "。".join(dict.fromkeys(i["message"] for i in result["issues"]))
@@ -664,11 +734,19 @@ def make_draft(library, collection, name, result):
         if selected_id:
             decisions[key] = selected_id
     rows = []
-    episodes = by_episode(items) if len(grouped) > 1 else {}
+
+    def usable(item):
+        return item["hint"] and not item["unavailable"] and not item["review_reason"]
+
+    episodes = by_episode(items) if len({i["hint"] for i in items if usable(i)}) > 1 else {}
     with database(library.folder) as db:
         existing = {
             key: _existing_files(db, items, row, episodes) for key, row in current_rows.items()
         }
+    _follow_existing(items, existing)
+    for item in items:
+        if usable(item):
+            grouped[item["hint"]].append(item)
     for target in collection["targets"]:
         key = target["key"]
         current = current_rows.get(key, {})
@@ -828,7 +906,7 @@ def _written_state(draft, key, aid, row):
     return "written" if row.get("subtitle_published") else "pending"
 
 
-def opening(library, cid, key, item_id):
+def opening(library, cid, key, item_id, source=None):
     """The first lines of the episode as it is now and of one candidate, side by side."""
     c = library.collection(cid)
     draft = latest(library.folder, cid)
@@ -838,13 +916,17 @@ def opening(library, cid, key, item_id):
         raise HTTPException(404, "预览已更换，请重新打开当前匹配结果")
     config = library._config_for(c)
     current = {"label": "", "lines": [], "message": "这一集现在没有能读出对白的字幕"}
-    for label, path, track in _current_dialogue(row or {}):
+    choices = _current_dialogue(row or {})
+    # 没有指定时依次读，读出对白为止；用户指定了哪一份就只读那一份。
+    for ident, label, path, track in choices:
+        if source and ident != source:
+            continue
         try:
             lines = opening_lines(path, config, track)
         except (MediaError, OSError, ValueError, subprocess.SubprocessError):
             continue
         if lines:
-            current = {"label": label, "lines": lines, "message": ""}
+            current = {"id": ident, "label": label, "lines": lines, "message": ""}
             break
     try:
         lines = opening_lines(item["path"], config)
@@ -853,6 +935,7 @@ def opening(library, cid, key, item_id):
     return {
         "key": key,
         "current": current,
+        "choices": [{"id": ident, "label": label} for ident, label, _, _ in choices],
         "candidate": {
             "label": item["label"],
             "lines": lines,
@@ -862,17 +945,24 @@ def opening(library, cid, key, item_id):
 
 
 def _current_dialogue(row):
-    """Where the dialogue of an episode can be read now: ``(label, path, track)``."""
+    """Where the dialogue of an episode can be read now: ``[(id, label, path, track)]``. Full
+    dialogue goes first; signs, songs and forced tracks only when there is nothing else."""
     video = next(
         (p for k in ("destination", "source") if (p := row.get(k)) and Path(p).is_file()), None
     )
     if not video:
-        return
-    for path in beside(video):
-        yield path.name, path, None
+        return []
+    order = {"dialogue": 0, "partial": 2}
+    found = [
+        (order.get(purpose(path.name), 1), path.name, path.name, path, None) for path in beside(video)
+    ]
     for option in row.get("candidates") or ():
         if option.get("source") == "embedded" and not option.get("bitmap"):
-            yield "内封 " + option["label"], video, option["id"].removeprefix("track:")
+            track = option["id"].removeprefix("track:")
+            kind = "partial" if purpose(option["label"]) == "partial" else option.get("purpose")
+            label = f"内封轨 {track} {option['label']}".rstrip()
+            found.append((order.get(kind, 1), option["id"], label, video, track))
+    return [entry[1:] for entry in sorted(found, key=lambda e: e[0])]
 
 
 def failure_id(source, address):

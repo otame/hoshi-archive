@@ -1,6 +1,8 @@
 """Removing download sources on request, for one or several orders."""
 
+import io
 import shutil
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -60,6 +62,11 @@ def files_in(folder):
 def test_protected_download_is_removed_on_confirmation_even_while_paused(cleaning, tmp_path):
     lib, root, qb, add, refresh = cleaning
     member(qb, root, "Mystery.mka", b"unmatched")
+    member(qb, root, "Menu/menu.png", b"menu picture")
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        archive.writestr("Subs/01.ass.bak", b"left over")
+    member(qb, root, "Subs.zip", packed.getvalue())
     cid, _ = add()
     assert refresh(cid)["source_cleanup"]["status"] == "protected"
     assert not qb.commands and (root / "Show S01E01.mkv").exists()
@@ -67,7 +74,13 @@ def test_protected_download_is_removed_on_confirmation_even_while_paused(cleanin
     lib.control_download(cid, "pause")
     preview = manual_cleanup.preview(lib, [cid])
     item = preview["items"][0]
-    assert preview["files"] == item["files"] == 5 and item["ready"] == 1
+    assert preview["files"] == item["files"] == 7 and item["ready"] == 1
+    # 自动清理拦下的每个文件都逐项列出，只有一份的写明；字幕包、图片也不漏。
+    listed = {p["name"]: (p["bytes"], p["only"]) for p in item["protected"]}
+    assert {"Mystery.mka", "Menu/menu.png", "Subs.zip"} <= listed.keys()
+    assert listed["Subs.zip"] == (len(packed.getvalue()), True)
+    assert not any(name.endswith(".mkv") for name in listed)
+    picture = next(p["id"] for p in item["protected"] if p["name"] == "Menu/menu.png")
     assert item["unlinked_count"] == 0 and not item["skipped"]
     assert not qb.commands and (root / "Mystery.mka").exists()
 
@@ -76,13 +89,17 @@ def test_protected_download_is_removed_on_confirmation_even_while_paused(cleanin
     linked = sum(p.stat().st_size for p in root.rglob("*") if p.is_file() and p.stat().st_nlink > 1)
     assert linked and preview["free_bytes"] == preview["bytes"] - linked
 
-    result = manual_cleanup.run(lib, [cid], preview["token"])
-    assert result["files"] == 5 and result["bytes"] == preview["bytes"]
-    assert result["free_bytes"] == preview["free_bytes"]
+    with pytest.raises(HTTPException) as gone:
+        manual_cleanup.run(lib, [cid], preview["token"], ["不存在"])
+    assert gone.value.status_code == 409 and not qb.commands
+    result = manual_cleanup.run(lib, [cid], preview["token"], [picture])
+    spared = len(b"menu picture")
+    assert result["files"] == 6 and result["bytes"] == preview["bytes"] - spared
+    assert result["free_bytes"] == preview["free_bytes"] - spared
     # 响应丢失后重复提交，得到当时的结果，不再动下载器。
     assert manual_cleanup.run(lib, [cid], preview["token"]) == {**result, "repeated": True}
     assert qb.commands == ["delete"] and not qb.jobs
-    assert files_in(root) == ["keep.txt"]
+    assert files_in(root) == ["Menu/menu.png", "keep.txt"]
     assert not (root / "SPs").exists() and not (root / "Scans").exists()
     assert len(list((tmp_path / "tv").rglob("*.mkv"))) == 2
 
@@ -90,7 +107,7 @@ def test_protected_download_is_removed_on_confirmation_even_while_paused(cleanin
     assert order["state"] == "paused"
     stored = order["report"]
     assert stored["source_cleanup"]["status"] == "completed"
-    assert stored["source_cleanup"]["files"] == 5
+    assert stored["source_cleanup"]["files"] == 6
     assert stored["transfers"][0]["status"] == "retired"
     # The worker reaches the same state and does not log the cleanup a second time.
     lib.control_download(cid, "resume")
@@ -98,7 +115,7 @@ def test_protected_download_is_removed_on_confirmation_even_while_paused(cleanin
     assert report["complete"] and report["source_cleanup"] == stored["source_cleanup"]
     assert report["transfers"][0]["status"] == "retired"
     log = cleanup_log(lib, cid)
-    assert len(log) == 1 and log[0].startswith("已手动清理 5 个下载源文件")
+    assert len(log) == 1 and log[0].startswith("已手动清理 6 个下载源文件")
 
     again = manual_cleanup.preview(lib, [cid])
     assert again["files"] == 0 and again["items"][0]["clean"] == 1
@@ -117,7 +134,11 @@ def test_unpublished_videos_are_named_and_a_changed_file_needs_a_new_preview(cle
     assert item["unlinked_count"] == 2
     assert sorted(item["unlinked"]) == ["NCOP.mkv", "Show S01E01.mkv"]
     assert item["seeding"] == 1
-    assert {(p["name"], p["bytes"]) for p in item["protected"]} == {
+    # 还没入库的正片只有这一份，排在最前。
+    first = item["protected"][0]
+    assert first["name"] == "Show S01E01.mkv" and first["only"] and "像是正片" in first["reason"]
+    videos = [p for p in item["protected"] if p["name"].endswith(".mkv")]
+    assert {(p["name"], p["bytes"]) for p in videos} == {
         (name, (root / name).stat().st_size) for name in ("SPs/NCOP.mkv", "Show S01E01.mkv")
     }
 

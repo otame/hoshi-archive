@@ -20,6 +20,8 @@ LABELS = {
     "cancelled": "停止跟踪",
     "paused": "暂停下载",
     "active": "继续下载",
+    "control": "暂停或继续待完成",
+    "plan_unapplied": "入库确认未执行",
     "deleted": "删除片单",
     "progress": "处理进度",
     "local_subtitles": "发现已有简中字幕",
@@ -87,7 +89,7 @@ CATEGORIES = {
         "bangumi_sync", "bangumi_watch", "bangumi_error",
     },
     "download": {
-        "created", "scope", "scope_review", "uncounted", "cancelled", "paused", "active", "deleted",
+        "created", "scope", "scope_review", "uncounted", "cancelled", "paused", "active", "control", "deleted",
         "transfer", "retry", "reconcile", "transfer_removed", "issue", "upgrade_hit",
         "upgrade_stalled", "upgrade_mismatch",
     },
@@ -97,7 +99,7 @@ CATEGORIES = {
         "subtitle_autofill", "subtitle_waive_lifted", "subtitle_only",
     },
     "library": {
-        "progress", "cleanup", "source_cleanup", "map",
+        "progress", "plan_unapplied", "cleanup", "source_cleanup", "map",
         "plex_sync", "plex_error", "plex_scan", "plex_scan_error",
         "plex_order", "plex_order_error",
         "source_override", "replaced", "relocated", "inventory_paired", "group_swapped",

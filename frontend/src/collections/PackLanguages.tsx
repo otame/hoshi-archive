@@ -185,11 +185,13 @@ export function OpeningCompare({ base, episode, item, disabled }: {
 }) {
   const action = useAction();
   const [data, setData] = useState<SubtitleOpening | null>(null);
+  const read = (source = "") => action.run(async () =>
+    setData(await api<SubtitleOpening>(base + "/opening?" + new URLSearchParams(
+      { key: episode, item, ...(source && { source }) }))));
   if (!data) {
     return (
       <div>
-        <button type="button" disabled={disabled || action.busy} onClick={() => action.run(async () =>
-          setData(await api<SubtitleOpening>(base + "/opening?" + new URLSearchParams({ key: episode, item }))))}>
+        <button type="button" disabled={disabled || action.busy} onClick={() => read()}>
           {action.busy ? "正在读取…" : "对比开头的对白"}
         </button>
         <Notice tone="error">{action.message}</Notice>
@@ -200,12 +202,20 @@ export function OpeningCompare({ base, episode, item, disabled }: {
     <div className="pack-opening">
       {([["现在的", data.current], ["选中的", data.candidate]] as const).map(([name, side]) => (
         <section key={name} aria-label={name + "字幕开头"}>
-          <Pill>{name}</Pill> <small>{side.label}</small>
+          <Pill>{name}</Pill>{" "}
+          {side === data.current && data.choices.length > 1 ? (
+            <select aria-label="现在的字幕读哪一份" disabled={disabled || action.busy} value={side.id ?? ""}
+              onChange={(e) => read(e.target.value)}>
+              {!side.id && <option value="">请选择</option>}
+              {data.choices.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+            </select>
+          ) : <small>{side.label}</small>}
           {side.lines.length ? (
             <ol>{side.lines.map((l, n) => <li key={n}><time>{clock(l.start)}</time> {l.text}</li>)}</ol>
           ) : <p className="muted">{side.message}</p>}
         </section>
       ))}
+      <Notice tone="error">{action.message}</Notice>
     </div>
   );
 }

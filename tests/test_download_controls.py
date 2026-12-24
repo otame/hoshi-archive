@@ -121,6 +121,15 @@ def test_live_progress_shared_control_and_remaining_files(setup, tmp_path):
         ("stop", HASH)
     ]
     assert "已在下载器暂停" in get(b)["control_note"]
+    # 暂停后不再同步下载器，进度和传输列表也要显示已暂停。
+    assert get(b)["download_progress"]["statuses"] == ["paused_remote"]
+    (task,) = api.get(f"/api/collections/{b}/transfers").json()["items"]
+    assert task["status"] == "paused_remote"
+    api.post(f"/api/collections/{b}/resume", headers={"X-Hoshi-Client": "browser"})
+    assert "来自网页操作" in get(b)["history"][0]["detail"]
+    assert "来自接口调用" in get(b)["history"][1]["detail"]
+    action(b, "pause")
+    qb.calls[:] = qb.calls[:1]
     assert action(a, "resume").json()["state"] == "active" and qb.calls[-1] == (
         "start",
         HASH,
@@ -275,6 +284,9 @@ def test_control_failure_persists_and_is_retried_on_reopen(setup, tmp_path):
     url = "/api/collections/" + a
     assert api.post(url + "/pause").status_code == 503
     assert api.get(url).json()["state"] == "pausing"
+    asked = api.get(url).json()["history"][0]
+    assert asked["action"] == "control"
+    assert "已请求暂停" in asked["detail"] and "来自接口调用" in asked["detail"]
     qb.fail = False
     clock = ManualClock(lib.now())
     with TestClient(create_app(tmp_path, "live", start_worker=False, clock=clock)) as reopened:
@@ -283,7 +295,8 @@ def test_control_failure_persists_and_is_retried_on_reopen(setup, tmp_path):
         assert not restored.retry_control() and not qb.calls
         clock.advance(20)
         assert restored.retry_control()
-        assert reopened.get(url).json()["state"] == "paused"
+        paused = reopened.get(url).json()
+        assert paused["state"] == "paused" and "后台重试" in paused["history"][0]["detail"]
         assert qb.calls == [("stop", HASH)]
         qb.fail = True
         assert reopened.delete(url).status_code == 503

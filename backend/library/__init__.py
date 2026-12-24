@@ -292,6 +292,9 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
             "held_by_other": held_by_other,
             "holder_title": (holder.get("title") or "") if held_by_other and holder else "",
             "holder_action": (holder.get("action") or "") if held_by_other and holder else "",
+            "holder_since": holder["started_at"] if held_by_other else "",
+            "holder_pending": holder["pending_files"] if held_by_other else 0,
+            "waiting_since": last_progress_at if stage == "waiting_organize" else "",
             "retry_after": retry_after,
             "can_preview": stage in {"selectable_subtitles", "ready_to_archive", "archived"}
             and not held_by_other,

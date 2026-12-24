@@ -156,6 +156,9 @@ class SourceCleanupRun(JsonBody):
     token: SkipValidation[str | None] = Field(
         None, description="预览返回的 token；文件有变化时返回 409"
     )
+    keep: SkipValidation[list[str] | None] = Field(
+        None, description="要留在下载目录的文件，用预览里 ``protected`` 的 ``id``"
+    )
 
 
 class CompareOrderRequest(JsonBody):
@@ -685,6 +688,9 @@ class SeasonRemapPreviewRequest(JsonBody):
 
     unit_id: SkipValidation[str | None] = Field(None, description="Plex 认领单位 ID")
     target_season: SkipValidation[int | None] = Field(None, description="改号后的目标季号")
+    first_episode: SkipValidation[int | None] = Field(
+        None, description="目标首集的集号，其余各集顺延；不填时自动推算"
+    )
     watch_policy: SkipValidation[
         Literal["keep_on_old_season", "manual_in_plex", "recheck_after_scan"] | None
     ] = Field("keep_on_old_season", description="原季播放记录处理方式")
@@ -695,6 +701,7 @@ class SeasonRemapApplyRequest(JsonBody):
 
     unit_id: SkipValidation[str | None] = None
     target_season: SkipValidation[int | None] = None
+    first_episode: SkipValidation[int | None] = None
     watch_policy: SkipValidation[
         Literal["keep_on_old_season", "manual_in_plex", "recheck_after_scan"] | None
     ] = "keep_on_old_season"
@@ -713,7 +720,8 @@ class InventoryPairingPreviewRequest(JsonBody):
         None, description="视频路径或文件名 → 目标集号（如 S00E01）"
     )
     subtitle_assignments: SkipValidation[dict[str, str] | None] = Field(
-        None, description="字幕路径或文件名 → 目标集号（如 S00E01）"
+        None,
+        description="字幕路径或文件名 → 目标集号（如 S00E01）；仅改名时没写的同名字幕跟着视频改",
     )
 
 
@@ -722,6 +730,9 @@ class InventoryPairingApplyRequest(InventoryPairingPreviewRequest):
 
     preview_token: SkipValidation[str | None] = None
     confirm: SkipValidation[bool] = False
+    confirm_unpaired: SkipValidation[bool] = Field(
+        False, description="预览列出了会和视频脱开的字幕时，确认仍要这样改"
+    )
 
 
 class InventoryReorgUndoRequest(JsonBody):
@@ -785,6 +796,13 @@ class VolumeConfirm(JsonBody):
     mappings: SkipValidation[dict[str, list[str]] | None] = Field(
         None, description="文件 asset_id → 同一季内连续的集号列表，例如 ['S01E01', ..., 'S01E09']"
     )
+
+
+class SubtitleRepair(JsonBody):
+    """把视频旁边一份播放器打不开的字幕原位修好，只改文件头或编码。"""
+
+    video_path: SkipValidation[str] = Field(description="媒体库里视频的绝对路径")
+    name: SkipValidation[str] = Field(description="``unplayable_subtitles`` 里列出的字幕文件名")
 
 
 class SubtitleOnlyJson(JsonBody):

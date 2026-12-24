@@ -43,6 +43,7 @@ from .release_assets import (
     same_video_name,
 )
 from .subtitles import (
+    BROKEN_HEAD,
     LIMIT_FILE,
     TEXT,
     bundle_key,
@@ -50,6 +51,7 @@ from .subtitles import (
     inspect_text,
     language,
     purpose,
+    recorded_label,
 )
 
 
@@ -84,7 +86,12 @@ def nearby_subtitles(path, roots, indexed=None, published_db=None, names=()):
                 (_path_key(entry),),
             ).fetchone()
             if record and Path(record["source"]) != entry:
-                label = "/".join(Path(record["source"]).parts[-2:])
+                # 片库按内容保存的那份只有校验值当名字，用它原来的名字；查不到就用成品名。
+                source = Path(record["source"])
+                if recorded := recorded_label(published_db, source):
+                    label = recorded
+                elif not re.fullmatch(r"[0-9a-f]{64}", source.stem):
+                    label = "/".join(source.parts[-2:])
         item = {"language": language(label), "purpose": purpose(label, names)}
         ext = entry.suffix.lower()
         if ext in TEXT:
@@ -94,6 +101,8 @@ def nearby_subtitles(path, roots, indexed=None, published_db=None, names=()):
                 )
             except MediaError as exc:
                 item["invalid"] = exc.message
+            if item.get("broken_head"):
+                item["invalid"] = BROKEN_HEAD + "；在「只补字幕」里修复，或重新上传这份，写入时只改文件头"
         else:
             with entry.open("rb") as stream:
                 head = stream.read(16384)
@@ -543,7 +552,7 @@ def source_entries(
             reason = "manual"
         elif _links_one_episode(a):
             keys, reason = _linked_episode_keys(a, rel, collection, continued)
-        elif scope := a.get("selected"):
+        elif (scope := a.get("selected")) and scope["keys"] != ["movie"]:
             keys, reason = scoped_keys(
                 rel, scope, {**collection, "parts": a.get("parts") or collection.get("parts")},
                 release=a.get("release", ""),

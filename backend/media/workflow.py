@@ -1,5 +1,6 @@
 """Compute a side-effect-free library plan from individually mapped source files."""
 
+import hashlib
 import re
 from collections import defaultdict
 from contextlib import nullcontext
@@ -49,10 +50,17 @@ from .ledger import (
     candidate_version_id,
     classify_source_text,
     has_bd_or_disc_source,
+    is_dvd_source,
     legacy_version_id,
     tier_rank,
 )
-from .library_subtitles import other_edition, same_language, superseded, written_edition
+from .library_subtitles import (
+    beside,
+    other_edition,
+    same_language,
+    superseded,
+    written_edition,
+)
 from .movie_pack import describe_unmatched, sort_files
 from .mux_publish import mux_status
 from .naming import configured_naming, show_naming
@@ -87,6 +95,7 @@ from .replace import (
 )
 from .source_files import bundled_subtitles, nearby_subtitles, source_entries
 from .subtitles import (
+    TEXT,
     allowed,
     cautions,
     coverage,
@@ -454,6 +463,26 @@ def _media_is_bd(media) -> bool:
     return False
 
 
+def _names_dvd(item, roots):
+    """The file or its release says DVD, which FLAC audio does not turn into a BD."""
+    asset = item["asset"] or {}
+    if is_dvd_source(item["path"], roots=roots) or is_dvd_source(item.get("relative") or ""):
+        return True
+    return (
+        (asset.get("tier") or "unknown") == "unknown"
+        and is_dvd_source(asset.get("release") or "")
+        and not has_bd_or_disc_source(item["path"], roots=roots)
+    )
+
+
+def _proves_bd(ctx, ep, media):
+    return (
+        ep.effective_tier == "unknown"
+        and _media_is_bd(media)
+        and not _names_dvd(ep.item, ctx.roots)
+    )
+
+
 def _option_tier(item, roots):
     """Source tier of a mapped file: the asset's tier, corrected by BD/WEB evidence.
 
@@ -466,6 +495,8 @@ def _option_tier(item, roots):
     asset_tier = (item["asset"] or {}).get("tier") or "unknown"
     rel_text = item.get("relative") or ""
     release_text = (item["asset"] or {}).get("release") or ""
+    if _names_dvd(item, roots):
+        return "unknown"
     file_source = classify_source_text(path, roots=roots, explicit_only=True)
     if file_source == "unknown" and rel_text:
         file_source = classify_source_text(rel_text, explicit_only=True)
@@ -511,6 +542,8 @@ def _resolved_installed_tier(installed, previous, roots, transfer_meta):
             return tr_tier
         if tr.get("title"):
             texts.append(str(tr["title"]))
+    if any(is_dvd_source(text, roots=roots) for text in texts):
+        return "unknown"
     for explicit_only in (True, False):
         for text in texts:
             found = classify_source_text(text, roots=roots, explicit_only=explicit_only)
@@ -1294,7 +1327,7 @@ def _check_existing_destination(ctx, row, ep):
     if _path_key(ep.dest) not in ep.doomed_keys:
         if not ep.retired and ep.effective_tier == "unknown":
             media = _probe_if_available(ep.path, ctx.config)
-            if media is not None and _media_is_bd(media):
+            if media is not None and _proves_bd(ctx, ep, media):
                 _treat_as_bd(ctx, row, ep)
         if _path_key(ep.dest) not in ep.doomed_keys:
             _mark_conflict(row, ep)
@@ -1304,13 +1337,17 @@ def _check_existing_destination(ctx, row, ep):
 
 def _reject_external_segments(row, ep):
     if ep.path.suffix.lower() == ".mkv":
-        from .matroska import external_segments
+        from .matroska import alternate_segments, external_segments
 
         linked = external_segments(str(ep.path), tuple(ep.signature))
+        spare = set(alternate_segments(str(ep.path), tuple(ep.signature))) if linked else set()
         if linked:
             row["dependencies"] = [
-                {"kind": "matroska_segment", "uid": uid} for uid in linked
+                {"kind": "matroska_segment", "uid": uid, **({"optional": True} if uid in spare else {})}
+                for uid in linked
             ]
+        # 默认章节版本都在这个文件里就能完整播放；只有备选版本缺片段时提示，不拦。
+        if set(linked) - spare:
             raise MediaError(
                 "EXTERNAL_SEGMENTS",
                 "该 MKV 引用了外部片段，需保留原包结构并人工核对",
@@ -1380,6 +1417,12 @@ def _read_unlabelled_tracks(ctx, ep, media, options):
             # Not enough to decide by itself, but enough for the user to.
             option["preview"] = read[:3]
         if found != "und":
+            if option["language"] == "und":
+                # 播放器只看封装标记，不读对白。没写语言的轨 Plex 会当成英语或未知。
+                option["player_note"] = (
+                    f"内封轨 {option['id'].removeprefix('track:')} 的封装没有标明中文，"
+                    "Plex 可能显示成别的语言。对白内容不受影响，播放时选这条轨即可"
+                )
             option.update(
                 language=found, language_source="content", purpose="dialogue", preview=read[:3]
             )
@@ -1406,11 +1449,12 @@ def _subtitle_candidates(ctx, ep, media, source_identity):
         )
     _read_unlabelled_tracks(ctx, ep, media, options)
     names = titles_of(ctx.collection["work"])
-    known = settled_languages(ctx.loaded, ctx.decisions)
+    known = settled_languages([*ctx.loaded, *options], ctx.decisions)
+    written = _written_languages(ep, options)
     for item in options:
         item.update(edition(item.get("label", ""), names))
-        spoken = known.get(item.get("sha256"))
-        if spoken and item["language"] in ("und", "zh"):
+        spoken = known.get(item.get("sha256")) or written.get(item.get("sha256"))
+        if spoken and item["language"] in ("und", "zh") and spoken != item["language"]:
             # The same file was imported before and its language settled then.
             item.update(language=spoken, language_source="inherited")
             if item["purpose"] == "unknown":
@@ -1423,6 +1467,24 @@ def _subtitle_candidates(ctx, ep, media, source_identity):
             if item["id"] != selected:
                 item.update(trusted=False, needs_assignment=True, skipped=True)
     return options
+
+
+def _written_languages(ep, options):
+    """成品旁边已经写成中文的字幕：``{内容: 语言}``。同一份内容在候选里没标语言时沿用它，
+    不再另写一份 ``.und``。"""
+    unsaid = {o.get("sha256") for o in options if o.get("path") and o["language"] == "und"} - {None}
+    dest = (ep.installed or {}).get("dest")
+    found = {}
+    for path in beside(dest) if unsaid and dest else ():
+        spoken = language(path.name)
+        if spoken.startswith("zh") and path.suffix.lower() in TEXT:
+            try:
+                content = hashlib.sha256(path.read_bytes()).hexdigest()
+            except OSError:
+                continue
+            if content in unsaid:
+                found[content] = spoken
+    return found
 
 
 def _beside_embedded(options):
@@ -1701,7 +1763,8 @@ def _plan_companions(ctx, row, ep, subs):
         older = {
             o["path"]
             for o in subs.options
-            if o.get("path") and o["id"] != chosen["id"] and o.get("purpose") != "partial"
+            # 池里按内容存放：另一个来源的同一份内容就是选中的这个文件，不算旧件。
+            if o.get("path") and o["path"] != chosen["path"] and o.get("purpose") != "partial"
             and same_language(o.get("language"), Path(o["path"]).name, chosen["language"])
             and not other_edition(o, chosen)
         }
@@ -1871,7 +1934,7 @@ def _plan_chosen_episode(ctx, row, ep, files, swaps):
     if verified is None:
         if media is None:
             media = probe(ep.path, ctx.config)
-        if ep.effective_tier == "unknown" and _media_is_bd(media):
+        if _proves_bd(ctx, ep, media):
             _treat_as_bd(ctx, row, ep)
         _reject_external_segments(row, ep)
     else:

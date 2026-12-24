@@ -325,6 +325,11 @@ def test_only_unchanged_mkv_reuses_tracks_and_external_segment_check(lib, monkey
     os.utime(replacement, ns=(st.st_atime_ns, st.st_mtime_ns))
     replacement.replace(path)
     monkeypatch.setattr(matroska, "external_segments", lambda path, identity: ("u1", "u2"))
+    with monkeypatch.context() as patch:  # 只有备选章节版本缺片段：照常可用，依赖仍然列出。
+        patch.setattr(matroska, "alternate_segments", lambda path, identity: ("u1", "u2"))
+        row = _row(_plan(lib, c, [ep, sub]))
+        assert row["subtitle_satisfied"] and not row["issues"]
+        assert [d["optional"] for d in row["dependencies"]] == [True, True]
     plan = _plan(lib, c, [ep, sub])
     row = _row(plan)
     assert row["status"] == "external_segments"
@@ -970,7 +975,30 @@ def test_same_subtitle_in_several_places_is_one_choice_with_its_confirmed_langua
     records = len(pool(lib.folder, c))
     run_media(lib, c, assets)
     assert len(pool(lib.folder, c)) == records
-    assert len(list(Path(row["destination"]).parent.rglob("*.ass"))) == 1
+    folder = Path(row["destination"]).parent
+    [written] = folder.rglob("*.ass")
+    # 从另一个来源又导入了同一份内容：选哪一份都是已经写好的这个文件，不会一直等写入。
+    for label in ("另一个来源.S01E01.ass", "第三个来源.S01E01.ass"):
+        import_subtitles(lib.folder, c, label, ASS.encode())
+    twin = next(i for i in pool(lib.folder, c) if i["label"].startswith("另一个来源"))
+    lib.decide(
+        c["id"], "subtitle", {"key": "S01E01", "candidate_id": twin["id"], "language": "zh-Hant"}
+    )
+    for given in (assets, []):  # 下载源清理以后按成品复扫，结果一样。
+        _, _, plan, _ = run_media(lib, c, given)
+        row = _row(plan)
+        assert row["subtitle"]["id"] == twin["id"] and row["subtitle_published"]
+        assert not any(o["label"].startswith("subtitles/") for o in row["candidates"])
+    # 没标语言的一份写成了 .und；改写成中文、收走旧件以后，复扫沿用中文，旧件不再出现。
+    unsaid = next(i for i in pool(lib.folder, c) if i["sha256"] != twin["sha256"])
+    lib.decide(c["id"], "subtitle", {"key": "S01E01", "candidate_id": unsaid["id"]})
+    run_media(lib, c, assets)
+    [und] = folder.rglob("*.und.ass")
+    written.write_bytes(und.read_bytes())
+    und.unlink()
+    _, _, plan, _ = run_media(lib, c, assets)
+    assert _row(plan)["subtitle"]["language"] == "zh" and _row(plan)["subtitle_published"]
+    assert not list(folder.rglob("*.und.ass"))
 
 
 @pytest.mark.integration
@@ -1028,7 +1056,7 @@ def test_lines_after_the_video_wait_for_a_look_instead_of_counting_as_missing(li
     def episode(late, style="zhengwen"):
         lines = [(25 * i, f"港口的灯又亮了，这是第{i}句") for i in range(1, 57)]
         lines += [(1452 + 3 * i, text) for i, text in enumerate(late)]
-        return "[Events]\nFormat: Start, End, Style, Text\n" + "".join(
+        return "[Script Info]\n[Events]\nFormat: Start, End, Style, Text\n" + "".join(
             f"Dialogue: 0:{t // 60:02}:{t % 60:02}.00,0:{t // 60:02}:{t % 60:02}.90,{style},{text}\n"
             for t, text in lines
         )

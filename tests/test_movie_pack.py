@@ -209,6 +209,12 @@ def _manual_movie(lib, monkeypatch):
     report = lib.collection(cid)["report"]
     assert [issue["code"] for issue in report["issues"]] == ["MAPPING_REQUIRED"]
     asset = report["videos"][0]["asset_id"]
+    # 提交下载时已经定过这个文件就是正片：下载完成后照用，不再要求核对一遍。
+    picked = {"selected": {"keys": ["movie"], "offset": 0, "files": {"Unlabelled.mkv": "movie"}}}
+    unsaid = _file(lib, "Making.mkv", b"x", "tr", "web", "Unlabelled")
+    c = lib.collection(cid)
+    plan = media.build_plan(lib.folder, lib._config_for(c), c, [{**video, **picked}, {**unsaid, **picked}], c["decisions"])
+    assert plan["rows"][0]["source"] == video["path"] and plan["files"][0]["key"] == "movie"
     lib.decide(cid, "resequence", {"mappings": {asset: ["movie"]}})
     return cid, asset
 

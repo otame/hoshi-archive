@@ -426,6 +426,12 @@ _special_episode = re.compile(
     r"(?<![^\W_])(?:ova|oad|sp|tvsp)[ ._-]*(\d{1,3})(?:v(\d{1,2}))?(?:\s*[-–~～]\s*(\d{1,3})(?:v(\d{1,2}))?)?(?![^\W_]|\.\d)",
     re.IGNORECASE,
 )
+# 「[特別篇] - 02」：编号紧跟在特别篇标记后面，是特别篇自己的第 2 集。
+# 「06 特别篇」的编号在前，仍按正篇的集号读。
+_labelled_special = re.compile(
+    r"(?:特[别別]篇|特別編|番外[篇編]?)(?:[^\w+&]|_)*第?\s*(\d{1,3})(?:v\d{1,2})?(?![\w.]*\d|\w)",
+    re.IGNORECASE,
+)
 _standalone_rev = re.compile(r"[\[【(]\s*v(\d{1,2})\s*[\]】)]", re.IGNORECASE)
 
 # Unbracketed numbers are also used for discs, volumes, and numbered titles.
@@ -790,6 +796,10 @@ def episode_evidence(
             return EpisodeEvidence(reason="MAPPING_CONFLICT")
         numbers = list(range(first, last + 1))
         season, start, reason = None, match.start(), "season_directory"
+        if first == last and not running:
+            special = special or any(
+                int(m[1]) == first for m in _labelled_special.finditer(masked_stem)
+            )
 
     if revision == 1 and (rev_tag := _standalone_rev.search(stem[start:])):
         revision = _parse_rev(rev_tag[1])

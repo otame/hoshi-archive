@@ -16,13 +16,16 @@ _ARCHIVE_SUFFIX_BYTES = (b".zip", b".rar", b".7z")
 
 
 class TransferError(ValueError):
-    def __init__(self, code, message, status=400, *, field=None, coverage=None, meta=None):
+    def __init__(
+        self, code, message, status=400, *, field=None, coverage=None, meta=None, http_status=None
+    ):
         super().__init__(message)
         self.code, self.message, self.status = code, message, status
         self.field = field
         # 文件清单没通过核对时，逐个文件的对应结果（见 season_pack.coverage）。
         self.coverage = coverage
         self.meta = dict(meta) if meta else None
+        self.http_status = http_status  # 外部服务答复的状态码
 
 
 @dataclass(frozen=True)

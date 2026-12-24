@@ -545,7 +545,37 @@ def test_previews_wait_in_line_once_per_order_while_the_library_is_busy(tmp_path
             assert job["state"] == "done" and job["plan"]["plan_version"]
         assert planned == [first, second]
         assert client.get(f"{urls[1]}/{one['task']}").status_code == 404
-        assert client.post(urls[0]).json()["id"]  # 空闲时当场返回预览。
+        ready = client.post(urls[0]).json()  # 空闲时当场返回预览。
+
+        # 确认入库时片库正忙：按这一版计划排队，轮到再核对；期间计划变了就不执行，历史里写明。
+        monkeypatch.setattr("backend.library.planning.CONFIRM_WAIT", 0.05)
+        url, body = f"/api/plans/{ready['id']}/apply", {"plan_version": ready["plan_version"]}
+        for changed in (False, True):
+            held.clear()
+            release.clear()
+            worker = threading.Thread(target=organise)
+            worker.start()
+            held.wait(5)
+            assert client.post(url, json={"plan_version": "old"}).status_code == 409
+            queued = client.post(url, json=body).json()["queued"]
+            assert (queued["kind"], queued["state"]) == ("apply", "queued")
+            assert client.post(url, json=body).json()["queued"]["task"] == queued["task"]
+            if changed:
+                lib.wake(first)
+            release.set()
+            worker.join()
+            deadline = time.monotonic() + 10
+            while (job := client.get(f"{urls[0]}/{queued['task']}").json())["state"] in ("queued", "running"):
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            if changed:
+                assert job["state"] == "failed" and "重新预览" in job["message"]
+            else:
+                assert job["state"] == "done" and job["applied"]["scheduled"] is True
+                ready = client.post(urls[0]).json()
+                url, body = f"/api/plans/{ready['id']}/apply", {"plan_version": ready["plan_version"]}
+        history = client.get(f"/api/collections/{first}").json()["history"]
+        assert [h["action"] for h in history].count("plan_unapplied") == 1
 
 
 def test_old_lookups_are_pruned_and_receipts_are_kept(tmp_path):

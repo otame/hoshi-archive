@@ -195,8 +195,9 @@ def evaluate_item(
     skip_specials = bool(sub.get("skip_specials", True))
     if evidence.is_decimal_or_recap:
         return result("skipped_special", "已跳过小数集或无编号总集篇")
+    special = evidence.special and default_season != 0
     if skip_specials and (
-        bonus_material(title, default_season, work) or has_recap_marker(title)
+        special or bonus_material(title, default_season, work) or has_recap_marker(title)
     ):
         return result("skipped_special", "已跳过特典、特别篇或总集篇")
     if not evidence.numbers or len(evidence.numbers) != 1:

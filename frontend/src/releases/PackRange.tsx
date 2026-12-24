@@ -106,6 +106,14 @@ export function PackFiles({ state, targets, disabled }: {
         <p className="muted">{check.title_note}</p>
       )}
       <p>{coverageSummary(check)}</p>
+      {"sizes" in check && check.sizes && (
+        <p className="muted">
+          整包 {bytes(check.sizes.total)}，会下载 {bytes(check.sizes.download)}，入库视频{" "}
+          {bytes(check.sizes.library)}。
+          {check.sizes.unused_videos > 0 &&
+            `另有 ${check.sizes.unused_videos} 个视频（${bytes(check.sizes.unused_bytes)}）不入库，也会一起下载，清理下载源时删除。`}
+        </p>
+      )}
       {"subtitle_files" in check && check.subtitle_files && <PackSubtitles found={check.subtitle_files} />}
       {suggested != null && Number(scope.offset) !== suggested && (
         <p className="inline">

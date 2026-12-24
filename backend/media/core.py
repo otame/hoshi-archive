@@ -496,7 +496,7 @@ def transfer_continuations(assets, collection):
         transfer = asset.get("transfer_id")
         if not transfer:
             continue
-        if scope := asset.get("selected"):
+        if (scope := asset.get("selected")) and scope["keys"] != ["movie"]:
             seasons = {int(key[1:].partition("E")[0]) for key in scope["keys"]} - {0}
             if scope.get("offset") and len(seasons) == 1:
                 # 用户定的集号偏移也用在包里的字幕上。
@@ -821,10 +821,26 @@ def media_executable(name, config):
     return str(exe)
 
 
+_probed = threading.local()
+
+
+@contextmanager
+def watching_probes(callback):
+    """本线程每读完一个视频文件就告诉 callback，长任务靠它报告处理到哪了。"""
+    before = getattr(_probed, "callback", None)
+    _probed.callback = callback
+    try:
+        yield
+    finally:
+        _probed.callback = before
+
+
 def probe(path, config, *, require_video=True):
     value = _cached_probe(
         str(path), tuple(stamp(path)), media_executable("ffprobe", config)
     )
+    if callback := getattr(_probed, "callback", None):
+        callback(str(path))
     if require_video and not any(
         s.get("codec_type") == "video" for s in value["streams"]
     ):

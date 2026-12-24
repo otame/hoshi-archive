@@ -9,7 +9,7 @@ import binascii
 import re
 from urllib.parse import urljoin
 
-from .client import QBittorrent, lookup, torrent_identity
+from .client import QBittorrent, awaiting_metadata, lookup, torrent_identity
 from .commands import command
 from .search import merge_items
 from .sources import query_source, source_http
@@ -42,8 +42,15 @@ def fetch(library, cid, tid, encoded=None):
             # 标识相同，qB 不会新建任务，只给原来的任务补上元数据；重复提交时它照例答「Fails.」。
             qb.add(Payload(payload.hashes, False, row["title"], raw=payload.raw), row["tag"])
         except TransferError as exc:
-            if exc.code != "CLIENT_REJECTED":
+            if exc.code != "CLIENT_REJECTED" and exc.http_status != 409:
                 raise
+        # 新版 qB 对已有的任务答 409，看原来的任务才知道清单到了没有。
+        remote = lookup(qb.torrents(), hashes, row["tag"])
+        if not remote or not hashes & torrent_identity(remote):
+            raise TransferError(
+                "REVIEW_REQUIRED", "下载器里原来的任务不见了，或者换成了别的种子，请先核对下载器", 409
+            )
+        received = not awaiting_metadata(remote)
         with db(root, config["mode"]) as conn:
             conn.execute(
                 "UPDATE transfers SET raw=?,hashes=? WHERE id=? AND status NOT IN ('retiring','retired')",
@@ -56,8 +63,10 @@ def fetch(library, cid, tid, encoded=None):
         "source": source,
         "videos": len(payload.video_paths),
         "size_bytes": payload.total_bytes,
+        "state": "received" if received else "waiting",
         "message": f"已从{_NAMES.get(source, source)}取得文件清单，共 {len(payload.video_paths)} 个视频，"
-                   "已交给原来的下载任务",
+                   + ("原来的下载任务已经收到" if received else
+                      "已交给原来的下载任务，下载器还在处理，不用重复提交"),
     }
 
 

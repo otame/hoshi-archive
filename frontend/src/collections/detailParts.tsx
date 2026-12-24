@@ -241,6 +241,12 @@ export function MappingStrip({ progress }: { progress: CollectionDetail["mapping
   );
 }
 
+function elapsed(since: string): string {
+  const minutes = Math.floor((Date.now() - Date.parse(since)) / 60000);
+  if (!(minutes >= 1)) return "不到 1 分钟";
+  return minutes < 60 ? `${minutes} 分钟` : `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`;
+}
+
 /** H75：分开展示下载、等待整理、识别分集、可选字幕、可入库及整理资源占用。 */
 export function OrganizeStrip({ progress }: { progress: CollectionDetail["organize_progress"] }) {
   if (!progress || progress.stage === "idle" || progress.stage === "archived") return null;
@@ -253,13 +259,16 @@ export function OrganizeStrip({ progress }: { progress: CollectionDetail["organi
   const parts = [
     progress.stage_label,
     progress.pending_files > 0 ? `待处理 ${progress.pending_files} 项` : "",
+    progress.waiting_since ? `已等 ${elapsed(progress.waiting_since)}` : "",
     progress.held_by_other
-      ? `整理资源正被${progress.holder_title ? `「${progress.holder_title}」` : "其他任务"}占用`
+      ? `整理资源正被${progress.holder_title ? `「${progress.holder_title}」` : "其他任务"}占用` +
+        (progress.holder_since ? `（已 ${elapsed(progress.holder_since)}` +
+          (progress.holder_pending ? `，还剩 ${progress.holder_pending} 项）` : "）") : "")
       : "",
     progress.active_plan_task
       ? progress.active_plan_task.state === "queued"
-        ? `入库预览排队第 ${progress.active_plan_task.position} 位`
-        : "入库预览生成中"
+        ? `${progress.active_plan_task.kind === "apply" ? "入库确认" : "入库预览"}排队第 ${progress.active_plan_task.position} 位`
+        : progress.active_plan_task.kind === "apply" ? "正在核对入库计划" : "入库预览生成中"
       : "",
     progress.last_progress_at
       ? `上次进展 ${new Date(progress.last_progress_at).toLocaleTimeString("zh-CN", { hour12: false })}`

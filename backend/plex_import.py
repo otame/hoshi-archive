@@ -848,6 +848,10 @@ class PlexImporter:
         units = _sort_units([_assess(u, config, roots, existing, mounts) for u in found])
         return status, units, mounts
 
+    def plex_units(self, config):
+        """Plex 清单里的全部单位，不查磁盘。"""
+        return self._plex(config)[1]
+
     def unit(self, config, unit_id, *, registered=False):
         """只核对这一个单位，不为它把整个 Plex 清单的文件都查一遍；找不到时为 None。
 
@@ -1616,6 +1620,7 @@ def season_remap_preview(request: Request, payload: rq.SeasonRemapPreviewRequest
             str(body.get("unit_id") or ""),
             body.get("target_season"),
             watch_policy=str(body.get("watch_policy") or "keep_on_old_season"),
+            first_episode=body.get("first_episode"),
         )
     except MediaError as exc:
         raise HTTPException(422, exc.message) from None
