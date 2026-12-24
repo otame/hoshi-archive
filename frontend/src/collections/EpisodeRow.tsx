@@ -9,6 +9,7 @@ import type {
   EpisodeRelinkResult,
   IssueDecision,
   ReportRow,
+  SubtitleCandidate,
 } from "../api/types";
 import { AudioTracks } from "./AudioTracks";
 import { ConflictChoice, type useConflictChoices } from "./ConflictChoice";
@@ -110,6 +111,7 @@ export function EpisodeRow({
       {open && !r.conflict && (
         <EpisodeDetail
           collection={c.id}
+          sharedCandidates={c.report?.subtitle_candidates || undefined}
           row={r}
           web={web}
           had={had}
@@ -126,6 +128,7 @@ export function EpisodeRow({
 // 点开一集看到的：下载文件和它在媒体库里的位置、用的字幕，还缺字幕时能做的几个决定。
 function EpisodeDetail({
   collection,
+  sharedCandidates,
   row: r,
   web,
   had,
@@ -135,6 +138,7 @@ function EpisodeDetail({
   conflicts,
 }: {
   collection: string;
+  sharedCandidates?: Record<string, SubtitleCandidate>;
   row: ReportRow;
   /** 这一集在库里还是追更的 WEB 版时，那一版的情况。 */
   web: ReportRow | undefined;
@@ -248,7 +252,9 @@ function EpisodeDetail({
         </>
       )}
       <SubtitleOptions
+        collectionId={collection}
         row={r}
+        sharedCandidates={sharedCandidates}
         disabled={disabled}
         pick={(candidate_id, language) =>
           action.run(() =>

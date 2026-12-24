@@ -131,8 +131,9 @@ class Planning:
             return False
         own = c["work"]
         own_root = Path(c["library_root"]).resolve()
+        own_seasons = {t.get("season") for t in c.get("targets") or []}
         rows = self.store.all(
-            "SELECT work, ordering, report, state, library_root FROM collections WHERE id<>?",
+            "SELECT work, ordering, targets, report, state, library_root FROM collections WHERE id<>?",
             (c["id"],),
         )
         for r in rows:
@@ -150,6 +151,21 @@ class Planning:
             )
             if not incompatible or not (same or same_name):
                 continue
+            # H74：剧集组不包含 S00 特别篇时，S00（aired）可与同库正篇剧集组共存，不切换整剧排序。
+            other_seasons = {t.get("season") for t in json.loads(r["targets"] or "[]")}
+            if own["provider"] == other.get("provider"):
+                if (
+                    own_seasons == {0}
+                    and c["order"] == "aired"
+                    and str(r["ordering"]).startswith("group:")
+                    and 0 not in other_seasons
+                ) or (
+                    other_seasons == {0}
+                    and r["ordering"] == "aired"
+                    and str(c["order"]).startswith("group:")
+                    and 0 not in own_seasons
+                ):
+                    continue
             report = json_dict(r["report"])
             if r["state"] == "deleted" and not any(
                 row.get("destination") and Path(row["destination"]).exists()
@@ -298,6 +314,8 @@ class Planning:
             report["scope_candidates"] = batch["scope_candidates"]
         if plan.get("arc_mappings"):
             report["arc_mappings"] = plan["arc_mappings"]
+        if plan.get("subtitle_candidates"):
+            report["subtitle_candidates"] = plan["subtitle_candidates"]
         later = self._later_episodes(c, batch, plan["rows"])
         if later:
             report["later"] = sorted(later)
@@ -370,12 +388,13 @@ class Planning:
         left = changed + REMAP_GRACE - self.now()
         return left if 0 < left <= REMAP_GRACE else 0
 
-    def preview(self, cid, *, started=None):
+    def preview(self, cid, *, started=None, timeout=None):
         """生成入库预览。拿到片库、真正开始时调用 ``started``。"""
         from ..media.conflicts import library_files
         from ..media.plan_summary import summarize
 
-        with self.working(), self._media_session(cid) as (c, lease):
+        kw = {"timeout": timeout} if timeout is not None else {}
+        with self.working(cid=cid, action="preview", **kw), self._media_session(cid) as (c, lease):
             if started:
                 started()
             config, plan, issues = self._manual_plan(c)
@@ -402,7 +421,7 @@ class Planning:
         if not record:
             raise HTTPException(404, "计划不存在")
         cid = record["collection_id"]
-        with self.working(), self._media_session(cid) as (c, lease):
+        with self.working(cid=cid, action="apply", timeout=1.0), self._media_session(cid) as (c, lease):
             config, plan, issues = self._manual_plan(c)
             current_id = fingerprint([cid, lease.revision, plan["plan_version"]])
             if (

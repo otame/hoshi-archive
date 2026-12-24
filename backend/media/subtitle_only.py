@@ -221,6 +221,19 @@ def inspect_subtitle_only(library, cid):
         str(work["source_id"]),
         c["order"],
     )
+    if (
+        work["kind"] == "tv"
+        and str(c.get("order") or "").startswith("group:")
+        and not any(e.get("season") == 0 for e in available)
+    ):
+        aired = catalog.get_episodes(
+            {**library.config(), "data_dir": library.folder},
+            work["provider"],
+            work["kind"],
+            str(work["source_id"]),
+            "aired",
+        )
+        available = [*[e for e in aired if e.get("season") == 0], *available]
     folders = _work_folders(library, config, c, root)
     videos = _scan_videos(folders, root, c, available)
 

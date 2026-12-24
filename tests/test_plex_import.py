@@ -1330,3 +1330,251 @@ def test_adoption_overview_paginates_caches_searches_when_plex_slow_and_rejects_
         json={"ids": ["1:tmdb:tv:800001:1"], "snapshot_id": snap_id},
     )
     assert changed.status_code == 409
+
+
+def _seed_plex(app, works, sections, monkeypatch):
+    import json
+    import time as time_mod
+    from contextlib import closing
+
+    from fastapi.testclient import TestClient
+
+    from backend import plex as plex_mod
+
+    monkeypatch.setattr(plex_mod.sync, "_start_locked", lambda *a, **kw: False)
+    TestClient(app).put("/api/settings", json={"plex_url": "http://127.0.0.1:1", "plex_token": "tok"})
+    cfg = app.state.library.config()
+    server = plex_mod._server_id(cfg)
+    cfg_hash = plex_mod.sync._config_hash(cfg)
+    now = time_mod.time()
+    with closing(plex_mod._db(app.state.library.folder)) as conn, conn:
+        conn.execute(
+            """INSERT OR REPLACE INTO library(
+                   server,updated,attempted,error,counts,works,sections,schema_version,config_hash
+               ) VALUES(?,?,?,'',?,?,?,?,?)""",
+            (
+                server,
+                now,
+                now,
+                json.dumps({"sections": len(sections), "works": len(works), "episodes": len(works)}),
+                json.dumps(works, ensure_ascii=False),
+                json.dumps(sections, ensure_ascii=False),
+                plex_mod.sync.PLEX_SCHEMA_VERSION,
+                cfg_hash,
+            ),
+        )
+
+
+def test_tv_other_standalone_movies_extract_with_same_day_ids_and_undo(tmp_path, monkeypatch):
+    """H69：TV S01/Other 中的 3 部前传与同名字幕按不同 TMDB ID 预览、移入电影库，原目录其余文件不变并支持撤销。"""
+    from backend.media import other_extract
+
+    app, client, _ = _app(tmp_path)
+    cfg = app.state.library.config()
+    tv, movies = Path(cfg["tv_root"]), Path(cfg["movie_root"])
+    season_dir = tv / "灰色幻影 (2025)" / "S01"
+    other_dir = season_dir / "Other"
+    other_dir.mkdir(parents=True)
+    # 13 集 TV 正篇 + 3 部独立前传电影 + 3 份同名中文字幕 + 2 个其余附加文件。
+    ep_files = [
+        _video(season_dir / f"Phantom - S01E{n:02d}.mkv", f"ep-{n}") for n in range(1, 14)
+    ]
+    prequels = [
+        ("SORD.mkv", "1437756", "灰色：幻影扳机 01 SORD", "2019-03-15"),
+        ("SOUL SPEED.mkv", "601980", "灰色：幻影扳机 02 SOUL SPEED", "2019-03-15"),
+        ("Stargazer.mkv", "779019", "灰色：幻影扳机 观星者", "2020-11-27"),
+    ]
+    src_paths = {}
+    for fname, tid, _, _ in prequels:
+        v = _video(other_dir / fname, f"movie-{tid}")
+        (other_dir / (v.stem + ".zh.ass")).write_text(
+            "[Events]\nDialogue: 0,0:00:01.00,0:00:05.00,Default,,0,0,0,,前传对白\n", encoding="utf-8"
+        )
+        src_paths[tid] = v
+    keep_extra = _video(other_dir / "NCOP01.mkv", "ncop")
+    keep_note = other_dir / "readme.txt"
+    keep_note.write_text("keep", encoding="utf-8")
+
+    work_meta = {
+        tid: {"provider": "tmdb", "kind": "movie", "source_id": tid, "title": title, "year": int(date[:4]), "date": date}
+        for _, tid, title, date in prequels
+    }
+    monkeypatch.setattr(other_extract, "get_work", lambda c, p, k, sid: work_meta[str(sid)])
+    monkeypatch.setattr(other_extract, "_probe_details", lambda path, c: (3600.0, [{"codec": "flac", "channels": 2, "language": "jpn", "title": ""}]))
+
+    plex_works = [
+        {
+            "kind": "tv",
+            "section_key": "1",
+            "section_title": "Anime",
+            "section_locations": [str(tv)],
+            "ids": ["tmdb:250001"],
+            "titles": ["灰色幻影"],
+            "year": "2025",
+            "seasons": {"1": list(range(1, 14))},
+            "episode_ids": {},
+            "rating_key": "801",
+            "season_tiers": {"1": {str(n): "bd" for n in range(1, 14)}},
+            "season_reasons": {"1": {"bd": "filename_bd"}},
+            "season_ep_parts": {"1": {str(n): [[str(ep_files[n - 1]), "bd", "filename_bd"]] for n in range(1, 14)}},
+        }
+    ]
+    _seed_plex(app, plex_works, [{"key": "1", "type": "show", "title": "Anime", "locations": [str(tv)]}], monkeypatch)
+
+    uid = "1:tmdb:tv:250001:1"
+    inspected = client.get("/api/plex/import/other-videos", params={"unit_id": uid}).json()
+    assert len(inspected["candidates"]) == 3
+    assert any(ex["name"] == "NCOP01.mkv" for ex in inspected["excluded"])
+
+    items = [
+        {
+            "source_path": str(src_paths[tid]),
+            "target_kind": "movie",
+            "provider": "tmdb",
+            "source_id": tid,
+            "target_key": "movie",
+        }
+        for _, tid, _, _ in prequels
+    ]
+    preview = client.post("/api/plex/import/other-videos/preview", json={"unit_id": uid, "items": items}).json()
+    assert preview["can_apply"] is True and preview["can_restore"] is True
+    assert len(preview["items"]) == 3 and len(preview["moves"]) == 6
+    assert {i["source_id"] for i in preview["items"]} == {"1437756", "601980", "779019"}
+
+    applied = client.post(
+        "/api/plex/import/other-videos/apply",
+        json={"unit_id": uid, "items": items, "preview_token": preview["preview_token"], "confirm": True},
+    ).json()
+    assert applied["moved_videos"] == 3 and applied["moved_subtitles"] == 3
+    # 原目录 13 集和其余附件保持不变，再次扫描不再建议转移，且不创建空片单。
+    assert all(p.exists() for p in ep_files) and keep_extra.exists() and keep_note.exists()
+    assert len(list(movies.rglob("*.mkv"))) == 3 and len(list(movies.rglob("*.ass"))) == 3
+    assert client.get("/api/plex/import/other-videos", params={"unit_id": uid}).json()["candidates"] == []
+    assert not client.get("/api/collections").json()["items"]
+
+    # 支持整组撤销还原。
+    undone = client.post("/api/plex/import/pairing/undo", json={"batch_id": applied["batch_id"]}).json()
+    assert undone["restored"] == 6 and all(p.exists() for p in src_paths.values())
+
+
+def test_movie_other_extracts_episodes_normalizes_subtitles_and_protects_endings_and_chapters(
+    tmp_path, monkeypatch
+):
+    """H70：电影 Other 目录的独立剧集按集号移入 S01、规范 .chs/.cht 后缀为 .zh/.chi，并保护多语言片尾与章节关联片段。"""
+    import hashlib
+
+    from backend.media import matroska, other_extract
+
+    app, client, _ = _app(tmp_path)
+    cfg = app.state.library.config()
+    tv, movies = Path(cfg["tv_root"]), Path(cfg["movie_root"])
+    movie_dir = movies / "Hello World (2019)"
+    other_dir = movie_dir / "Other"
+    other_dir.mkdir(parents=True)
+    main_movie = _video(movie_dir / "Hello World (2019).mkv", "main-movie")
+
+    # 3 集外传 + 2 份 .chs/.cht 字幕（用于验证规范化为 .zh/.chi 且摘要不变）+ 2 个多语言片尾 + 1 个章节关联片段。
+    eps = [
+        ("Another World 2027.mkv", "S01E01", "Record 2027"),
+        ("Another World 2032.mkv", "S01E02", "Record 2032"),
+        ("Another World 2036.mkv", "S01E03", "Record 2036"),
+    ]
+    ep_paths = []
+    sub_hashes = {}
+    for fname, key, _ in eps:
+        v = _video(other_dir / fname, f"sp-{key}")
+        ep_paths.append((v, key))
+    chs_text = "[Events]\nDialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,简体字幕正文\n"
+    cht_text = "[Events]\nDialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,繁體字幕正文\n"
+    chs_path = other_dir / "Another World 2027.chs.ass"
+    cht_path = other_dir / "Another World 2027.cht.ass"
+    chs_path.write_text(chs_text, encoding="utf-8")
+    cht_path.write_text(cht_text, encoding="utf-8")
+    sub_hashes["zh"] = hashlib.sha256(chs_path.read_bytes()).hexdigest()
+    sub_hashes["chi"] = hashlib.sha256(cht_path.read_bytes()).hexdigest()
+
+    jp_ed = _video(other_dir / "Japanese Ending ED.mkv", "jp-ed")
+    en_ed = _video(other_dir / "English Ending ED.mkv", "en-ed")
+    chapter_clip = _video(other_dir / "Linked_Chapter_Scene.mkv", "chap-clip")
+
+    linked_uid = "aabbccddeeff00112233445566778899"
+    monkeypatch.setattr(matroska, "external_segments", lambda p, s: (linked_uid,) if Path(p) == main_movie else ())
+    monkeypatch.setattr(matroska, "segment_uid", lambda p, s: linked_uid if Path(p) == chapter_clip else None)
+    monkeypatch.setattr(other_extract, "_probe_details", lambda path, c: (600.0, [{"codec": "aac", "channels": 2, "language": "jpn", "title": ""}]))
+    monkeypatch.setattr(
+        other_extract,
+        "get_work",
+        lambda c, p, k, sid: {"provider": "tmdb", "kind": "tv", "source_id": "92710", "title": "Another World", "year": 2019},
+    )
+    monkeypatch.setattr(
+        other_extract,
+        "get_episodes",
+        lambda c, p, k, sid, o: [
+            {"key": key, "season": 1, "episode": idx, "title": title, "date": f"2019-09-{12 + idx:02d}"}
+            for idx, (_, key, title) in enumerate(eps, 1)
+        ],
+    )
+
+    plex_works = [
+        {
+            "kind": "movie",
+            "section_key": "2",
+            "section_title": "Movies",
+            "section_locations": [str(movies)],
+            "ids": ["tmdb:592867"],
+            "titles": ["Hello World"],
+            "year": "2019",
+            "movie_parts": [[str(main_movie), "bd", "filename_bd"]],
+            "rating_key": "901",
+            "tier": "bd",
+            "reason": "filename_bd",
+        }
+    ]
+    _seed_plex(app, plex_works, [{"key": "2", "type": "movie", "title": "Movies", "locations": [str(movies)]}], monkeypatch)
+
+    uid = "2:tmdb:movie:592867:movie"
+    inspected = client.get("/api/plex/import/other-videos", params={"unit_id": uid}).json()
+    assert len(inspected["candidates"]) == 3
+    excluded_map = {e["name"]: e["category"] for e in inspected["excluded"]}
+    assert excluded_map["Japanese Ending ED.mkv"] == "ending"
+    assert excluded_map["English Ending ED.mkv"] == "ending"
+    assert excluded_map["Linked_Chapter_Scene.mkv"] == "chapter_linked"
+    # .chs / .cht 字幕带有 Plex 未知语言提示。
+    first_cand = next(c for c in inspected["candidates"] if c["name"] == "Another World 2027.mkv")
+    assert all(s["plex_language_warning"] for s in first_cand["subtitles"])
+
+    # 章节关联片段即使传 allow_excluded=True 也绝不允许移出。
+    refused = client.post(
+        "/api/plex/import/other-videos/preview",
+        json={
+            "unit_id": uid,
+            "allow_excluded": True,
+            "items": [
+                {"source_path": str(chapter_clip), "target_kind": "tv", "provider": "tmdb", "source_id": "92710", "target_key": "S01E01"}
+            ],
+        },
+    )
+    assert refused.status_code == 422
+
+    # 正常移出 3 集外传到 TV S01，并把 .chs/.cht 规范为 .zh/.chi。
+    req_items = [
+        {
+            "source_path": str(vp),
+            "target_kind": "tv",
+            "provider": "tmdb",
+            "source_id": "92710",
+            "target_key": key,
+            "normalize_subtitle_lang": True,
+        }
+        for vp, key in ep_paths
+    ]
+    prev = client.post("/api/plex/import/other-videos/preview", json={"unit_id": uid, "items": req_items}).json()
+    assert prev["can_apply"] is True
+    done = client.post(
+        "/api/plex/import/other-videos/apply",
+        json={"unit_id": uid, "items": req_items, "preview_token": prev["preview_token"], "confirm": True},
+    ).json()
+    assert done["moved_videos"] == 3 and done["moved_subtitles"] == 2
+    dest_subs = {p.name.rsplit(".", 2)[-2]: hashlib.sha256(p.read_bytes()).hexdigest() for p in tv.rglob("*.ass")}
+    assert dest_subs == sub_hashes
+    assert jp_ed.exists() and en_ed.exists() and chapter_clip.exists() and main_movie.exists()

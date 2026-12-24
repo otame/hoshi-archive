@@ -183,6 +183,7 @@ def _detail_payload(request: Request, cid: str):
     c["subtitle_autofill"] = request.app.state.subtitle_autofill.describe(c)
     c["siblings"] = listing.siblings(library, c)
     c["staging"] = library.staging.progress(cid)
+    c["organize_progress"] = library.organize_status(c)
     c["history"] = [
         {**r, **description(r)}
         for r in library.store.all(
@@ -194,6 +195,19 @@ def _detail_payload(request: Request, cid: str):
     return timing, c
 
 
+@router.get("/collections/{cid}/subtitles/{candidate_id}/preview")
+def subtitle_candidate_preview(request: Request, cid: str, candidate_id: str):
+    """H76：展开单条候选字幕时按需读取预览对白，避免在片单和计划响应中重复传输正文。"""
+    from ..media.subtitles import candidate_preview
+
+    library = request.app.state.library
+    c = library.collection(cid)
+    found = candidate_preview(library.folder, c, candidate_id)
+    if not found:
+        raise HTTPException(404, "找不到该字幕候选")
+    return found
+
+
 @router.get("/collections/{cid}", responses=returns(rs.CollectionDetail))
 def detail(request: Request, cid: str):
     timing, c = _detail_payload(request, cid)
@@ -202,13 +216,18 @@ def detail(request: Request, cid: str):
 
 @router.post("/collections/{cid}/refresh", responses=returns(rs.CollectionDetail))
 def refresh_collection(request: Request, cid: str):
-    """仅刷新当前这一张片单（不重新认领或建新片单），用于刚认领后立即识别库存文件。"""
+    """仅刷新当前这一张片单（不重新认领或建新片单），繁忙时立即返回排队状态，重复提交幂等。"""
     library = request.app.state.library
     c = library.collection(cid)
+    ran = True
     if not c["cancelled"] and c["state"] == "active":
-        library.refresh_collection(cid)
+        ran = library.refresh_collection(cid)
     timing, refreshed = _detail_payload(request, cid)
-    return timing.json(refreshed)
+    response = timing.json(refreshed)
+    if not ran:
+        retry = (refreshed.get("organize_progress") or {}).get("retry_after") or 5
+        response.headers["Retry-After"] = str(retry)
+    return response
 
 
 @router.get(
@@ -698,7 +717,11 @@ def preview(request: Request, cid: str):
         raise job.error
     if job.finished.is_set():
         return timing.json(job.plan)
-    return timing.json(library.plan_jobs.describe(job), 202)
+    body = library.plan_jobs.describe(job)
+    response = timing.json(body, 202)
+    if body.get("retry_after"):
+        response.headers["Retry-After"] = str(body["retry_after"])
+    return response
 
 
 @router.get("/collections/{cid}/plans/{task}", responses=returns(rs.PlanTask))

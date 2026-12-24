@@ -156,6 +156,33 @@ def match_season(collection, archive_name, context, items, allowed):
     season_hint = _seasons((post + " " + archive_name).replace("_", " "))
     if season_hint and season_hint != {season}:
         return
+    # H72：整包年份与目标首播年明显冲突，或包内未标季的正篇总集数明显超过当前季时，
+    # 不自动标记 season_matched（防止 2019 重制版 18 集误自动匹配给 2000 年 12 集老版）。
+    from ..release_titles import year_conflict_detail
+
+    _reissue = re.compile(
+        r"(?:bd[- .]?(?:rip|box)|blu[- .]?ray|remaster|reissue|dvd|再版|重制|发售)",
+        re.I,
+    )
+    year_texts = [archive_name, post, *(i.get("label") or "" for i in items[:40])]
+    non_reissue_conflict = False
+    for yt in year_texts:
+        conflict, _, _ = year_conflict_detail(yt, collection)
+        if conflict and not _reissue.search(yt):
+            non_reissue_conflict = True
+            break
+    if non_reissue_conflict:
+        return
+    raw_nums = {
+        n
+        for i in items
+        if not bonus_material(i.get("label") or "", season, work)
+        and not _seasons(i.get("label") or "")
+        and (n := numbered_member(i.get("label") or "")) is not None
+    }
+    target_nums = {t["episode"] for t in targets if t.get("episode") is not None}
+    if target_nums and len(raw_nums) > len(target_nums) and max(raw_nums) > max(target_nums):
+        return
     # An authenticated title match supplies the aliases printed in this particular thread.
     aliases = [*names, *(s.strip() for s in re.split(r"\s[/／]\s", post) if s.strip())]
     known_work = {**work, "aliases": aliases}

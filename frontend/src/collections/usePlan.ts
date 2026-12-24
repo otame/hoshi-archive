@@ -34,6 +34,7 @@ export function usePlan(id: string) {
       if (next.plan) setPlan(next.plan);
       else setError(next.message || "生成预览失败，请重试");
     };
+    const waitMs = Math.min(10000, Math.max(1000, Number(task.retry_after || 1.5) * 1000));
     const cancel = pollTimeout(() => {
       api<PlanTask>(base + "/" + task.task)
         .then((next) => live && settle(next))
@@ -42,7 +43,7 @@ export function usePlan(id: string) {
           setTask(null);
           setError((e as Error).message);
         });
-    }, 1500);
+    }, waitMs);
     return () => {
       live = false;
       cancel();

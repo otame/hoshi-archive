@@ -10,8 +10,10 @@ from pathlib import Path, PurePosixPath
 
 from fastapi import HTTPException
 
-from ..bd_structure import titles_of
+from ..bd_structure import fold_title, titles_of
 from ..orders import follows_broadcast
+from ..release_groups import credited_groups
+from ..release_titles import release_revision, year_conflict_detail
 from ..transfers.season_pack import bonus_material, seasons_in
 from .arc_mapping import map_subtitle_pack, subtitle_title_conflict
 from .core import PASSWORD_CODES, MediaError, infer_keys, source_keys, token
@@ -237,6 +239,262 @@ def _existing_files(db, items, row, episodes):
     return found
 
 
+_REISSUE_YEAR_RE = re.compile(
+    r"(?:bd[- .]?(?:rip|box|remux)|blu[- .]?ray|remaster|reissue|box|dvd|再版|重制|复刻|发售)",
+    re.I,
+)
+_LANG_LABEL = {
+    "zh-Hans": "简体中文",
+    "zh-Hant": "繁体中文",
+    "zh": "中文",
+    "und": "未知语言",
+}
+
+
+def _pack_version_conflict(library, archive, items, collection):
+    """H72：检查整包是否存在年份或总集数明显冲突（如 2019 重制版 18 集 vs 2000 原版 12 集）。
+
+    区分作品/重制版年份与仅标蓝光再版年份（如 2019 BDRip）：前者阻止自动预选并列出已有同名
+    不同年份条目对照；后者仅作提示并保留手动复核选用入口。
+    """
+    work = collection.get("work") or {}
+    targets = collection.get("targets") or []
+    wanted_seasons = {t.get("season") for t in targets}
+    single_regular = work.get("kind") == "tv" and len(wanted_seasons) == 1 and 0 not in wanted_seasons
+
+    conflict_years: set[int] = set()
+    reissue_only_years: set[int] = set()
+    target_years: set[int] = set()
+    non_bonus_items = [i for i in items if not _is_bonus(i["label"], collection)]
+    sample_texts = [
+        archive,
+        *(dict.fromkeys(i.get("attribution") or "" for i in non_bonus_items if i.get("attribution"))),
+        *(i["label"] for i in non_bonus_items),
+    ]
+    for text in sample_texts:
+        conflict, found_y, aired_y = year_conflict_detail(text, collection)
+        target_years |= aired_y
+        if not conflict:
+            continue
+        if _REISSUE_YEAR_RE.search(text):
+            reissue_only_years |= found_y
+        else:
+            conflict_years |= found_y
+
+    # 统计未带其他季号标记的正篇集号分布，判断是否存在总集数超出（例如 18 集包对 12 集老版）。
+    pack_regular_nums: set[int] = set()
+    target_nums = {int(t["episode"]) for t in targets if isinstance(t.get("episode"), int)}
+    if single_regular and target_nums:
+        only_season = next(iter(wanted_seasons))
+        for i in non_bonus_items:
+            member_seasons = seasons_in(i["label"])
+            if member_seasons and member_seasons != {only_season}:
+                continue
+            named, _ = infer_keys(i["label"])
+            if len(named) == 1:
+                m = re.fullmatch(r"S(\d+)E(\d+)", named[0])
+                if m and int(m[1]) == only_season:
+                    pack_regular_nums.add(int(m[2]))
+            else:
+                num = numbered_member(i["label"])
+                if num is not None:
+                    pack_regular_nums.add(int(num))
+
+    count_overshoot = bool(
+        single_regular
+        and target_nums
+        and len(pack_regular_nums) > len(target_nums)
+        and max(pack_regular_nums) > max(target_nums)
+    )
+    has_hard_year = bool(conflict_years)
+    reissue_only = bool(reissue_only_years) and not has_hard_year and not count_overshoot
+
+    if not has_hard_year and not count_overshoot and not reissue_only:
+        return None
+
+    # 查找片库中已存在的同名不同年份条目（例如 2019 版 84163），便于并列对照首播年、首集标题和集数。
+    own_names = {fold_title(n) for n in titles_of(work) if n and len(fold_title(n)) >= 2}
+    competing = []
+    try:
+        rows = library.store.all(
+            "SELECT id, work, targets FROM collections WHERE id<>? AND state NOT IN ('deleting','deleted')",
+            (collection["id"],),
+        )
+    except Exception:
+        rows = []
+    seen_works: set[tuple[str, str]] = set()
+    for row in rows:
+        try:
+            ow = json.loads(row["work"])
+            ot = json.loads(row["targets"])
+        except Exception:
+            continue
+        if ow.get("kind") != work.get("kind"):
+            continue
+        oid = (str(ow.get("provider") or ""), str(ow.get("source_id") or ""))
+        if oid == (str(work.get("provider") or ""), str(work.get("source_id") or "")) or oid in seen_works:
+            continue
+        other_names = {fold_title(n) for n in titles_of(ow) if n and len(fold_title(n)) >= 2}
+        if not (own_names & other_names or any(a in b or b in a for a in own_names for b in other_names)):
+            continue
+        oyear = ow.get("year")
+        if oyear and (not target_years or int(str(oyear)[:4]) not in target_years):
+            seen_works.add(oid)
+            competing.append(
+                {
+                    "collection_id": row["id"],
+                    "provider": ow.get("provider") or "",
+                    "source_id": str(ow.get("source_id") or ""),
+                    "title": str(ow.get("title") or ""),
+                    "year": oyear,
+                    "episode_count": len(ot),
+                    "first_episode_title": str(ot[0].get("title") or "") if ot else "",
+                }
+            )
+
+    all_pack_years = sorted(conflict_years or reissue_only_years)
+    sorted_target_years = sorted(target_years)
+    first_ep_title = str(targets[0].get("title") or "") if targets else ""
+    current_work = {
+        "provider": work.get("provider") or "",
+        "source_id": str(work.get("source_id") or ""),
+        "title": str(work.get("title") or ""),
+        "year": sorted_target_years[0] if sorted_target_years else work.get("year"),
+        "episode_count": len(targets),
+        "first_episode_title": first_ep_title,
+    }
+
+    if reissue_only:
+        y_txt = "、".join(map(str, all_pack_years))
+        t_txt = "、".join(map(str, sorted_target_years)) or "未知"
+        msg = (
+            f"包名或文件名包含疑似再版/BD 发行年份（{y_txt}），与作品首播年（{t_txt}）不同；"
+            "请核对片名、集名与对白后选用"
+        )
+        kind = "reissue_year"
+    else:
+        parts = []
+        if has_hard_year:
+            parts.append(
+                f"字幕标注年份 {'、'.join(map(str, sorted(conflict_years)))} 与当前作品首播年 {'、'.join(map(str, sorted_target_years))} 不符"
+            )
+        if count_overshoot:
+            parts.append(
+                f"包内正篇共 {len(pack_regular_nums)} 集（至第 {max(pack_regular_nums)} 集），超出当前片单的 {len(target_nums)} 集"
+            )
+        msg = "整包疑似属于其他版本：" + "，".join(parts) + "。未核实作品归属前不自动预选"
+        kind = "version_conflict" if (has_hard_year and count_overshoot) else (
+            "year_mismatch" if has_hard_year else "episode_count_mismatch"
+        )
+
+    return {
+        "kind": kind,
+        "blocking": not reissue_only,
+        "reissue_year_only": reissue_only,
+        "message": msg,
+        "pack_years": all_pack_years,
+        "target_years": sorted_target_years,
+        "pack_episode_count": len(pack_regular_nums) or None,
+        "target_episode_count": len(targets),
+        "current_work": current_work,
+        "competing_works": competing,
+    }
+
+
+def _enrich_item_meta(item, work):
+    rel = str(item.get("label") or "").replace("\\", "/")
+    if "folder" not in item:
+        parent = PurePosixPath(rel).parent.as_posix()
+        if parent not in ("", "."):
+            item["folder"] = parent
+    if "group" not in item:
+        groups = credited_groups(rel)
+        if groups:
+            item["group"] = groups[0]
+    if "revision" not in item:
+        if rev := release_revision(PurePosixPath(rel).name, work):
+            item["revision"] = rev
+
+
+def _build_groups(items, collection, current_rows, decisions):
+    """H73：按子目录、发布组、版式分辨率与语言对候选分组，供整批预选与缺集/版本冲突提示。"""
+    target_keys = [t["key"] for t in collection.get("targets") or ()]
+    target_set = set(target_keys)
+    buckets: dict[tuple[str, str, str, str], list[dict]] = defaultdict(list)
+    for item in items:
+        if item.get("unavailable") or item.get("bonus"):
+            continue
+        if not item.get("hint") or item["hint"] not in target_set:
+            continue
+        bkey = (
+            str(item.get("folder") or ""),
+            str(item.get("group") or ""),
+            str(item.get("layout") or ""),
+            str(item.get("language") or "und"),
+        )
+        buckets[bkey].append(item)
+
+    groups = []
+    for (folder, group_name, layout, lang), members in buckets.items():
+        by_key: dict[str, list[dict]] = defaultdict(list)
+        for m in members:
+            by_key[m["hint"]].append(m)
+        covered_keys = [k for k in target_keys if k in by_key]
+        missing_keys = [k for k in target_keys if k not in by_key]
+        duplicate_keys: dict[str, list[str]] = {}
+        assignments: dict[str, str] = {}
+        overrun_keys: list[str] = []
+        for k in covered_keys:
+            entries = by_key[k]
+            unique_hashes = {e["sha256"] for e in entries}
+            if len(unique_hashes) > 1:
+                duplicate_keys[k] = [e["id"] for e in entries]
+                continue
+            chosen = entries[0]
+            if not decisions.get(k):
+                assignments[k] = chosen["id"]
+            st = _state(chosen, current_rows.get(k, {}))
+            if st in {"body", "review"}:
+                overrun_keys.append(k)
+        parts = [p for p in (folder or "根目录", group_name, layout, _LANG_LABEL.get(lang, lang)) if p]
+        conflicts = []
+        if missing_keys:
+            conflicts.append(f"缺 {len(missing_keys)} 集（{'、'.join(missing_keys[:5])}{'…' if len(missing_keys) > 5 else ''}），不跨目录填补")
+        if duplicate_keys:
+            conflicts.append(f"{len(duplicate_keys)} 集存在同号多版本/修订冲突（{'、'.join(list(duplicate_keys)[:5])}）")
+        if overrun_keys:
+            conflicts.append(f"{len(overrun_keys)} 集存在时长或对白异常，请确认前核对")
+        groups.append(
+            {
+                "id": token(["pack-group", folder, group_name, layout, lang])[:16],
+                "folder": folder,
+                "group": group_name,
+                "layout": layout,
+                "language": lang,
+                "label": " · ".join(parts),
+                "item_ids": [m["id"] for m in members],
+                "covered_keys": covered_keys,
+                "covered_count": len(covered_keys),
+                "total_targets": len(target_keys),
+                "missing_keys": missing_keys,
+                "duplicate_keys": duplicate_keys,
+                "assignments": assignments,
+                "overrun_keys": overrun_keys,
+                "conflicts": conflicts,
+            }
+        )
+    groups.sort(
+        key=lambda g: (
+            -g["covered_count"],
+            len(g["duplicate_keys"]),
+            {"zh-Hans": 0, "zh": 1, "zh-Hant": 2}.get(g["language"], 3),
+            g["folder"],
+            g["layout"],
+        )
+    )
+    return groups
+
+
 def make_draft(library, collection, name, result):
     items = []
     grouped = defaultdict(list)
@@ -244,11 +502,13 @@ def make_draft(library, collection, name, result):
     targets_by_key = {t["key"]: t for t in collection.get("targets") or ()}
     wanted_seasons = {t.get("season") for t in collection.get("targets") or ()}
     own_bonus = _own_bonus(result["items"], collection)
+    pack_conflict = _pack_version_conflict(library, name, result["items"], collection)
     settled = settled_languages(pool(library.folder, collection), collection["decisions"])
     strict = (collection.get("policy") or {}).get("strict_simplified")
     known = None
     for original in result["items"]:
         item = dict(original)
+        _enrich_item_meta(item, collection.get("work"))
         if purpose(name, titles_of(collection.get("work"))) == "partial":
             item["purpose"] = "partial"
         script = item.get("package_script") or pack_script(name)
@@ -259,6 +519,10 @@ def make_draft(library, collection, name, result):
         item["hint"] = _episode_hint(item, collection)
         item["bonus"] = _is_bonus(item["label"], collection)
         item["review_reason"] = _review_reason(name, item["label"], collection, own_bonus)
+        if pack_conflict and pack_conflict.get("blocking") and not item["bonus"]:
+            item["version_conflict"] = True
+            if not item["review_reason"]:
+                item["review_reason"] = pack_conflict["message"]
         if item["id"] in arc_hints:
             arc_key, arc_reason = arc_hints[item["id"]]
             if arc_key and not item["hint"]:
@@ -349,7 +613,9 @@ def make_draft(library, collection, name, result):
         # 读了整季字幕包却一集都没预选）。
         selected = (
             candidates[0]["id"]
-            if not decisions.get(key) and len({i["sha256"] for i in candidates}) == 1
+            if not (pack_conflict and pack_conflict.get("blocking"))
+            and not decisions.get(key)
+            and len({i["sha256"] for i in candidates}) == 1
             else ""
         )
         rows.append(
@@ -364,6 +630,7 @@ def make_draft(library, collection, name, result):
                 "overruns": _overruns(items, current),
             }
         )
+    groups = _build_groups(items, collection, current_rows, decisions)
     draft = {
         "id": token(
             [collection["id"], name, [(i["id"], i["hint"]) for i in items], decisions]
@@ -371,6 +638,8 @@ def make_draft(library, collection, name, result):
         "name": name,
         "items": items,
         "rows": rows,
+        "groups": groups,
+        **({"pack_conflict": pack_conflict} if pack_conflict else {}),
         "baseline": dict(decisions),
         "issues": result["issues"],
         "confirmed": False,
@@ -451,6 +720,11 @@ def public(draft):
                     "hint",
                     "review_reason",
                     "unavailable",
+                    "folder",
+                    "group",
+                    "layout",
+                    "revision",
+                    "version_conflict",
                 )
             }
             for item in draft["items"]

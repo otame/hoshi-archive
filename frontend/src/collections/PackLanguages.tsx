@@ -47,13 +47,15 @@ export function ItemNote({ item, languages }: { item: Data; languages: Languages
   );
 }
 
-/** 整批处理：按语言选中一组、给没认出语言的一起指定、确认只对上集号的是这一季。 */
-export function PackGroups({ draft, languages, setLanguages, pick, busy }: {
+/** 整批处理：版本冲突提示（H72）、按子目录/版式分组（H73）、按语言选中一组与核对。 */
+export function PackGroups({ draft, languages, setLanguages, pick, pickGroup, busy }: {
   draft: Data;
   languages: Languages;
   setLanguages: (value: Languages) => void;
   /** 把这几份按集号填到各集，其余的集不动。 */
   pick: (items: Data[]) => void;
+  /** H73：选中一个子目录/版式分组，仅填入该组无冲突且未确认的单集。 */
+  pickGroup?: (group: Data) => void;
   busy: boolean;
 }) {
   const items = (draft.items as Data[]).filter((i) => !i.unavailable);
@@ -63,6 +65,8 @@ export function PackGroups({ draft, languages, setLanguages, pick, busy }: {
     (!i.review_reason || (i.needs_language && languages[i.id])));
   const groups = [...new Set(ready.map((i) => spokenOf(i, languages)))].map((code) =>
     [code, ready.filter((i) => spokenOf(i, languages) === code)] as const);
+  const folderGroups = (draft.groups as Data[] | undefined) || [];
+  const packConflict = draft.pack_conflict as Data | undefined;
   const unknown = items.filter((i) => vague(i.language));
   const disputed = items.filter((i) => i.language_conflict);
   const open = regular.filter((i) => i.season_open);
@@ -76,6 +80,62 @@ export function PackGroups({ draft, languages, setLanguages, pick, busy }: {
   ));
   return (
     <div className="pack-groups">
+      {packConflict && (
+        <Notice tone={packConflict.blocking ? "warn" : "info"}>
+          <div>
+            <strong>{packConflict.reissue_year_only ? "检测到再版年份提示" : "检测到作品版本冲突"}：</strong>
+            {packConflict.message}
+          </div>
+          {packConflict.current_work && (
+            <small>
+              当前片单：{packConflict.current_work.title}（{packConflict.current_work.year || "未知年"} ·{" "}
+              {packConflict.current_work.episode_count} 集
+              {packConflict.current_work.first_episode_title
+                ? ` · 首集「${packConflict.current_work.first_episode_title}」`
+                : ""}
+              ）
+            </small>
+          )}
+          {packConflict.competing_works?.length > 0 && (
+            <small>
+              {" · 已有其他版本："}
+              {(packConflict.competing_works as Data[])
+                .map(
+                  (w) =>
+                    `${w.title}（${w.provider.toUpperCase()} ${w.source_id} · ${w.year || "未知年"} · ${w.episode_count} 集${
+                      w.first_episode_title ? ` · 首集「${w.first_episode_title}」` : ""
+                    }）`,
+                )
+                .join("；")}
+            </small>
+          )}
+        </Notice>
+      )}
+      {folderGroups.length > 1 && pickGroup && (
+        <div role="group" aria-label="按子目录与版式分组选择">
+          <p className="muted">
+            字幕包包含 {folderGroups.length} 组不同子目录或版式的候选，可先选定一组再逐集核对（不会覆盖已确认单集，缺集不跨目录填补）：
+          </p>
+          <div className="actions">
+            {folderGroups.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                disabled={busy || !Object.keys(g.assignments || {}).length}
+                onClick={() => pickGroup(g)}
+                title={(g.conflicts || []).join("；") || g.label}
+              >
+                {g.label}（{g.covered_count}/{g.total_targets} 集
+                {g.missing_keys?.length ? ` · 缺 ${g.missing_keys.length}` : ""}
+                {Object.keys(g.duplicate_keys || {}).length
+                  ? ` · 冲突 ${Object.keys(g.duplicate_keys).length}`
+                  : ""}
+                ）
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {(groups.length > 1 || bonus.length > 0) && (
         <div className="inline" role="group" aria-label="按语言整批选择">
           {groups.map(([code, list]) => (

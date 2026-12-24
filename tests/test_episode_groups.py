@@ -407,3 +407,85 @@ def test_collections_keep_the_group_order_and_the_work_page_follows_it(tmp_path)
     assert diff.status_code == 200, diff.text
     moved = {r["from"]: r["to"] for r in diff.json()["changes"]}
     assert (moved["S01E06"], moved["S01E07"], moved["S01E12"]) == ("S01E06", "S02E01", "S02E06")
+
+
+def test_specials_under_group_without_s00_adopt_and_verify_without_switching_order(tmp_path, monkeypatch):
+    """H74：Plex 所选剧集组不含 S00 特别篇时，S00 仍按默认集序识别、可共存且不切换整剧排序。"""
+    import time as time_mod
+
+    from backend.media.publish import order_allowed
+
+    monkeypatch.setattr(plex.sync, "_start_locked", lambda *a, **kw: False)
+    app = create_app(tmp_path, "demo", start_worker=False)
+    lib = app.state.library
+    tv = Path(lib.config()["tv_root"])
+
+    # 正篇 14 集采用不含 S00 的剧集组 WHOLE（连续编排）。
+    work = {"provider": "tmdb", "kind": "tv", "source_id": "900001", "title": "星轨档案", "year": 2023}
+    reg_targets = [{"key": f"S01E{n:02d}", "season": 1, "episode": n, "title": f"第{n}集"} for n in range(1, 15)]
+    sp_targets = [
+        {"key": "S00E01", "season": 0, "episode": 1, "title": "特别篇一", "provider_episode_id": "580243"},
+        {"key": "S00E02", "season": 0, "episode": 2, "title": "特别篇二", "provider_episode_id": "580303"},
+    ]
+    reg = lib.create(work, WHOLE, reg_targets, {"preview": False})
+
+    # 在同一媒体库里先登记正篇的剧集组顺序，再检查 S00（aired）不触发 ORDER_CONFLICT，也不覆盖正篇顺序。
+    order_allowed(lib.folder, tv, reg, claim=True)
+    # Plex 快照中该剧按 WHOLE 分组，且 S00 有两个本地文件（片名缺失为 Episode 1/2）：认领预览与配对保留默认集号并给出提示。
+    s0_dir = tv / "星轨档案" / "S00"
+    s0_dir.mkdir(parents=True)
+    f1 = s0_dir / "星轨档案 - S00E01.mkv"
+    f2 = s0_dir / "星轨档案 - S00E02.mkv"
+    f1.write_bytes(b"v1")
+    f2.write_bytes(b"v2")
+    client = TestClient(app)
+    client.put("/api/settings", json={"plex_url": "http://127.0.0.1:1", "plex_token": "tok"})
+    cfg = lib.config()
+    server = plex._server_id(cfg)
+    cfg_hash = plex.sync._config_hash(cfg)
+    works = [
+        {
+            "kind": "tv",
+            "section_key": "1",
+            "section_title": "Anime",
+            "section_locations": [str(tv)],
+            "ids": ["tmdb:900001"],
+            "titles": ["星轨档案"],
+            "year": "2023",
+            "show_ordering": "tmdb_" + WHOLE.removeprefix("group:"),
+            "seasons": {"0": [1, 2]},
+            "season_ep_meta": {"0": {"1": {"title": "Episode 1"}, "2": {"title": "Episode 2"}}},
+            "episode_ids": {},
+            "rating_key": "700",
+            "season_tiers": {"0": {"1": "bd", "2": "bd"}},
+            "season_reasons": {"0": {"bd": "filename_bd"}},
+            "season_ep_parts": {"0": {"1": [[str(f1), "bd", "filename_bd"]], "2": [[str(f2), "bd", "filename_bd"]]}},
+        }
+    ]
+    now = time_mod.time()
+    with closing(plex._db(lib.folder)) as conn, conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO library(server,updated,attempted,error,counts,works,sections,schema_version,config_hash) VALUES(?,?,?,'',?,?,?,?,?)",
+            (
+                server, now, now,
+                json.dumps({"sections": 1, "works": 1, "episodes": 2}),
+                json.dumps(works, ensure_ascii=False),
+                json.dumps([{"key": "1", "type": "show", "title": "Anime", "locations": [str(tv)]}]),
+                plex.sync.PLEX_SCHEMA_VERSION,
+                cfg_hash,
+            ),
+        )
+    overview = client.get("/api/plex/import", params={"refresh": True}).json()
+    s0_unit = next(u for u in overview["units"] if u["season"] == 0)
+    assert s0_unit["default_order"] == "aired" and s0_unit["plex_order"] == WHOLE
+    assert "不包含特别篇" in s0_unit["specials_group_note"]
+    pairing = client.get("/api/plex/import/pairing", params={"unit_id": s0_unit["id"]}).json()
+    assert pairing["group_has_specials"] is False and pairing["default_order"] == "aired"
+    assert len(pairing["available_keys"]) >= 2 and any(k["title"] for k in pairing["available_keys"])
+
+    # 认领或创建 S00（aired）片单后，不触发 ORDER_CONFLICT，也不要求切换整剧排序。
+    sp = lib.create(work, "aired", sp_targets, {"preview": False})
+    order_allowed(lib.folder, tv, sp, claim=True)
+    assert not lib._order_conflict(sp) and not lib._order_conflict(reg)
+    assert _plex_ordering_compatible({"show_ordering": "tmdb_" + WHOLE.removeprefix("group:")}, "tmdb", "aired", season=0)
+    assert not _plex_ordering_compatible({"show_ordering": "tmdb_" + WHOLE.removeprefix("group:")}, "tmdb", "aired", season=1)

@@ -1,6 +1,50 @@
 {
   "components": {
     "schemas": {
+      "ActivePlanTaskSummary": {
+        "additionalProperties": true,
+        "properties": {
+          "created": {
+            "title": "Created",
+            "type": "number"
+          },
+          "position": {
+            "default": 0,
+            "title": "Position",
+            "type": "integer"
+          },
+          "retry_after": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry After"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "state",
+          "created"
+        ],
+        "title": "ActivePlanTaskSummary",
+        "type": "object"
+      },
       "ActivityEvent": {
         "additionalProperties": true,
         "properties": {
@@ -1654,6 +1698,17 @@
             "title": "Order",
             "type": "string"
           },
+          "organize_progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrganizeProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "下载后整理、分集识别、字幕选择和入库阶段的实时状态"
+          },
           "owner_key": {
             "anyOf": [
               {
@@ -1980,6 +2035,21 @@
               }
             ],
             "title": "Source Tier"
+          },
+          "subtitle_candidates": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/SubtitleCandidate"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "跨多集共享的字幕候选池，各集通过 ref 引用以减少重复传输",
+            "title": "Subtitle Candidates"
           },
           "subtitles_pending": {
             "anyOf": [
@@ -2712,6 +2782,55 @@
           }
         },
         "title": "ConnectionTest",
+        "type": "object"
+      },
+      "CrossTypeHint": {
+        "additionalProperties": true,
+        "properties": {
+          "already_collected": {
+            "default": false,
+            "title": "Already Collected",
+            "type": "boolean"
+          },
+          "episode_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Episode Keys",
+            "type": "array"
+          },
+          "existing_files": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Existing Files",
+            "type": "array"
+          },
+          "hint": {
+            "title": "Hint",
+            "type": "string"
+          },
+          "other_kind": {
+            "enum": [
+              "tv",
+              "movie"
+            ],
+            "title": "Other Kind",
+            "type": "string"
+          },
+          "related_works": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Related Works",
+            "type": "array"
+          }
+        },
+        "required": [
+          "other_kind",
+          "hint"
+        ],
+        "title": "CrossTypeHint",
         "type": "object"
       },
       "DemoTrackingAdvance": {
@@ -5062,6 +5181,50 @@
             "title": "Available Keys",
             "type": "array"
           },
+          "default_order": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Order"
+          },
+          "group_has_specials": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Has Specials"
+          },
+          "ordering_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ordering Note"
+          },
+          "plex_order": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plex Order"
+          },
           "season": {
             "title": "Season",
             "type": "integer"
@@ -6672,6 +6835,49 @@
         "title": "OldExtra",
         "type": "object"
       },
+      "OmittedRelease": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "raw_episodes": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Raw Episodes",
+            "type": "array"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "seasons": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Seasons",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "type",
+          "reason"
+        ],
+        "title": "OmittedRelease",
+        "type": "object"
+      },
       "OpenListConnection": {
         "additionalProperties": true,
         "properties": {
@@ -6741,6 +6947,174 @@
           "message"
         ],
         "title": "OpeningSide",
+        "type": "object"
+      },
+      "OrganizeProgress": {
+        "additionalProperties": true,
+        "description": "H75：分开报告下载、等待整理、识别分集、可选字幕和可入库进度及整理资源占用。",
+        "properties": {
+          "active_plan_task": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActivePlanTaskSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "can_preview": {
+            "default": false,
+            "title": "Can Preview",
+            "type": "boolean"
+          },
+          "held_by_other": {
+            "title": "Held By Other",
+            "type": "boolean"
+          },
+          "holder_action": {
+            "default": "",
+            "title": "Holder Action",
+            "type": "string"
+          },
+          "holder_title": {
+            "default": "",
+            "title": "Holder Title",
+            "type": "string"
+          },
+          "last_progress_at": {
+            "title": "Last Progress At",
+            "type": "string"
+          },
+          "pending_files": {
+            "title": "Pending Files",
+            "type": "integer"
+          },
+          "retry_after": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry After"
+          },
+          "stage": {
+            "enum": [
+              "idle",
+              "downloading",
+              "waiting_organize",
+              "identifying",
+              "selectable_subtitles",
+              "ready_to_archive",
+              "archived"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
+          "stage_label": {
+            "title": "Stage Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage",
+          "stage_label",
+          "last_progress_at",
+          "pending_files",
+          "held_by_other"
+        ],
+        "title": "OrganizeProgress",
+        "type": "object"
+      },
+      "OtherExtractApplyRequest": {
+        "additionalProperties": true,
+        "description": "H69/H70：确认预览并执行跨库转移。",
+        "properties": {
+          "allow_excluded": {
+            "default": false,
+            "description": "是否允许强选被排除的普通附加项（正片章节关联片段始终阻止）",
+            "title": "Allow Excluded",
+            "type": "boolean"
+          },
+          "confirm": {
+            "default": false,
+            "description": "明确确认执行移动",
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "待移动项 [{source_path, target_kind, provider, source_id, target_key, normalize_subtitle_lang}]",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "preview_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "预览返回的校验令牌",
+            "title": "Preview Token"
+          },
+          "unit_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "来源 Plex 认领单位 ID",
+            "title": "Unit Id"
+          }
+        },
+        "title": "OtherExtractApplyRequest",
+        "type": "object"
+      },
+      "OtherExtractPreviewRequest": {
+        "additionalProperties": true,
+        "description": "H69/H70：预览将 Other 目录中的独立电影或独立剧集移入目标库。",
+        "properties": {
+          "allow_excluded": {
+            "default": false,
+            "description": "是否允许强选被排除的普通附加项（正片章节关联片段始终阻止）",
+            "title": "Allow Excluded",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "待移动项 [{source_path, target_kind, provider, source_id, target_key, normalize_subtitle_lang}]",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "unit_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "来源 Plex 认领单位 ID",
+            "title": "Unit Id"
+          }
+        },
+        "title": "OtherExtractPreviewRequest",
         "type": "object"
       },
       "OtherFilm": {
@@ -8296,6 +8670,42 @@
             "title": "Created",
             "type": "number"
           },
+          "held_by_other": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "当前是否有其他任务在占用整理资源",
+            "title": "Held By Other"
+          },
+          "holder_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "正在占用整理资源的作品名",
+            "title": "Holder Title"
+          },
+          "last_progress_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "本单最后一次进展时间",
+            "title": "Last Progress At"
+          },
           "message": {
             "anyOf": [
               {
@@ -8329,6 +8739,18 @@
             ],
             "description": "排在第几个，1 表示正在整理的片单之后就轮到",
             "title": "Position"
+          },
+          "retry_after": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "建议的下次检查秒数",
+            "title": "Retry After"
           },
           "state": {
             "enum": [
@@ -8957,6 +9379,18 @@
             "title": "Count",
             "type": "integer"
           },
+          "default_order": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "默认播出集序标识（aired）",
+            "title": "Default Order"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -8973,6 +9407,18 @@
             "description": "认领成哪种集序：aired，或 Plex 里这部剧选的 TMDB 剧集组 \"group:<剧集组 ID>\"",
             "title": "Order",
             "type": "string"
+          },
+          "plex_order": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Plex 当前为该剧选用的集序或剧集组",
+            "title": "Plex Order"
           },
           "provider": {
             "description": "tmdb 或 tvdb；Plex 条目没有编号时为空",
@@ -9028,6 +9474,18 @@
           "source_id": {
             "title": "Source Id",
             "type": "string"
+          },
+          "specials_group_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Plex 剧集组不含 S00 特别篇时的片名缺失提示",
+            "title": "Specials Group Note"
           },
           "status": {
             "description": "ready 可以认领，exists 片库里已经有，blocked 不能认领",
@@ -9434,6 +9892,21 @@
             "title": "Id",
             "type": "string"
           },
+          "match_fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "影响匹配判断的具体字段",
+            "title": "Match Fields"
+          },
           "match_fragment": {
             "anyOf": [
               {
@@ -9481,6 +9954,18 @@
             },
             "title": "Origins",
             "type": "array"
+          },
+          "pack_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "针对特别篇或原始集号的补充核对说明",
+            "title": "Pack Note"
           },
           "pack_options": {
             "anyOf": [
@@ -9554,6 +10039,33 @@
               }
             ],
             "title": "Raw Episode"
+          },
+          "raw_episodes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "标题解析出的原始集号列表",
+            "title": "Raw Episodes"
+          },
+          "release_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "修订版标记，如 v2 / rev2 / REPACK",
+            "title": "Release Revision"
           },
           "resolution": {
             "anyOf": [
@@ -9694,6 +10206,17 @@
             "title": "Collection Id",
             "type": "string"
           },
+          "cross_type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CrossTypeHint"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "电影与特别篇关联同一故事时的跨类型核对提示"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -9719,6 +10242,21 @@
             ],
             "description": "作品页搜索时，已有片单已下载或正在下载的集",
             "title": "Occupied Keys"
+          },
+          "omitted": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/OmittedRelease"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "被过滤掉的候选及省略原因",
+            "title": "Omitted"
           },
           "sources": {
             "items": {
@@ -14765,6 +15303,18 @@
             ],
             "title": "Format"
           },
+          "has_preview": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "是否可按需拉取预览正文",
+            "title": "Has Preview"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -14793,8 +15343,15 @@
             "title": "Key"
           },
           "label": {
-            "title": "Label",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
           },
           "language": {
             "anyOf": [
@@ -14887,6 +15444,18 @@
             ],
             "description": "dialogue、partial、unknown 等",
             "title": "Purpose"
+          },
+          "ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "指向 report.subtitle_candidates 共享池的候选 ID",
+            "title": "Ref"
           },
           "region": {
             "anyOf": [
@@ -14996,8 +15565,7 @@
           }
         },
         "required": [
-          "id",
-          "label"
+          "id"
         ],
         "title": "SubtitleCandidate",
         "type": "object"
@@ -21563,7 +22131,7 @@
     },
     "/api/collections/{cid}/refresh": {
       "post": {
-        "description": "仅刷新当前这一张片单（不重新认领或建新片单），用于刚认领后立即识别库存文件。",
+        "description": "仅刷新当前这一张片单（不重新认领或建新片单），繁忙时立即返回排队状态，重复提交幂等。",
         "operationId": "refresh_collection_api_collections__cid__refresh_post",
         "parameters": [
           {
@@ -22828,6 +23396,53 @@
           }
         },
         "summary": "Subtitle Timing Frame"
+      }
+    },
+    "/api/collections/{cid}/subtitles/{candidate_id}/preview": {
+      "get": {
+        "description": "H76：展开单条候选字幕时按需读取预览对白，避免在片单和计划响应中重复传输正文。",
+        "operationId": "subtitle_candidate_preview_api_collections__cid__subtitles__candidate_id__preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "candidate_id",
+            "required": true,
+            "schema": {
+              "title": "Candidate Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Subtitle Candidate Preview"
       }
     },
     "/api/collections/{cid}/transfers": {
@@ -24636,6 +25251,119 @@
           }
         },
         "summary": "Job"
+      }
+    },
+    "/api/plex/import/other-videos": {
+      "get": {
+        "description": "H69/H70：扫描剧集或电影 Other 目录中未被 Plex 正篇引用的视频与同名字幕。",
+        "operationId": "other_videos_overview_api_plex_import_other_videos_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "unit_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Unit Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Other Videos Overview"
+      }
+    },
+    "/api/plex/import/other-videos/apply": {
+      "post": {
+        "description": "H69/H70：确认预览后将选中视频与外挂字幕移入目标库，原目录其余文件不变，支持撤销。",
+        "operationId": "other_videos_apply_api_plex_import_other_videos_apply_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OtherExtractApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Other Videos Apply"
+      }
+    },
+    "/api/plex/import/other-videos/preview": {
+      "post": {
+        "description": "H69/H70：只读预览将 Other 中的独立电影或独立剧集移入目标库，含字幕后缀规范提示。",
+        "operationId": "other_videos_preview_api_plex_import_other_videos_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OtherExtractPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Other Videos Preview"
       }
     },
     "/api/plex/import/pairing": {

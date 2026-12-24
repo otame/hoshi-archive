@@ -804,3 +804,23 @@ class SubtitleOnlyJson(JsonBody):
         None, description="纠正写入时的字幕语言标签"
     )
     replace: SkipValidation[bool] = Field(False, description="目标位置已有同名字幕时是否覆盖")
+
+
+class OtherExtractPreviewRequest(JsonBody):
+    """H69/H70：预览将 Other 目录中的独立电影或独立剧集移入目标库。"""
+
+    unit_id: SkipValidation[str | None] = Field(None, description="来源 Plex 认领单位 ID")
+    items: SkipValidation[list[dict[str, Any]]] = Field(
+        default_factory=list,
+        description="待移动项 [{source_path, target_kind, provider, source_id, target_key, normalize_subtitle_lang}]",
+    )
+    allow_excluded: SkipValidation[bool] = Field(
+        False, description="是否允许强选被排除的普通附加项（正片章节关联片段始终阻止）"
+    )
+
+
+class OtherExtractApplyRequest(OtherExtractPreviewRequest):
+    """H69/H70：确认预览并执行跨库转移。"""
+
+    confirm: SkipValidation[bool] = Field(False, description="明确确认执行移动")
+    preview_token: SkipValidation[str | None] = Field(None, description="预览返回的校验令牌")

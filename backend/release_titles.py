@@ -26,6 +26,11 @@ _HARD_TECH = re.compile(
     r"ma10p|ma444)(?![a-z0-9])",
     re.IGNORECASE,
 )
+# 发行修订标记（如 v2 / rev2 / REPACK），与续集数字「2」分开解析。
+_REVISION = re.compile(
+    r"(?<![a-z0-9])(v\d{1,2}|rev[ ._-]?\d{1,2}|repack|proper)(?![a-z0-9])",
+    re.IGNORECASE,
+)
 # 名字后面允许出现、但不算名字的内容。单独的数字不在其中：「作品名 2」是续作。
 _NEUTRAL = re.compile(
     rf"(?<![a-z0-9])s(?:eason[ ._-]*)?\d{{1,2}}(?![a-z0-9])"
@@ -34,6 +39,7 @@ _NEUTRAL = re.compile(
     rf"|\d{{1,3}}\s*[-–~～]\s*\d{{1,3}}"
     rf"|全\s*{NUMERAL}\s*[話话集回]|\b\d{{1,3}}\s+episodes\b"
     rf"|(?<!\d)(?:19|20)\d{{2}}(?!\d)"
+    rf"|(?<![a-z0-9])(?:v\d{{1,2}}|rev[ ._-]?\d{{1,2}}|repack|proper)(?![a-z0-9])"
     rf"|(?<![a-z0-9])(?:tv|bd|dvd|fin|end|batch|the\s+complete\s+series|"
     rf"complete(?:\s+series)?|series)(?![a-z0-9])"
     # 特典只能跟在正片后面（「TV + SP」）；单独写 OVA / SP 的是另一个包。
@@ -72,6 +78,19 @@ LAST = re.compile(r"[后後][篇編编]|(?<![a-z])kou?hen(?![a-z])", re.I)
 
 def plain_text(value):
     return unicodedata.normalize("NFKC", value or "").replace("_", " ")
+
+
+def release_revision(title, work=None):
+    """提取发行修订标记（如 v2 / rev2 / REPACK），与续集数字和片名自有字符分开。"""
+    text = plain_text(title)
+    if work:
+        text = mask_titles(text, titles_of(work))
+    # 去掉片源技术参数里的偶发匹配（如 AV1 不会命中，但先去掉分辨率/编解码段更稳）。
+    match = _REVISION.search(text)
+    if not match:
+        return None
+    token = re.sub(r"[ ._-]+", "", match.group(1)).lower()
+    return token.upper() if token in {"repack", "proper"} else token
 
 
 def parts_in(text):

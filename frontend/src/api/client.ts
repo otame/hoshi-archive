@@ -6,8 +6,11 @@ import type { PackCoverage } from "./types";
 
 /** 出错字段的位置：设置接口 422 时后端可以指明是哪个字段（列表里第几行）、在设置页哪个分区。 */
 export interface ApiErrorMeta {
+  status?: number;
+  retryAfter?: number;
   field?: string;
   fields?: string[];
+  allowedCombinations?: string[][];
   index?: number;
   settings?: { section: string; panel?: string };
   /** 种子里的文件和所选的集对不上时，逐个文件的对应结果。 */
@@ -15,8 +18,11 @@ export interface ApiErrorMeta {
 }
 
 export class ApiError extends Error {
+  readonly status?: number;
+  readonly retryAfter?: number;
   readonly field?: string;
   readonly fields?: string[];
+  readonly allowedCombinations?: string[][];
   readonly index?: number;
   readonly settings?: { section: string; panel?: string };
   readonly coverage?: PackCoverage;
@@ -26,8 +32,11 @@ export class ApiError extends Error {
     meta: ApiErrorMeta = {},
   ) {
     super(message);
+    this.status = meta.status;
+    this.retryAfter = meta.retryAfter;
     this.field = meta.field;
     this.fields = meta.fields;
+    this.allowedCombinations = meta.allowedCombinations;
     this.index = meta.index;
     this.settings = meta.settings;
     this.coverage = meta.coverage;
@@ -58,6 +67,10 @@ function errorMeta(data: Data): ApiErrorMeta {
     };
   const coverage = pick("coverage");
   if (coverage && Array.isArray(coverage.files) && Array.isArray(coverage.missing)) meta.coverage = coverage;
+  const allowed = pick("allowed_combinations");
+  if (Array.isArray(allowed)) {
+    meta.allowedCombinations = allowed.filter(Array.isArray);
+  }
   return meta;
 }
 
@@ -119,8 +132,19 @@ export function fileForm(file: File): FormData {
   form.append("file", file, file.name);
   return form;
 }
+export interface RequestTiming {
+  path: string;
+  networkMs: number;
+  parseMs: number;
+  serverTiming: string;
+}
+
+export const lastRequestTimings: RequestTiming[] = [];
+
 async function send<T>(path: string, init: RequestInit): Promise<T> {
+  const started = performance.now();
   const response = await fetch("/api" + path, init);
+  const fetched = performance.now();
   if (
     response.status === 401 &&
     response.headers.get("X-Hoshi-Auth") === "required"
@@ -128,14 +152,28 @@ async function send<T>(path: string, init: RequestInit): Promise<T> {
     window.dispatchEvent(new Event("hoshi:login-required"));
   }
   const data = await response.json().catch(() => ({}));
+  const parsed = performance.now();
+  lastRequestTimings.push({
+    path,
+    networkMs: Math.round((fetched - started) * 10) / 10,
+    parseMs: Math.round((parsed - fetched) * 10) / 10,
+    serverTiming: response.headers.get("Server-Timing") || "",
+  });
+  if (lastRequestTimings.length > 50) lastRequestTimings.shift();
   if (!response.ok) {
     const detail = data.detail ?? data.message;
+    const rawRetry = Number(response.headers.get("Retry-After") || "");
+    const meta: ApiErrorMeta = {
+      ...(data && typeof data === "object" ? errorMeta(data) : {}),
+      status: response.status,
+      ...(Number.isFinite(rawRetry) && rawRetry > 0 ? { retryAfter: rawRetry } : {}),
+    };
     throw new ApiError(
       formatApiDetail(detail) ?? "请求失败（" + response.status + "）",
       (detail && typeof detail === "object" && !Array.isArray(detail)
         ? detail.code
         : undefined) ?? data.code,
-      data && typeof data === "object" ? errorMeta(data) : {},
+      meta,
     );
   }
   return data;

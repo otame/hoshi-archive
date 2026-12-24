@@ -2258,4 +2258,89 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         arc_mappings=arc_mappings,
     )
     plan["videos"] = listing
+    _deduplicate_candidates(plan)
     return plan
+
+
+def expand_candidate(entry: dict, shared_pool: dict | None) -> dict:
+    """将行内候选引用与共享候选池合并为完整候选对象。"""
+    ref = entry.get("ref")
+    if not ref or not isinstance(shared_pool, dict):
+        return entry
+    base = shared_pool.get(ref)
+    if not isinstance(base, dict):
+        return entry
+    merged = {**base, **{k: v for k, v in entry.items() if k != "ref"}}
+    return merged
+
+
+def _deduplicate_candidates(plan: dict) -> None:
+    """H76：跨多集重复出现的未分集字幕候选只存入共享池一次，各集保留引用与单集差异。
+
+    严格以 ``(id, sha256)`` 识别同一内容，绝不合并同名但内容不同的文件；保留每集原有排序、
+    可选性与已选字幕（``row["subtitle"]``）的完整校验值。
+    """
+    rows = plan.get("rows") or []
+    if len(rows) <= 1:
+        return
+    counts: dict[tuple[str, str], int] = defaultdict(int)
+    id_hashes: dict[str, set[str]] = defaultdict(set)
+    for row in rows:
+        seen_in_row: set[tuple[str, str]] = set()
+        for cand in row.get("candidates") or ():
+            cid = cand.get("id")
+            if not cid or cand.get("source") == "embedded":
+                continue
+            sha = str(cand.get("sha256") or "")
+            key = (cid, sha)
+            id_hashes[cid].add(sha)
+            if key not in seen_in_row:
+                seen_in_row.add(key)
+                counts[key] += 1
+
+    # 仅去重出现在多于 1 集且同一 id 对应唯一内容摘要的候选。
+    shared_keys = {
+        key for key, n in counts.items() if n > 1 and len(id_hashes[key[0]]) == 1
+    }
+    if not shared_keys:
+        return
+
+    # 每集不同的字段（如片长校验结果、同集副本、需手动归属状态）留在行内引用，其余存入共享池。
+    per_row_fields = {
+        "needs_assignment",
+        "trusted",
+        "invalid",
+        "warning",
+        "skipped",
+        "same_as",
+        "copies",
+        "title_conflict",
+        "overrun",
+    }
+    pool: dict[str, dict] = {}
+    for row in rows:
+        new_cands = []
+        for cand in row.get("candidates") or ():
+            cid = cand.get("id")
+            sha = str(cand.get("sha256") or "")
+            if (cid, sha) not in shared_keys:
+                new_cands.append(cand)
+                continue
+            base = pool.get(cid)
+            if base is None:
+                base = {
+                    k: v for k, v in cand.items() if k not in per_row_fields and k != "preview"
+                }
+                if cand.get("preview"):
+                    base["has_preview"] = True
+                pool[cid] = base
+            ref_entry = {"id": cid, "ref": cid}
+            for k, v in cand.items():
+                if k in ("id", "preview"):
+                    continue
+                if k not in base or base[k] != v:
+                    ref_entry[k] = v
+            new_cands.append(ref_entry)
+        row["candidates"] = new_cands
+    if pool:
+        plan["subtitle_candidates"] = pool

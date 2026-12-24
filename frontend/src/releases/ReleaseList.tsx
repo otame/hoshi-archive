@@ -1,4 +1,4 @@
-import { Empty } from "../components/ui";
+import { Empty, Notice } from "../components/ui";
 import type { Data } from "../api/client";
 import type { ReleaseItem } from "../api/types";
 import { bytes } from "../lib/format";
@@ -38,6 +38,7 @@ function ReleaseRow({ item: r, movie, selected, disabled, choose }: {
             {(movie ? movieTypeNames : typeNames)[r.type] || r.type}
           </span>
           {[
+            r.release_revision && `修订版 ${r.release_revision}`,
             r.group,
             r.resolution,
             r.codec,
@@ -58,6 +59,8 @@ function ReleaseRow({ item: r, movie, selected, disabled, choose }: {
           {[
             r.match_reason,
             r.match_fragment && `命中「${r.match_fragment}」`,
+            r.match_fields?.length && r.match_fields.join(" / "),
+            r.pack_note,
             !movie && r.coverage &&
               "预计覆盖 " +
                 r.coverage +
@@ -137,6 +140,16 @@ export function ReleaseList({ result, movie, filter, setFilter, order, setOrder,
   );
   return (
     <>
+    {result.cross_type && (
+      <Notice tone={result.cross_type.already_collected ? "warn" : "info"}>
+        {result.cross_type.hint}
+        {result.cross_type.existing_files?.length > 0 && (
+          <small>
+            {" · 已有文件：" + result.cross_type.existing_files.slice(0, 3).join("；")}
+          </small>
+        )}
+      </Notice>
+    )}
     <div className="sectionline release-tools">
       <h3>
         发行包 <span>{recommended.length}{recommended.length !== candidates.length && ` / ${candidates.length}`}</span>
@@ -236,6 +249,19 @@ export function ReleaseList({ result, movie, filter, setFilter, order, setOrder,
       );
     })}
     <SkippedReleases items={skipped} />
+    {result.omitted?.length > 0 && (
+      <details className="release-fold" key={result.id + ":omitted"}>
+        <summary>已按当前范围过滤（{result.omitted.length}）</summary>
+        <ul className="muted">
+          {(result.omitted as Data[]).map((item) => (
+            <li key={item.id}>
+              <strong>{item.title}</strong> · {item.reason}
+              {item.raw_episodes?.length > 0 && `（原始集号：${item.raw_episodes.join("、")}）`}
+            </li>
+          ))}
+        </ul>
+      </details>
+    )}
     </>
   );
 }

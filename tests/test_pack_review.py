@@ -761,3 +761,132 @@ def test_unreadable_online_pack_keeps_the_previous_preview_and_is_remembered(tmp
     assert [name for name, failure in marked.items() if not failure] == ["第一版.chs.zip", "第二版.chs.zip"]
     second = preview("第二版.chs.zip")
     assert second.status_code == 200 and all(row["selected"] for row in second.json()["rows"])
+
+
+def test_pack_preview_blocks_remake_year_and_count_mismatch_but_allows_reissue_review(tmp_path):
+    """H72：2000 年 12 集老版预览 2019 年 18 集重制版字幕包时阻止预选并列出对照，而蓝光再版年份可人工复核选用。"""
+    app = create_app(tmp_path, "demo", start_worker=False)
+    lib = app.state.library
+    client = TestClient(app)
+
+    work_2000 = {
+        "provider": "tmdb",
+        "kind": "tv",
+        "source_id": "34152",
+        "title": "幻影死神",
+        "original_title": "Boogiepop Phantom",
+        "year": 2000,
+    }
+    work_2019 = {
+        "provider": "tmdb",
+        "kind": "tv",
+        "source_id": "84163",
+        "title": "幻影死神",
+        "original_title": "Boogiepop and Others",
+        "year": 2019,
+    }
+    t12 = [{"key": f"S01E{n:02d}", "season": 1, "episode": n, "title": f"老版第{n}集", "date": "2000-01-05"} for n in range(1, 13)]
+    t18 = [{"key": f"S01E{n:02d}", "season": 1, "episode": n, "title": f"新版第{n}集", "date": "2019-01-04"} for n in range(1, 19)]
+    c2000 = lib.create(work_2000, "aired", t12, {"preview": True})
+    c2019 = lib.create(work_2019, "aired", t18, {"preview": True})
+
+    # 36 份（18 集简繁）文件名均含 2019。
+    srt_sc = "1\n00:00:01,000 --> 00:00:04,000\n简体中文对白测试\n"
+    srt_tc = "1\n00:00:01,000 --> 00:00:04,000\n繁體中文對白測試\n"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for n in range(1, 19):
+            zf.writestr(f"Boogiepop (2019) - {n:02d}.chs.srt", srt_sc)
+            zf.writestr(f"Boogiepop (2019) - {n:02d}.cht.srt", srt_tc)
+    blob = buf.getvalue()
+
+    draft_2000 = client.post(
+        f"/api/collections/{c2000['id']}/subtitle-packs/preview",
+        files={"file": ("Boogiepop.zip", blob, "application/zip")},
+    ).json()
+    assert draft_2000["pack_conflict"]["blocking"] is True
+    assert 2019 in draft_2000["pack_conflict"]["pack_years"]
+    assert draft_2000["pack_conflict"]["pack_episode_count"] == 18
+    assert any(w["source_id"] == "84163" for w in draft_2000["pack_conflict"]["competing_works"])
+    assert all(row["selected"] == "" for row in draft_2000["rows"])
+
+    # 同一份 36 字幕包预览 2019 年 18 集版时正常展示 18 组候选并无版本冲突。
+    draft_2019 = client.post(
+        f"/api/collections/{c2019['id']}/subtitle-packs/preview",
+        files={"file": ("Boogiepop.zip", blob, "application/zip")},
+    ).json()
+    assert not draft_2019.get("pack_conflict")
+    assert all(row["selected"] for row in draft_2019["rows"])
+
+    # 仅含蓝光再版年份（12 集）的样例标为再版年份提示而非阻塞冲突，允许用户复核后选用。
+    reissue = io.BytesIO()
+    with zipfile.ZipFile(reissue, "w") as zf:
+        for n in range(1, 13):
+            zf.writestr(f"Boogiepop [2019 BDRip] - {n:02d}.chs.srt", srt_sc)
+    draft_reissue = client.post(
+        f"/api/collections/{c2000['id']}/subtitle-packs/preview",
+        files={"file": ("Boogiepop_2019_BDRip.zip", reissue.getvalue(), "application/zip")},
+    ).json()
+    assert draft_reissue["pack_conflict"]["reissue_year_only"] is True
+    assert draft_reissue["pack_conflict"]["blocking"] is False
+    chosen = {r["key"]: r["selected"] for r in draft_reissue["rows"] if r["selected"]}
+    assert len(chosen) == 12
+    assert client.post(
+        f"/api/collections/{c2000['id']}/subtitle-packs/confirm",
+        json={"id": draft_reissue["id"], "choices": chosen, "overrides": []},
+    ).status_code == 200
+
+
+def test_series_pack_groups_by_folder_and_layout_with_missing_and_revision_conflicts(tmp_path):
+    """H73：系列包按子目录和版式分组，首集保留多候选不误选；删一集加修订版时分别提示缺集和版本冲突且不跨目录填补。"""
+    app = create_app(tmp_path, "demo", start_worker=False)
+    lib = app.state.library
+    client = TestClient(app)
+    work = {"provider": "tmdb", "kind": "tv", "source_id": "55001", "title": "超时空要塞", "year": 1982}
+    targets = [{"key": f"S01E{n:02d}", "season": 1, "episode": n, "title": f"第{n}集"} for n in range(1, 7)]
+    c = lib.create(work, "aired", targets, {"preview": True})
+
+    def ass_with_res(w, h, line):
+        return (
+            f"[Script Info]\nPlayResX: {w}\nPlayResY: {h}\n\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            f"Dialogue: 0,0:00:01.00,0:00:05.00,Default,,0,0,0,,{line}\n"
+        ).encode()
+
+    # 四个子目录对应初代(960x720)、Zero、II、7；首集同时命中 4 个候选，系统安全留空。
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for n in range(1, 7):
+            zf.writestr(f"Macross_1982/[SubA] Macross [{n:02d}].chs.ass", ass_with_res(960, 720, f"初代第{n}集"))
+            zf.writestr(f"Macross_Zero/[SubB] Macross Zero [{n:02d}].chs.ass", ass_with_res(1920, 1080, f"Zero第{n}集"))
+        zf.writestr("Macross_II/[SubC] Macross II [01].chs.ass", ass_with_res(1440, 1080, "II第1集"))
+        zf.writestr("Macross_7/[SubD] Macross 7 [01].chs.ass", ass_with_res(960, 720, "7第1集"))
+
+    draft = client.post(
+        f"/api/collections/{c['id']}/subtitle-packs/preview",
+        files={"file": ("Macross_Series.zip", buf.getvalue(), "application/zip")},
+    ).json()
+    assert all(r["selected"] == "" for r in draft["rows"])
+    e01_items = [i for i in draft["items"] if i["hint"] == "S01E01"]
+    assert len(e01_items) == 4
+    first_gen = next(g for g in draft["groups"] if g["folder"] == "Macross_1982" and g["layout"] == "960x720")
+    assert first_gen["covered_count"] == 6 and not first_gen["missing_keys"] and not first_gen["duplicate_keys"]
+    assert len(set(first_gen["assignments"].values())) == 6
+
+    # 删除第 4 集并为第 2 集增加 v2 修订版：提示缺 S01E04 与 S01E02 版本冲突，绝不跨目录从 Macross_Zero 填补。
+    buf2 = io.BytesIO()
+    with zipfile.ZipFile(buf2, "w") as zf:
+        for n in (1, 2, 3, 5, 6):
+            zf.writestr(f"Macross_1982/[SubA] Macross [{n:02d}].chs.ass", ass_with_res(960, 720, f"初代第{n}集"))
+        zf.writestr("Macross_1982/[SubA] Macross [02v2].chs.ass", ass_with_res(960, 720, "初代第2集修订版"))
+        for n in range(1, 7):
+            zf.writestr(f"Macross_Zero/[SubB] Macross Zero [{n:02d}].chs.ass", ass_with_res(1920, 1080, f"Zero第{n}集"))
+    draft2 = client.post(
+        f"/api/collections/{c['id']}/subtitle-packs/preview",
+        files={"file": ("Macross_Series_v2.zip", buf2.getvalue(), "application/zip")},
+    ).json()
+    g2 = next(g for g in draft2["groups"] if g["folder"] == "Macross_1982")
+    assert g2["missing_keys"] == ["S01E04"]
+    assert "S01E02" in g2["duplicate_keys"] and len(g2["duplicate_keys"]["S01E02"]) == 2
+    assert "S01E04" not in g2["assignments"] and "S01E02" not in g2["assignments"]
+    assert set(g2["assignments"]) == {"S01E01", "S01E03", "S01E05", "S01E06"}

@@ -66,9 +66,29 @@ class PlanJobs:
                 if self._thread is None and not self._closed:
                     self._thread = threading.Thread(target=self._run, name="plan-jobs", daemon=True)
                     self._thread.start()
+        if self.library.work_status(cid)["held_by_other"]:
+            # 整理资源正被其他任务占用时立即返回任务号，避免无谓阻塞。
+            return job
         if job.started.wait(START_WAIT):
             job.finished.wait(FINISH_WAIT)
         return job
+
+    def active_for(self, cid):
+        with self._lock:
+            job = next(
+                (j for j in self._jobs.values() if j.cid == cid and not j.finished.is_set()), None
+            )
+            if job is None:
+                return None
+            ahead = self._queue.index(job) if job in self._queue else 0
+        state = "running" if job.started.is_set() else "queued"
+        return {
+            "task": job.id,
+            "state": state,
+            "created": job.created,
+            "position": ahead + 1 if state == "queued" else 0,
+            "retry_after": Busy.RETRY_AFTER,
+        }
 
     def find(self, cid, ident):
         with self._lock:
@@ -83,6 +103,14 @@ class PlanJobs:
             ahead = self._queue.index(job) if job in self._queue else 0
         state = "done" if job.finished.is_set() else "running" if job.started.is_set() else "queued"
         found = {"task": job.id, "state": state, "created": job.created}
+        if state in ("queued", "running"):
+            ws = self.library.work_status(job.cid)
+            found["retry_after"] = Busy.RETRY_AFTER
+            found["held_by_other"] = ws["held_by_other"]
+            if ws["held_by_other"] and ws["holder"]:
+                found["holder_title"] = ws["holder"].get("title") or ""
+            if ws["live"].get("last_progress_at"):
+                found["last_progress_at"] = ws["live"]["last_progress_at"]
         if state == "queued":
             found["position"] = ahead + 1
         elif job.error is not None:
@@ -126,7 +154,7 @@ class PlanJobs:
         deadline = time.monotonic() + GIVE_UP
         while True:
             try:
-                return self.library.preview(job.cid, started=job.started.set)
+                return self.library.preview(job.cid, started=job.started.set, timeout=0.5)
             except Busy:
                 if self._closed or time.monotonic() > deadline:
                     raise

@@ -9,7 +9,7 @@ from ..bd_structure import seasons_in
 from ..catalog import metadata
 from ..catalog.common import CatalogError
 from ..release_groups import preferred_name
-from ..release_titles import published_before_airing, year_conflicts
+from ..release_titles import published_before_airing, release_revision, year_conflicts
 from . import demo, release_match, season_pack, u2, web
 from .sources import SOURCES, dmhy_keyword, merge_items, mikan_items, query_source
 from .store import db, dumps, load
@@ -473,6 +473,7 @@ def get(root, config, ident, collection=None):
     targets = (collection or {}).get("targets", [])
     work = (collection or {}).get("work") or {}
     movie = work.get("kind") == "movie"
+    omitted = []
     if is_web and collection:
         for item in found:
             item.update(web.preview(item, collection))
@@ -484,6 +485,7 @@ def get(root, config, ident, collection=None):
                 if match.get("web_role"):
                     item.update(match)
     elif (collection or {}).get("policy", {}).get("season_pack"):
+        kept = []
         for item in found:
             item["pack_status"] = season_pack.status(item["title"], collection)
             # 只覆盖这一季其中一段的包（并进来的续作、分割放送的后半）：写明是哪几集。
@@ -499,7 +501,33 @@ def get(root, config, ident, collection=None):
             if item["pack_status"] == "incompatible" and collection.get("list_partial"):
                 if keys := season_pack.partial_keys(item["title"], collection):
                     item.update(pack_status="partial", partial_keys=keys)
-        found = [item for item in found if item["pack_status"] != "incompatible"]
+            if item["pack_status"] == "incompatible":
+                if raw_eps := season_pack.special_offset_candidate(item["title"], collection):
+                    ep_txt = (
+                        f"{raw_eps[0]:02d}"
+                        if len(raw_eps) == 1
+                        else f"{raw_eps[0]:02d}–{raw_eps[-1]:02d}"
+                    )
+                    item.update(
+                        pack_status="review",
+                        raw_episodes=raw_eps,
+                        pack_note=f"原始集号 {ep_txt}，核对标题与日期后可指定偏移或手动映射",
+                    )
+            if item["pack_status"] == "incompatible":
+                detail = season_pack.omission_detail(item["title"], collection)
+                omitted.append(
+                    {
+                        "id": item["id"],
+                        "title": item["title"],
+                        "type": item.get("type", "unknown"),
+                        "reason": detail["reason"],
+                        "raw_episodes": detail["raw_episodes"],
+                        "seasons": detail["seasons"],
+                    }
+                )
+            else:
+                kept.append(item)
+        found = kept
 
     def estimated_coverage(i):
         if not targets or movie:
@@ -560,6 +588,11 @@ def get(root, config, ident, collection=None):
             item["match_level"], item["match_reason"] = level, reason
             if fragment:
                 item["match_fragment"] = fragment
+            if rev := release_revision(item["title"], work):
+                item["release_revision"] = rev
+            fields = matcher.match_fields(item)
+            if fields:
+                item["match_fields"] = fields
         item["estimated_targets"] = estimated_coverage(item)
         item["preference_matches"] = [
             label
@@ -611,13 +644,123 @@ def get(root, config, ident, collection=None):
         }
         for r in rows
     ]
-    return {
+    result = {
         "id": ident,
         "target": "web" if is_web else "bd",
         "collection_id": search["collection"],
         "items": found,
         "sources": states,
         "status": "searching" if any(r["busy"] for r in rows) else "done",
+    }
+    if omitted:
+        result["omitted"] = omitted[:50]
+    if cross := _cross_type_hint(root, config, collection):
+        result["cross_type"] = cross
+    return result
+
+
+def _part_path(part):
+    if isinstance(part, str):
+        return part
+    if isinstance(part, (list, tuple)) and part and isinstance(part[0], str):
+        return part[0]
+    return ""
+
+
+def _cross_type_hint(root, config, collection):
+    """H66：当电影与特别篇（S00）对应同一故事时，汇总另一类型已有归档与 Plex 文件。"""
+    if not collection:
+        return None
+    work = collection.get("work") or {}
+    kind = work.get("kind")
+    targets = collection.get("targets") or []
+    target_seasons = {t.get("season") for t in targets}
+    if kind != "movie" and target_seasons != {0}:
+        return None
+    from .. import plex
+    from ..bd_structure import fold_title
+
+    names = {
+        fold_title(n)
+        for n in (
+            work.get("title"),
+            work.get("original_title"),
+            work.get("english_title"),
+            *(work.get("aliases") or ()),
+            *(t.get("title") for t in targets if t.get("title")),
+        )
+        if isinstance(n, str) and len(fold_title(n)) >= 2
+    }
+    if not names:
+        return None
+    years = set()
+    if work.get("year"):
+        years.add(str(work["year"])[:4])
+    for t in targets:
+        if d := str(t.get("date") or t.get("air_date") or "")[:4]:
+            if d.isdecimal():
+                years.add(d)
+
+    try:
+        status, plex_works = plex.snapshot(root, config, with_works=True)
+    except Exception:
+        return None
+    if status.get("state") != "ready" or not plex_works:
+        return None
+    other_kind = "tv" if kind == "movie" else "movie"
+    related_works = []
+    existing_files = []
+    episode_keys = []
+    for pw in plex_works:
+        if pw.get("kind") != other_kind:
+            continue
+        if other_kind == "movie":
+            pw_names = {fold_title(t) for t in (pw.get("titles") or ()) if t}
+            pw_year = str(pw.get("year") or "")[:4]
+            if (pw_names & names) and (not years or not pw_year or pw_year in years):
+                title = (pw.get("titles") or [""])[0]
+                if title and title not in related_works:
+                    related_works.append(title)
+                for p in pw.get("movie_parts") or ():
+                    fp = _part_path(p)
+                    if fp and fp not in existing_files:
+                        existing_files.append(fp)
+        else:
+            s0_meta = (pw.get("season_ep_meta") or {}).get("0") or {}
+            s0_parts = (pw.get("season_ep_parts") or {}).get("0") or {}
+            for ep_str, meta in s0_meta.items():
+                ep_title = fold_title(meta.get("title") or "")
+                ep_year = str(meta.get("date") or "")[:4]
+                if not ep_title or ep_title not in names:
+                    continue
+                if years and ep_year and ep_year not in years:
+                    continue
+                key = f"S00E{int(ep_str):02d}"
+                if key not in episode_keys:
+                    episode_keys.append(key)
+                show_name = (pw.get("titles") or [""])[0]
+                if show_name and show_name not in related_works:
+                    related_works.append(show_name)
+                for p in s0_parts.get(ep_str) or ():
+                    fp = _part_path(p)
+                    if fp and fp not in existing_files:
+                        existing_files.append(fp)
+    if not related_works and not existing_files:
+        return None
+    label = "特别篇" if other_kind == "tv" else "电影"
+    ep_txt = f"（{'、'.join(episode_keys)}）" if episode_keys else ""
+    hint = (
+        f"同一故事在{label}库中已收录{ep_txt}，请先核对已有文件再决定是否另行下载"
+        if existing_files
+        else f"可同时核对{label}条目下的检索结果，确认后只选择一个归档位置"
+    )
+    return {
+        "other_kind": other_kind,
+        "related_works": related_works[:5],
+        "episode_keys": episode_keys,
+        "existing_files": existing_files[:20],
+        "already_collected": bool(existing_files),
+        "hint": hint,
     }
 
 

@@ -737,7 +737,7 @@ export interface paths {
         put?: never;
         /**
          * Refresh Collection
-         * @description 仅刷新当前这一张片单（不重新认领或建新片单），用于刚认领后立即识别库存文件。
+         * @description 仅刷新当前这一张片单（不重新认领或建新片单），繁忙时立即返回排队状态，重复提交幂等。
          */
         post: operations["refresh_collection_api_collections__cid__refresh_post"];
         delete?: never;
@@ -1033,6 +1033,26 @@ export interface paths {
          * @description 视频在某个时间的画面，用来对照字幕。
          */
         get: operations["subtitle_timing_frame_api_collections__cid__subtitle_timing_frame_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/collections/{cid}/subtitles/{candidate_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Subtitle Candidate Preview
+         * @description H76：展开单条候选字幕时按需读取预览对白，避免在片单和计划响应中重复传输正文。
+         */
+        get: operations["subtitle_candidate_preview_api_collections__cid__subtitles__candidate_id__preview_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1500,6 +1520,66 @@ export interface paths {
         get: operations["job_api_plex_import_job_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plex/import/other-videos": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Other Videos Overview
+         * @description H69/H70：扫描剧集或电影 Other 目录中未被 Plex 正篇引用的视频与同名字幕。
+         */
+        get: operations["other_videos_overview_api_plex_import_other_videos_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plex/import/other-videos/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Other Videos Apply
+         * @description H69/H70：确认预览后将选中视频与外挂字幕移入目标库，原目录其余文件不变，支持撤销。
+         */
+        post: operations["other_videos_apply_api_plex_import_other_videos_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plex/import/other-videos/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Other Videos Preview
+         * @description H69/H70：只读预览将 Other 中的独立电影或独立剧集移入目标库，含字幕后缀规范提示。
+         */
+        post: operations["other_videos_preview_api_plex_import_other_videos_preview_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2374,6 +2454,27 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ActivePlanTaskSummary */
+        ActivePlanTaskSummary: {
+            /** Created */
+            created: number;
+            /**
+             * Position
+             * @default 0
+             */
+            position?: number;
+            /** Retry After */
+            retry_after?: number | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "queued" | "running";
+            /** Task */
+            task: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** ActivityEvent */
         ActivityEvent: {
             /** Attention */
@@ -3179,6 +3280,8 @@ export interface components {
              * @description aired、dvd 或 "group:<剧集组 ID>"（TMDB 剧集组）
              */
             order: string;
+            /** @description 下载后整理、分集识别、字幕选择和入库阶段的实时状态 */
+            organize_progress?: components["schemas"]["OrganizeProgress"] | null;
             /** Owner Key */
             owner_key?: string | null;
             /** Policy */
@@ -3264,6 +3367,13 @@ export interface components {
             source_cleanup?: components["schemas"]["SourceCleanup"] | null;
             /** Source Tier */
             source_tier?: ("bd" | "web" | "mixed" | "unknown") | null;
+            /**
+             * Subtitle Candidates
+             * @description 跨多集共享的字幕候选池，各集通过 ref 引用以减少重复传输
+             */
+            subtitle_candidates?: {
+                [key: string]: components["schemas"]["SubtitleCandidate"];
+            } | null;
             /** Subtitles Pending */
             subtitles_pending?: string[] | null;
             /** Transfers */
@@ -3574,6 +3684,29 @@ export interface components {
              * @description plex、bangumi、proxy、qb、u2、prowlarr、nyaa、dmhy、mikan、tmdb、tvdb，或 download_root、tv_root、movie_root、tracking_root、font_root 目录
              */
             service?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** CrossTypeHint */
+        CrossTypeHint: {
+            /**
+             * Already Collected
+             * @default false
+             */
+            already_collected?: boolean;
+            /** Episode Keys */
+            episode_keys?: string[];
+            /** Existing Files */
+            existing_files?: string[];
+            /** Hint */
+            hint: string;
+            /**
+             * Other Kind
+             * @enum {string}
+             */
+            other_kind: "tv" | "movie";
+            /** Related Works */
+            related_works?: string[];
         } & {
             [key: string]: unknown;
         };
@@ -4673,6 +4806,14 @@ export interface components {
         InventoryPairingOverview: {
             /** Available Keys */
             available_keys: components["schemas"]["PairingAvailableKey"][];
+            /** Default Order */
+            default_order?: string | null;
+            /** Group Has Specials */
+            group_has_specials?: boolean | null;
+            /** Ordering Note */
+            ordering_note?: string | null;
+            /** Plex Order */
+            plex_order?: string | null;
             /** Season */
             season: number;
             /** Subtitles */
@@ -5367,6 +5508,23 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** OmittedRelease */
+        OmittedRelease: {
+            /** Id */
+            id: string;
+            /** Raw Episodes */
+            raw_episodes?: number[];
+            /** Reason */
+            reason: string;
+            /** Seasons */
+            seasons?: number[];
+            /** Title */
+            title: string;
+            /** Type */
+            type: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** OpenListConnection */
         OpenListConnection: {
             /**
@@ -5413,6 +5571,108 @@ export interface components {
              * @description 读不出对白时的说明
              */
             message: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * OrganizeProgress
+         * @description H75：分开报告下载、等待整理、识别分集、可选字幕和可入库进度及整理资源占用。
+         */
+        OrganizeProgress: {
+            active_plan_task?: components["schemas"]["ActivePlanTaskSummary"] | null;
+            /**
+             * Can Preview
+             * @default false
+             */
+            can_preview?: boolean;
+            /** Held By Other */
+            held_by_other: boolean;
+            /**
+             * Holder Action
+             * @default
+             */
+            holder_action?: string;
+            /**
+             * Holder Title
+             * @default
+             */
+            holder_title?: string;
+            /** Last Progress At */
+            last_progress_at: string;
+            /** Pending Files */
+            pending_files: number;
+            /** Retry After */
+            retry_after?: number | null;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "idle" | "downloading" | "waiting_organize" | "identifying" | "selectable_subtitles" | "ready_to_archive" | "archived";
+            /** Stage Label */
+            stage_label: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * OtherExtractApplyRequest
+         * @description H69/H70：确认预览并执行跨库转移。
+         */
+        OtherExtractApplyRequest: {
+            /**
+             * Allow Excluded
+             * @description 是否允许强选被排除的普通附加项（正片章节关联片段始终阻止）
+             * @default false
+             */
+            allow_excluded?: boolean;
+            /**
+             * Confirm
+             * @description 明确确认执行移动
+             * @default false
+             */
+            confirm?: boolean;
+            /**
+             * Items
+             * @description 待移动项 [{source_path, target_kind, provider, source_id, target_key, normalize_subtitle_lang}]
+             */
+            items?: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Preview Token
+             * @description 预览返回的校验令牌
+             */
+            preview_token?: string | null;
+            /**
+             * Unit Id
+             * @description 来源 Plex 认领单位 ID
+             */
+            unit_id?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * OtherExtractPreviewRequest
+         * @description H69/H70：预览将 Other 目录中的独立电影或独立剧集移入目标库。
+         */
+        OtherExtractPreviewRequest: {
+            /**
+             * Allow Excluded
+             * @description 是否允许强选被排除的普通附加项（正片章节关联片段始终阻止）
+             * @default false
+             */
+            allow_excluded?: boolean;
+            /**
+             * Items
+             * @description 待移动项 [{source_path, target_kind, provider, source_id, target_key, normalize_subtitle_lang}]
+             */
+            items?: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Unit Id
+             * @description 来源 Plex 认领单位 ID
+             */
+            unit_id?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -6129,6 +6389,21 @@ export interface components {
             /** Created */
             created: number;
             /**
+             * Held By Other
+             * @description 当前是否有其他任务在占用整理资源
+             */
+            held_by_other?: boolean | null;
+            /**
+             * Holder Title
+             * @description 正在占用整理资源的作品名
+             */
+            holder_title?: string | null;
+            /**
+             * Last Progress At
+             * @description 本单最后一次进展时间
+             */
+            last_progress_at?: string | null;
+            /**
              * Message
              * @description 失败的原因
              */
@@ -6139,6 +6414,11 @@ export interface components {
              * @description 排在第几个，1 表示正在整理的片单之后就轮到
              */
             position?: number | null;
+            /**
+             * Retry After
+             * @description 建议的下次检查秒数
+             */
+            retry_after?: number | null;
             /**
              * State
              * @enum {string}
@@ -6423,6 +6703,11 @@ export interface components {
              * @description Plex 里这一季有几集；电影为 1
              */
             count: number;
+            /**
+             * Default Order
+             * @description 默认播出集序标识（aired）
+             */
+            default_order?: string | null;
             /** Id */
             id: string;
             /**
@@ -6435,6 +6720,11 @@ export interface components {
              * @description 认领成哪种集序：aired，或 Plex 里这部剧选的 TMDB 剧集组 "group:<剧集组 ID>"
              */
             order: string;
+            /**
+             * Plex Order
+             * @description Plex 当前为该剧选用的集序或剧集组
+             */
+            plex_order?: string | null;
             /**
              * Provider
              * @description tmdb 或 tvdb；Plex 条目没有编号时为空
@@ -6469,6 +6759,11 @@ export interface components {
             section_title: string;
             /** Source Id */
             source_id: string;
+            /**
+             * Specials Group Note
+             * @description Plex 剧集组不含 S00 特别篇时的片名缺失提示
+             */
+            specials_group_note?: string | null;
             /**
              * Status
              * @description ready 可以认领，exists 片库里已经有，blocked 不能认领
@@ -6628,6 +6923,11 @@ export interface components {
             /** Id */
             id: string;
             /**
+             * Match Fields
+             * @description 影响匹配判断的具体字段
+             */
+            match_fields?: string[] | null;
+            /**
              * Match Fragment
              * @description 标题中实际命中的作品名片段
              */
@@ -6641,6 +6941,11 @@ export interface components {
             match_reason?: string | null;
             /** Origins */
             origins: components["schemas"]["ReleaseOrigin"][];
+            /**
+             * Pack Note
+             * @description 针对特别篇或原始集号的补充核对说明
+             */
+            pack_note?: string | null;
             /**
              * Pack Options
              * @description 本地编号的合集可按偏移选择的分段
@@ -6658,6 +6963,16 @@ export interface components {
             published?: string | null;
             /** Raw Episode */
             raw_episode?: number | null;
+            /**
+             * Raw Episodes
+             * @description 标题解析出的原始集号列表
+             */
+            raw_episodes?: number[] | null;
+            /**
+             * Release Revision
+             * @description 修订版标记，如 v2 / rev2 / REPACK
+             */
+            release_revision?: string | null;
             /** Resolution */
             resolution?: string | null;
             /** Revision */
@@ -6696,6 +7011,8 @@ export interface components {
         ReleaseSearch: {
             /** Collection Id */
             collection_id: string;
+            /** @description 电影与特别篇关联同一故事时的跨类型核对提示 */
+            cross_type?: components["schemas"]["CrossTypeHint"] | null;
             /** Id */
             id: string;
             /** Items */
@@ -6705,6 +7022,11 @@ export interface components {
              * @description 作品页搜索时，已有片单已下载或正在下载的集
              */
             occupied_keys?: string[] | null;
+            /**
+             * Omitted
+             * @description 被过滤掉的候选及省略原因
+             */
+            omitted?: components["schemas"]["OmittedRelease"][] | null;
             /** Sources */
             sources: components["schemas"]["ReleaseSource"][];
             /** Status */
@@ -8525,6 +8847,11 @@ export interface components {
             end?: number | null;
             /** Format */
             format?: string | null;
+            /**
+             * Has Preview
+             * @description 是否可按需拉取预览正文
+             */
+            has_preview?: boolean | null;
             /** Id */
             id: string;
             /**
@@ -8535,7 +8862,7 @@ export interface components {
             /** Key */
             key?: string | null;
             /** Label */
-            label: string;
+            label?: string | null;
             /** Language */
             language?: string | string[] | null;
             /**
@@ -8568,6 +8895,11 @@ export interface components {
              * @description dialogue、partial、unknown 等
              */
             purpose?: string | null;
+            /**
+             * Ref
+             * @description 指向 report.subtitle_candidates 共享池的候选 ID
+             */
+            ref?: string | null;
             /**
              * Region
              * @description 名称里写明的地区版本，例如香港
@@ -12899,6 +13231,38 @@ export interface operations {
             };
         };
     };
+    subtitle_candidate_preview_api_collections__cid__subtitles__candidate_id__preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+                candidate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     show_transfers_api_collections__cid__transfers_get: {
         parameters: {
             query?: never;
@@ -13948,6 +14312,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlexImportJob"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    other_videos_overview_api_plex_import_other_videos_get: {
+        parameters: {
+            query: {
+                unit_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    other_videos_apply_api_plex_import_other_videos_apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OtherExtractApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    other_videos_preview_api_plex_import_other_videos_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OtherExtractPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

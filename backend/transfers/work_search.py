@@ -37,7 +37,13 @@ def start(library, body):
     selected = resolve(library, body, archive=True)
     config = {**library.config(), "data_dir": library.folder}
     owner = "draft-" + uuid.uuid4().hex
-    context = with_parts(library.folder, config, {**selected, "id": owner})
+    target_seasons = {t.get("season") for t in selected.get("targets") or []}
+    list_partial = selected.get("work", {}).get("kind") == "tv" and target_seasons == {0}
+    context = with_parts(
+        library.folder,
+        config,
+        {**selected, "id": owner, **({"list_partial": True} if list_partial else {})},
+    )
     existing = existing_order(library, selected) if body.get("target") == "web" else None
     if existing:
         web.require_archive(existing, config)
@@ -48,7 +54,11 @@ def start(library, body):
     with db(library.folder, config["mode"]) as conn:
         conn.execute(
             "INSERT INTO work_search_scopes VALUES(?,?,?)",
-            (owner, dumps({k: v for k, v in context.items() if k != "id"}), time.time()),
+            (
+                owner,
+                dumps({k: v for k, v in context.items() if k not in {"id", "list_partial"}}),
+                time.time(),
+            ),
         )
     return result
 
@@ -123,10 +133,11 @@ def entry(library, cid):
 
 def existing_order(library, selected):
     """同一选集已有的片单。请求先预览而那张片单自动入库时，也加到它上面，不另建一张。"""
-    found = library.find_equivalent(**selected)
-    if not found and selected["policy"].get("preview"):
+    clean = {k: v for k, v in selected.items() if k != "list_partial"}
+    found = library.find_equivalent(**clean)
+    if not found and clean["policy"].get("preview"):
         found = library.find_equivalent(
-            **{**selected, "policy": {**selected["policy"], "preview": False}}
+            **{**clean, "policy": {**clean["policy"], "preview": False}}
         )
     return found
 
@@ -148,9 +159,39 @@ def with_policy(selected, body):
 def download(library, sid, body):
     config = library.config()
     root = library.folder
+    disallowed = [k for k in ("subtitle_assumption", "magnet", "torrent_base64") if body.get(k)]
+    if disallowed:
+        raise TransferError(
+            "INVALID_INPUT",
+            f"作品片源下载接口不支持同时传入 {'、'.join(disallowed)}；请仅传 release_id、origin_id 与可选的分集范围",
+            400,
+            meta={
+                "fields": disallowed,
+                "allowed_combinations": [
+                    ["release_id", "origin_id"],
+                    ["release_id", "origin_id", "target_keys", "episode_offset", "files"],
+                ],
+            },
+        )
     release, origin = body.get("release_id"), body.get("origin_id")
-    if not all(isinstance(v, str) and 0 < len(v) <= 128 for v in (release, origin)):
-        raise TransferError("INVALID_INPUT", "请选择发行包及下载来源")
+    missing = [
+        name
+        for name, val in (("release_id", release), ("origin_id", origin))
+        if not (isinstance(val, str) and 0 < len(val) <= 128)
+    ]
+    if missing:
+        raise TransferError(
+            "INVALID_INPUT",
+            f"缺少必填字段 {'、'.join(missing)}，请选择发行包及下载来源",
+            400,
+            meta={
+                "fields": missing,
+                "allowed_combinations": [
+                    ["release_id", "origin_id"],
+                    ["release_id", "origin_id", "target_keys", "episode_offset", "files"],
+                ],
+            },
+        )
     owner = owner_id(root, config, sid)
     if not owner.startswith("draft-"):
         raise TransferError("NOT_FOUND", "作品片源搜索已失效，请重新搜索", 404)
@@ -177,17 +218,26 @@ def download(library, sid, body):
     scope = _scope(body)
     if "selected" not in season_pack.requested(context, scope):
         season_pack.require(item["title"], context)
+    explicit_key = body.get("idempotency_key")
+    if isinstance(explicit_key, str) and 0 < len(explicit_key.strip()) <= 128:
+        idem = explicit_key.strip()
+    else:
+        idem = (
+            "scoped:" + digest(dumps([release, origin, scope]))
+            if scope
+            else f"release:{release}:{origin}"
+        )
+        if body.get("downloader") == "115":
+            idem += ":115"
     payload = {
         "release_id": release,
         "origin_id": origin,
-        "idempotency_key": "scoped:" + digest(dumps([release, origin, scope])) if scope
-        else f"release:{release}:{origin}",
+        "idempotency_key": idem,
         "confirm_season_pack": confirmed is True,
         **scope,
     }
     if body.get("downloader") == "115":
         payload["downloader"] = "115"
-        payload["idempotency_key"] += ":115"
     collection = existing_order(library, selected)
     prepared = None
     if not collection:

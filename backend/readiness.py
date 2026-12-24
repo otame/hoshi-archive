@@ -101,6 +101,11 @@ def describe(collection, *, activity=None, by_id=None, watch=None, machine="", w
     }
     tracking = _tracking(collection)
     on_its_way = _on_its_way(collection, activity)
+    dp = collection.get("download_progress") or {}
+    finished_download = bool(
+        int(dp.get("finished") or 0) > 0
+        or any(t.get("status") == "ready" for t in (report.get("transfers") or ()))
+    )
 
     episodes = []
     holds = Counter()
@@ -131,6 +136,9 @@ def describe(collection, *, activity=None, by_id=None, watch=None, machine="", w
             stage = "organizing"
         elif on_its_way(target.get("key")):
             stage = "downloading"
+        elif finished_download and not rows:
+            # H75：下载已完成但后台尚未识别出逐集报告时，不标为「等待下载」，标为等待整理。
+            stage = "organizing"
         else:
             stage = "library" if holder is not None and not tracking else "waiting"
         seen = ((watch or {}).get(holder.get("rating_key") or "") or {}).get(slot) if holder else None
