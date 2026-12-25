@@ -10,10 +10,11 @@ export const watchFilters: [WatchFilter, string][] = [
   ["watched", "已看完"],
 ];
 
-export type SourceFilter = "all" | "bd" | "web" | "unknown";
+export type SourceFilter = "all" | "bd" | "dvd" | "web" | "unknown";
 export const sourceFilters: [SourceFilter, string][] = [
   ["all", "全部片源"],
   ["bd", TIER_LABELS.bd],
+  ["dvd", TIER_LABELS.dvd],
   ["web", TIER_LABELS.web],
   ["unknown", TIER_LABELS.unknown],
 ];
@@ -26,6 +27,7 @@ export function matchesSourceFilter(c: CollectionBase, key: SourceFilter): boole
   if (key === "all") return true;
   const tier = sourceTierOf(c);
   if (key === "bd") return tier === "bd" || tier === "mixed";
+  if (key === "dvd") return tier === "dvd";
   if (key === "web") return tier === "web" || tier === "mixed";
   return tier === "unknown" || tier === null;
 }

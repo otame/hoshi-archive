@@ -469,7 +469,7 @@ def get(root, config, ident, collection=None):
     plans = load(search["queries"])
     is_web = isinstance(plans, dict) and plans.get("_target") == "web"
     found = merge_items([x for r in rows for x in load(r["items"])])
-    priorities = {"bdrip": 0, "remux": 1, "unknown": 2, "disc": 3, "web": 4, "cam": 5, "audio": 6}
+    priorities = {"bdrip": 0, "remux": 1, "unknown": 2, "disc": 3, "dvd": 4, "web": 5, "cam": 6, "audio": 7}
     targets = (collection or {}).get("targets", [])
     work = (collection or {}).get("work") or {}
     movie = work.get("kind") == "movie"

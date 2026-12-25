@@ -611,7 +611,7 @@ def _plex_token(raw):
 
 
 def _plex_section_tiers(raw_section_tiers):
-    """校验 Plex 媒体库片源规则，只保留明确指定为 bd / web 的媒体库。"""
+    """校验 Plex 媒体库片源规则，只保留明确指定为 bd / dvd / web 的媒体库。"""
     if not isinstance(raw_section_tiers, dict):
         raise SettingsError("Plex 媒体库片源规则需要是键值对映射", "plex_section_tiers")
     clean_section_tiers = {}
@@ -619,11 +619,11 @@ def _plex_section_tiers(raw_section_tiers):
         if not isinstance(sec_key, str) or not sec_key.strip().isdecimal():
             raise SettingsError("Plex 媒体库标识无效", "plex_section_tiers")
         if not isinstance(sec_tier, str):
-            raise SettingsError("Plex 媒体库片源仅支持 auto、bd 或 web", "plex_section_tiers")
+            raise SettingsError("Plex 媒体库片源仅支持 auto、bd、dvd 或 web", "plex_section_tiers")
         normalized_tier = sec_tier.strip().lower()
-        if normalized_tier not in {"auto", "bd", "web"}:
-            raise SettingsError("Plex 媒体库片源仅支持 auto、bd 或 web", "plex_section_tiers")
-        if normalized_tier in {"bd", "web"}:
+        if normalized_tier not in {"auto", "bd", "dvd", "web"}:
+            raise SettingsError("Plex 媒体库片源仅支持 auto、bd、dvd 或 web", "plex_section_tiers")
+        if normalized_tier in {"bd", "dvd", "web"}:
             clean_section_tiers[sec_key.strip()] = normalized_tier
     return clean_section_tiers
 

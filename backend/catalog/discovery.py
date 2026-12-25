@@ -426,7 +426,7 @@ _LIFECYCLE_PRIORITY = {
     "collecting": 2,
     "archived": 3,
 }
-_SOURCE_TIER_FILTERS = ("all", "bd", "web", "unknown", "none")
+_SOURCE_TIER_FILTERS = ("all", "bd", "dvd", "web", "unknown", "none")
 
 
 def _today(library=None) -> date:
@@ -450,7 +450,7 @@ def get_source_overrides(root, ns: str, subject_ids) -> dict[int, str]:
                 [ns, *chunk],
             ):
                 tier = str(row["tier"] or "").strip().lower()
-                if tier in {"bd", "web"}:
+                if tier in {"bd", "dvd", "web"}:
                     found[int(row["subject"])] = tier
     return found
 
@@ -594,8 +594,8 @@ def set_source_override(
     if not isinstance(subject_id, int) or not 1 <= subject_id <= 999_999_999_999:
         raise CatalogError("条目 ID 无效", 422)
     clean_tier = str(tier or "").strip().lower()
-    if clean_tier not in {"auto", "bd", "web"}:
-        raise CatalogError("片源标注仅支持 auto、bd 或 web", 422)
+    if clean_tier not in {"auto", "bd", "dvd", "web"}:
+        raise CatalogError("片源标注仅支持 auto、bd、dvd 或 web", 422)
     card = subject(root, config, subject_id)
     ns = namespace(config)
     changed = False
@@ -634,7 +634,7 @@ def set_source_override(
     # Pin returned override view consistently to this write in case of concurrent PUTs.
     written_override = None if clean_tier == "auto" else clean_tier
     state["library_source_override"] = written_override
-    if state["in_library"] and written_override in {"bd", "web"}:
+    if state["in_library"] and written_override in {"bd", "dvd", "web"}:
         state["library_source"] = written_override
         state["library_source_reason"] = "manual"
         state["library_source_count"] = None
@@ -1023,8 +1023,8 @@ def _plex_slot_candidates(slot, plex: _PlexEvidence) -> list:
         return plex.slot_files[slot]
     if slot in plex.slot_tiers:
         p_t = plex.slot_tiers[slot]
-        p_r = plex.reason if p_t in {"bd", "web"} and plex.reason else (
-            f"filename_{p_t}" if p_t in {"bd", "web"} else "unknown"
+        p_r = plex.reason if p_t in {"bd", "dvd", "web"} and plex.reason else (
+            f"filename_{p_t}" if p_t in {"bd", "dvd", "web"} else "unknown"
         )
         return [("", p_t, p_r)]
     return []
@@ -1051,7 +1051,7 @@ def _proven_source_count(library_source, library_source_reason, merged_slots, lo
     """Per-source episode count, exposed only when every in-library episode is proven to match."""
     # Never pair the Plex total count with a local tier.
     total_in_library = max(len(merged_slots), plex.count, local.published_count)
-    if library_source not in {"bd", "web"} or library_source_reason == "manual":
+    if library_source not in {"bd", "dvd", "web"} or library_source_reason == "manual":
         return None
     if merged_slots:
         proven = sum(1 for t, _ in merged_slots.values() if t == library_source)
@@ -1090,12 +1090,12 @@ def _card_library_entry(
     )
     reasons = list(merged_slots.values())
     reasons.extend((tier, "app_ledger") for tier in local.fallback_tiers)
-    if not merged_slots and plex.tier in {"bd", "web", "mixed"}:
+    if not merged_slots and plex.tier in {"bd", "dvd", "web", "mixed"}:
         reasons.append((plex.tier, plex.reason or f"filename_{plex.tier}"))
     auto_source, auto_reason = inventory.source_from_evidence(reasons, in_library)
 
     manual_override = evidence.overrides.get(card.get("subject_id"))
-    if in_library and manual_override in {"bd", "web"}:
+    if in_library and manual_override in {"bd", "dvd", "web"}:
         library_source = manual_override
         library_source_reason = "manual"
     else:
@@ -1173,6 +1173,8 @@ def _matches_source_tier(card, source_tier):
     src = card.get("library_source")
     if source_tier == "bd":
         return src in {"bd", "mixed"}
+    if source_tier == "dvd":
+        return src == "dvd"
     if source_tier == "web":
         return src in {"web", "mixed"}
     if source_tier == "unknown":

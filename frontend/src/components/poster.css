@@ -155,8 +155,8 @@
 }
 
 /* ---- 海报上的角标，首页和片库共用：右上角的片源胶囊，右下角的观看进度 ----
-   片源胶囊：BD / WEB / BD/WEB，片单页和作品页也用它，未知时是灰的。
-   只说片源，不再带对勾；位置由各页自己摆。BD 深邃钴蓝，WEB 清透青碧，混合用蓝琥珀双色。 */
+   片源胶囊：BD / DVD / WEB / BD/WEB，片单页和作品页也用它，未知时是灰的。
+   只说片源，不再带对勾；位置由各页自己摆。BD 深邃钴蓝，DVD 温润靛紫，WEB 清透青碧，混合用蓝琥珀双色。 */
 .source-pill {
   display: inline-flex;
   align-items: center;
@@ -181,6 +181,11 @@
   color: #eef5ff;
   background: linear-gradient(135deg, #1d4ed8 0%, #2563eb 100%);
   border-color: rgba(147, 197, 253, 0.64);
+}
+.source-pill-dvd {
+  color: #f5f3ff;
+  background: linear-gradient(135deg, rgba(91, 33, 182, 0.94) 0%, rgba(109, 40, 217, 0.94) 100%);
+  border-color: rgba(196, 181, 253, 0.62);
 }
 .source-pill-web {
   color: #ffffff;

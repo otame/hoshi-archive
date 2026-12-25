@@ -33,6 +33,7 @@ export const sorts = [
 export const sourceTiers: Record<string, string> = {
   all: "全部",
   bd: TIER_LABELS.bd,
+  dvd: TIER_LABELS.dvd,
   web: TIER_LABELS.web,
   unknown: TIER_LABELS.unknown,
   none: "未入库",

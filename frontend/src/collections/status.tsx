@@ -173,7 +173,7 @@ export function StatusPill({ collection: c }: { collection: CollectionBase }) {
 
 export function sourceTierOf(c: CollectionBase): SourceTier | null {
   const raw = "source_tier" in c ? c.source_tier : c.report?.source_tier;
-  if (raw === "bd" || raw === "web" || raw === "mixed" || raw === "unknown") {
+  if (raw === "bd" || raw === "dvd" || raw === "web" || raw === "mixed" || raw === "unknown") {
     return raw;
   }
   return null;

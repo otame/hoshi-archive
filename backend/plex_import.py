@@ -76,7 +76,7 @@ POLICY = {
 }
 # 旧版布局的季目录：命名整理（layout_migration）会搬动里面登记过的文件。
 _LEGACY_SEASON = re.compile(r"Season \d+", re.IGNORECASE)
-_TIER_LABELS = {"bd": "bdrip", "web": "web"}
+_TIER_LABELS = {"bd": "bdrip", "dvd": "dvd", "web": "web"}
 
 
 def _provider_ids(work):

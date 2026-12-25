@@ -264,7 +264,7 @@ def relink_candidates(
     for _, (cand_path, via_plex) in sorted(candidates_map.items(), key=lambda kv: str(kv[1][0])):
         summary = _probe_video_summary(cand_path, config)
         tier = classify_source_text(str(cand_path), roots=[str(root)])
-        tier_label = {"bd": "bdrip", "web": "web"}.get(tier, old_tier or "unknown")
+        tier_label = {"bd": "bdrip", "dvd": "dvd", "web": "web"}.get(tier, old_tier or "unknown")
         has_embedded_zh = any(
             lang.startswith("zh") for lang in summary["subtitle_languages"]
         )

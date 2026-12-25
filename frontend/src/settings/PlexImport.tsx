@@ -20,7 +20,7 @@ import type {
 // 支持按作品分页、优先返回带更新时间的最近快照、刷新时单列进度与各阶段耗时，
 // 以及错季改号预览（H43）和特别篇视频/字幕分开改名配对与整组撤销（H44）。
 
-const TIER_LABELS: Record<string, string> = { bd: "BD", web: "WEB", mixed: "BD+WEB" };
+const TIER_LABELS: Record<string, string> = { bd: "BD", dvd: "DVD", web: "WEB", mixed: "BD+WEB" };
 
 function unitName(unit: { title: string; season: number | null }) {
   if (unit.season === 0) return `${unit.title} · 特别篇（S00）`;

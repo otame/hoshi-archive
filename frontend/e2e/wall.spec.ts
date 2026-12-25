@@ -1008,8 +1008,8 @@ test("片库在同一列表展示追更、下载、整理和已就绪作品，�
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
-test("作品详情页展示片源识别依据并支持手动切换 自动 / BD / WEB", async ({ page }) => {
-  let override: "bd" | "web" | null = null;
+test("作品详情页展示片源识别依据并支持手动切换 自动 / BD / DVD / WEB", async ({ page }) => {
+  let override: "bd" | "dvd" | "web" | null = null;
   const buildState = () => ({
     subject_id: 3301,
     in_library: true,
@@ -1050,6 +1050,11 @@ test("作品详情页展示片源识别依据并支持手动切换 自动 / BD /
   await expect(bar.locator(".source-pill")).toHaveText("BD");
   await expect(bar).toContainText("手动指定");
   await expect(bar).toContainText("自动识别：WEB");
+
+  await switcher.getByRole("button", { name: "DVD" }).click();
+  await expect(bar.locator(".source-pill")).toHaveText("DVD");
+  await expect(bar.locator(".source-pill")).toHaveClass(/source-pill-dvd/);
+  await expect(bar).toContainText("手动指定");
 
   await switcher.getByRole("button", { name: "自动" }).click();
   await expect(bar.locator(".source-pill")).toHaveText("WEB");

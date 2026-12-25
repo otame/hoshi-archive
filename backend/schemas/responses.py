@@ -12,7 +12,7 @@ from pydantic import Field
 from .base import SettingsLocation, SettingsTarget, Shape
 from .requests import FeedType, PathMapping, TrackingRules
 
-SourceTier = Literal["bd", "web", "mixed", "unknown"]
+SourceTier = Literal["bd", "dvd", "web", "mixed", "unknown"]
 
 # ---- 设置 ----
 
@@ -29,7 +29,7 @@ class SettingsView(Shape):
     release_group: str
     qb_url: str
     plex_url: str
-    plex_section_tiers: dict[str, str] = Field(description="Plex 媒体库 ID → bd / web")
+    plex_section_tiers: dict[str, str] = Field(description="Plex 媒体库 ID → bd / dvd / web")
     plex_tracking_root: str
     plex_web_url: str
     plex_scan: bool
@@ -1950,7 +1950,7 @@ class WallCard(Shape):
     plex_source_reason: str | None = None
     library_source: SourceTier | None = None
     library_source_auto: SourceTier | None = None
-    library_source_override: Literal["bd", "web"] | None = None
+    library_source_override: Literal["bd", "dvd", "web"] | None = None
     library_source_reason: str | None = None
     library_source_count: int | None = None
     archive_badge: ArchiveBadge | None = None

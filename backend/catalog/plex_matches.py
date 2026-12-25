@@ -386,7 +386,7 @@ def _section_tier(work, section_tiers):
     if not sec_key:
         return None
     val = section_tiers.get(sec_key)
-    return val if val in ("bd", "web") else None
+    return val if val in ("bd", "dvd", "web") else None
 
 
 def _legacy_work_slot_tier_reason(work, slot):
@@ -394,8 +394,8 @@ def _legacy_work_slot_tier_reason(work, slot):
     if slot == "movie":
         tier = normalize_source_tier(work.get("source_tier"))
         reason = str(work.get("source_reason") or "")
-        if not reason or (tier in {"bd", "web"} and reason == "unknown"):
-            reason = f"filename_{tier}" if tier in {"bd", "web"} else tier
+        if not reason or (tier in {"bd", "dvd", "web"} and reason == "unknown"):
+            reason = f"filename_{tier}" if tier in {"bd", "dvd", "web"} else tier
         return tier, reason
     season, ep = slot
     tier = "unknown"
@@ -407,7 +407,7 @@ def _legacy_work_slot_tier_reason(work, slot):
     reason = "unknown"
     if tier == "mixed":
         reason = "mixed"
-    elif tier in {"bd", "web"}:
+    elif tier in {"bd", "dvd", "web"}:
         season_reasons = work.get("season_reasons")
         if isinstance(season_reasons, dict):
             per_reason = season_reasons.get(str(season))
@@ -459,7 +459,7 @@ def _work_slot_observations(work, slot, section_tiers=None) -> list[dict]:
             cfile = plex.canonical_path(str(item[0] or ""))
             auto_tier = normalize_source_tier(item[1])
             auto_reason = str(item[2] or "unknown")
-            if auto_tier in {"bd", "web"} and (not auto_reason or auto_reason == "unknown"):
+            if auto_tier in {"bd", "dvd", "web"} and (not auto_reason or auto_reason == "unknown"):
                 auto_reason = f"filename_{auto_tier}"
             file_key = cfile or f"virtual:{id(work)}:{slot}:{idx}"
             obs.append(
@@ -505,7 +505,7 @@ def _resolve_single_file_obs(file_obs: list[dict]) -> tuple[str, str, str]:
     known_autos = [
         (o["auto_tier"], o["auto_reason"])
         for o in file_obs
-        if o["auto_tier"] in {"bd", "web", "mixed"}
+        if o["auto_tier"] in {"bd", "dvd", "web", "mixed"}
     ]
     if known_autos:
         best_auto_tier, best_auto_reason = min(
@@ -514,7 +514,7 @@ def _resolve_single_file_obs(file_obs: list[dict]) -> tuple[str, str, str]:
     else:
         best_auto_tier, best_auto_reason = "unknown", "unknown"
 
-    sec_overrides = [o for o in file_obs if o["sec_tier"] in {"bd", "web"}]
+    sec_overrides = [o for o in file_obs if o["sec_tier"] in {"bd", "dvd", "web"}]
     if sec_overrides:
         unique_tiers = {o["sec_tier"] for o in sec_overrides}
         if len(unique_tiers) == 1:
@@ -531,7 +531,7 @@ def _resolve_single_file_obs(file_obs: list[dict]) -> tuple[str, str, str]:
             most_specific,
             key=lambda o: (
                 int(o["sec_key"]) if o["sec_key"].isdecimal() else 999999,
-                0 if o["sec_tier"] == "bd" else 1,
+                {"bd": 0, "dvd": 1, "web": 2}.get(o["sec_tier"], 9),
             ),
         )
         return canon_file, chosen["sec_tier"], "plex_section"
@@ -554,7 +554,7 @@ def _resolve_slot_observations(
     slot_tier = summarize_tier([t for _, t, _ in resolved_files]) or "unknown"
     if slot_tier == "mixed":
         slot_reason = "mixed"
-    elif slot_tier in {"bd", "web"}:
+    elif slot_tier in {"bd", "dvd", "web"}:
         matching_reasons = [
             r for _, t, r in resolved_files if t == slot_tier and r and r != "unknown"
         ]
@@ -573,7 +573,7 @@ def _summarize_plex_reason(slot_reasons, summary_tier):
         return None
     if summary_tier == "mixed":
         return "mixed"
-    if summary_tier not in {"bd", "web"}:
+    if summary_tier not in {"bd", "dvd", "web"}:
         return "unknown"
     matching = [
         r for t, r in slot_reasons if t == summary_tier and r and r != "unknown"
@@ -1227,7 +1227,7 @@ def annotate(root, config, cards, activity=None):
                 stier, sreason, resolved_files = _resolve_slot_observations(obs_list)
                 slot_tiers[slot] = stier
                 slot_files[slot] = resolved_files
-                if stier in {"bd", "web", "mixed"} and sreason:
+                if stier in {"bd", "dvd", "web", "mixed"} and sreason:
                     slot_reasons.append((stier, sreason))
 
             summary_tier = summarize_tier(slot_tiers.values()) if slot_tiers else None

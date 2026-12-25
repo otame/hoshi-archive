@@ -496,7 +496,7 @@ def _option_tier(item, roots):
     rel_text = item.get("relative") or ""
     release_text = (item["asset"] or {}).get("release") or ""
     if _names_dvd(item, roots):
-        return "unknown"
+        return "dvd"
     file_source = classify_source_text(path, roots=roots, explicit_only=True)
     if file_source == "unknown" and rel_text:
         file_source = classify_source_text(rel_text, explicit_only=True)
@@ -516,8 +516,8 @@ def _option_tier(item, roots):
             file_source = classify_source_text(rel_text, explicit_only=False)
         if file_source == "unknown" and release_text:
             file_source = classify_source_text(release_text, explicit_only=False)
-        if file_source in {"bd", "web"}:
-            return "bdrip" if file_source == "bd" else "web"
+        if file_source in {"bd", "dvd", "web"}:
+            return "bdrip" if file_source == "bd" else file_source
     return asset_tier
 
 
@@ -538,22 +538,22 @@ def _resolved_installed_tier(installed, previous, roots, transfer_meta):
     tr = transfer_meta.get(tid) if tid else None
     if tr:
         tr_tier = str(tr.get("tier") or "unknown").lower()
-        if tr_tier in {"tv", "web", "bdrip", "remux"}:
+        if tr_tier in {"tv", "dvd", "web", "bdrip", "remux"}:
             return tr_tier
         if tr.get("title"):
             texts.append(str(tr["title"]))
     if any(is_dvd_source(text, roots=roots) for text in texts):
-        return "unknown"
+        return "dvd"
     for explicit_only in (True, False):
         for text in texts:
             found = classify_source_text(text, roots=roots, explicit_only=explicit_only)
-            if found in {"bd", "web"}:
-                return "bdrip" if found == "bd" else "web"
+            if found in {"bd", "dvd", "web"}:
+                return "bdrip" if found == "bd" else found
     group = str((installed or {}).get("release_group") or "").strip()
     if group:
         found = classify_source_text(f"[{group}]", explicit_only=False)
-        if found in {"bd", "web"}:
-            return "bdrip" if found == "bd" else "web"
+        if found in {"bd", "dvd", "web"}:
+            return "bdrip" if found == "bd" else found
     return "unknown"
 
 

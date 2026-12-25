@@ -179,7 +179,10 @@ export function PlexSectionRules({
       {sections.length > 0 ? (
         <ul className="plex-section-list">
           {sections.map((sec) => {
-            const current = tiers[sec.key] === "bd" || tiers[sec.key] === "web" ? tiers[sec.key] : "auto";
+            const current =
+              tiers[sec.key] === "bd" || tiers[sec.key] === "dvd" || tiers[sec.key] === "web"
+                ? tiers[sec.key]
+                : "auto";
             return (
               <li key={sec.key} className="plex-section-row">
                 <div className="plex-section-meta">
@@ -202,6 +205,7 @@ export function PlexSectionRules({
                 >
                   <option value="auto">自动识别</option>
                   <option value="bd">默认 BD（压制源）</option>
+                  <option value="dvd">默认 DVD（影碟源）</option>
                   <option value="web">默认 WEB（网源）</option>
                 </select>
               </li>

@@ -348,7 +348,7 @@
   height: 12px;
   margin: 7px 0 6px;
 }
-/* 搜索结果封面左下角的入库胶囊：配色就是 poster.css 里首页和片库的片源胶囊（BD / WEB / BD/WEB），
+/* 搜索结果封面左下角的入库胶囊：配色就是 poster.css 里首页和片库的片源胶囊（BD / DVD / WEB / BD/WEB），
    这里只管放在左下角、前面加一个对勾；片源未知的只留对勾。 */
 .result-cover .library-check {
   position: absolute;
@@ -371,6 +371,9 @@
 }
 .result-cover .library-check-bd .icon {
   color: #93c5fd;
+}
+.result-cover .library-check-dvd .icon {
+  color: #c4b5fd;
 }
 .result-cover .library-check-web .icon {
   color: #5eead4;

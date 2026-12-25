@@ -461,7 +461,7 @@ def set_favorite(
 
 
 class SourceTierOverride(BaseModel):
-    tier: Literal["auto", "bd", "web"]
+    tier: Literal["auto", "bd", "dvd", "web"]
 
 
 @router.put("/discovery/{subject_id}/source-tier")

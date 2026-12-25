@@ -16,6 +16,7 @@ export const typeNames: Record<string, string> = {
   bdrip: "BDRip",
   remux: "BD Remux",
   disc: "原盘",
+  dvd: "DVD",
   web: "WEB / TV",
   cam: "影院拍摄",
   audio: "原声 / 音乐",
