@@ -1,6 +1,5 @@
 """Match Bangumi subjects against the last complete Plex inventory before pagination."""
 
-import hashlib
 import json
 import logging
 import re
@@ -12,8 +11,14 @@ from queue import Queue
 from .. import plex
 from ..media.ledger import normalize_source_tier, summarize_tier
 from . import matching, metadata
-from .common import CatalogError, compact, db_at, fold, namespace
-from .scopes import episode_keys, subject_matches, target_groups
+from .common import CatalogError, db_at, fold, namespace
+from .scopes import (
+    _cached_tmdb_episodes,
+    _credential_hash,
+    episode_keys,
+    subject_matches,
+    target_groups,
+)
 
 log = logging.getLogger(__name__)
 
@@ -74,23 +79,6 @@ def _warm_tmdb_episodes(config, tmdb_ids):
             thread = threading.Thread(target=_warm_work, daemon=True, name="tmdb-episodes")
             thread.start()
             _warm_threads.append(thread)
-
-
-def _cached_tmdb_episodes(conn, cred_hash: str, tmdb_id: str) -> tuple[list | None, float]:
-    """TMDB's aired episode rows for a series as last cached, and when (zero network)."""
-    row = conn.execute(
-        "SELECT value, updated FROM metadata_cache WHERE namespace=? AND cache_key=?",
-        (cred_hash, compact(["episodes", "tmdb", "tv", str(tmdb_id), "aired"])),
-    ).fetchone()
-    if not row:
-        return None, 0.0
-    try:
-        episodes = json.loads(row["value"])
-    except (ValueError, TypeError):
-        return None, 0.0
-    if not isinstance(episodes, list):
-        return None, 0.0
-    return episodes, float(row["updated"] or 0)
 
 
 def _guid_bridge(work, episodes, season: int, start, end) -> dict:
@@ -873,16 +861,6 @@ def _cached_tmdb_cour_range(
     return None
 
 
-def _credential_hash(config) -> str:
-    if not isinstance(config, dict):
-        return ""
-    return hashlib.sha256(
-        compact(
-            [config.get(k) for k in ("tmdb_token", "tvdb_key", "tvdb_pin")]
-        ).encode()
-    ).hexdigest()[:24]
-
-
 def _resolve_unbounded_season_range(
     conn,
     ns: str,
@@ -981,7 +959,7 @@ def annotate(root, config, cards, activity=None):
         matching._update_background(root, config)
     peer_starts: dict[tuple[str, int], list[int]] = defaultdict(list)
     with db_at(root) as conn:
-        matches = subject_matches(conn, ns, [row["subject_id"] for row in cards])
+        matches = subject_matches(conn, config, cards)
         if ns == "live":
             for sid, targets in matches.targets.items():
                 for t in matches.originals.get(sid, targets):
@@ -1111,6 +1089,8 @@ def annotate(root, config, cards, activity=None):
                                 peer_starts=peer_starts,
                             )
                             if not allowed:
+                                # 有了集表才能核实它是不是并进了别的季，没有就取回来供下次用。
+                                tmdb_episodes(str(target["id"]))
                                 continue
                         if work["kind"] != "movie":
                             begins(season_val, eff_start)

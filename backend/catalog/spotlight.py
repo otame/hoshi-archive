@@ -24,7 +24,7 @@ def subject_works(root, config, cards):
     """Bangumi subject → the metadata work it belongs to, where that is known."""
     ids = [card["subject_id"] for card in cards]
     with db_at(root) as con:
-        matches = subject_matches(con, namespace(config), ids)
+        matches = subject_matches(con, config, cards)
     works, seasons = {}, {}
     for subject in ids:
         if confirmed := matches.confirmed.get(subject):

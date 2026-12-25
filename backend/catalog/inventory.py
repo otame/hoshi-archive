@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ..db import readonly_library
 from ..storage import json_dict, json_optional
-from .common import db_at, namespace
+from .common import db_at
 from .scopes import subject_matches
 
 
@@ -151,9 +151,8 @@ def checked_slots(checked):
 
 def card_episode_scopes(root, config, cards):
     """Resolve per-subject verified works, orderings, and episode scopes for scope trimming."""
-    ns = namespace(config or {"mode": "demo"})
     with db_at(root) as conn:
-        matches = subject_matches(conn, ns, [card["subject_id"] for card in cards])
+        matches = subject_matches(conn, config or {"mode": "demo"}, cards)
 
     scopes = {}
     for card in cards:

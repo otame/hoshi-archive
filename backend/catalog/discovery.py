@@ -841,10 +841,11 @@ def _index_collection_headers(headers) -> _CollectionIndex:
     for row in headers:
         work = json_dict(row["work"])
         meta = _collection_meta(row, work)
+        bound_sid = inventory.parse_subject_link(row["link_source"])
+        meta["bound"] = bound_sid is not None
         meta_by_cid[meta["id"]] = meta
         for ident in inventory.work_identities(work):
             by_work.setdefault((meta["work_kind"], ident), []).append(meta)
-        bound_sid = inventory.parse_subject_link(row["link_source"])
         if bound_sid is not None:
             # Explicitly bound collections NEVER leak via title/year fallback to other subjects.
             by_subject.setdefault(bound_sid, []).append(meta)
@@ -872,6 +873,32 @@ def _fallback_candidates(card: dict, year_str: str, unbound_by_key: dict) -> dic
 
 
 def _match_card_collections(card: dict, scope, index: _CollectionIndex) -> list:
+    """Collections a card may claim: its own first, else those of the same work covering its episodes."""
+    return _own_collections(card, scope, index) or _covering_collections(card, scope, index)
+
+
+def _covering_collections(card: dict, scope, index: _CollectionIndex) -> list:
+    """同一作品里收了这个条目那几集的片单，哪怕绑在作品的另一季上。
+
+    元数据站把几季并成一季时，一张片单就覆盖了几个 Bangumi 条目，却只能绑一个。只在条目的
+    集段明确时才认，且之后只统计这一段（``_scoped_collection_view``）。绑了别的条目、又正好
+    只收这几集的片单归那个条目，不算覆盖了几季。
+    """
+    if not scope or not scope.get("restricted"):
+        return []
+    kind = "movie" if card.get("type") == "Movie" else "tv"
+    found = {}
+    for provider, _, work_id, _ in scope["works"]:
+        for meta in index.by_work.get((kind, f"{provider}:{work_id}"), ()):
+            if meta["work_order_identity"] not in scope["works"]:
+                continue
+            covered = sum(inventory.slot_in_scope(slot, scope) for slot in meta["target_slots"])
+            if covered and (not meta["bound"] or covered < len(meta["target_slots"])):
+                found[meta["id"]] = meta
+    return [(meta, False) for meta in found.values()]
+
+
+def _own_collections(card: dict, scope, index: _CollectionIndex) -> list:
     """Bound collections first, then unambiguous title/year matches that touch the card's scope."""
     sid = card.get("subject_id")
     matches = []
@@ -974,10 +1001,9 @@ def _collection_badge(meta: dict, view: _ScopedCollection, scope, reports_by_cid
         return None
     report = reports_by_cid.get(meta["id"]) or {}
     raw_prog = report.get("progress")
-    if view.trimmed and scope and scope.get("slots"):
-        total_targets = sum(
-            1 for slot in meta["target_slots"] if inventory.slot_in_scope(slot, scope)
-        )
+    in_scope = sum(inventory.slot_in_scope(slot, scope) for slot in meta["target_slots"])
+    if view.trimmed and (scope.get("slots") or in_scope < len(meta["target_slots"])):
+        total_targets = in_scope
     else:
         total_targets = (
             int(raw_prog.get("total", meta["target_count"]))

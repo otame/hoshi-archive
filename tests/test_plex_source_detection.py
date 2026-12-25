@@ -1039,6 +1039,7 @@ def test_p1_2_direct_bound_whole_season_detaches_and_trims_to_cour_scope(tmp_pat
 def test_p1_3_live_split_cour_community_and_title_fallback_isolation(tmp_path, monkeypatch):
     """Live whole-season community mappings and title fallback do not merge two cours into BD/WEB."""
     from backend.catalog import matching as matching_mod
+    from backend.catalog import plex_matches
     from backend.catalog.common import compact
     from backend.catalog.plex_matches import _credential_hash, annotate
 
@@ -1122,6 +1123,22 @@ def test_p1_3_live_split_cour_community_and_title_fallback_isolation(tmp_path, m
     assert by_sid2[88001]["plex_source_tier"] == "bd"
     assert by_sid2[88002]["plex_source_tier"] == "web"
     assert by_sid2[88002]["plex_count"] == 12
+
+    # A mapping that calls Cour 2 "season 2", which TMDB does not have, lands on the same episodes;
+    # until the episode list is cached it stays unmatched and asks for that list.
+    warmed = []
+    monkeypatch.setattr(plex_matches, "_warm_tmdb_episodes", lambda config, ids: warmed.extend(ids))
+    with db_at(tmp_path) as conn:
+        for sid, tmdb_id in ((88003, 777001), (88004, 777002)):
+            conn.execute(
+                "INSERT OR REPLACE INTO community VALUES(?,?)",
+                (sid, json.dumps({"targets": [{"type": "tv", "id": tmdb_id, "season": 2}]})),
+            )
+    work["ids"].append("tmdb:777002")
+    _, renamed = annotate(tmp_path, cfg, [{**cour2, "subject_id": sid} for sid in (88003, 88004)])
+    assert [(c["plex_source_tier"], c["plex_count"]) for c in renamed] == [("web", 12), (None, 0)]
+    assert renamed[0]["_plex_starts"] == {1: 13}
+    assert "777002" in warmed
 
     # Title fallback on unmapped subject with episode_count=12 -> trims to 1..12 (BD, not mixed)
     title_card = {
