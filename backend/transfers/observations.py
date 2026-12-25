@@ -216,7 +216,7 @@ def sync(worker):
     if pending:
         worker.owner.commands.wake_event.set()
     states = {status for status, *_ in results.values()}
-    if states & {"submitting", "metadata", "paused_remote"}:
+    if states & {"submitting", "metadata"} or (pending and "paused_remote" in states):
         return 2, changed
     # 只剩保种的任务时放慢。等着停种、出错或还在下载的照常每 5 秒看一次。
     seeding = states == {"ready"} and not (pending or stopping or errors)

@@ -347,3 +347,28 @@ def test_turning_the_setting_off_leaves_plex_alone(tmp_path, monkeypatch):
         publish_one_episode(client)
         time.sleep(0.5)
         assert state["refreshes"] == []
+
+
+def test_burst_scan_requests_coalesce_followup_syncs(tmp_path, monkeypatch):
+    """连续入库多次触发 request_scan 时合并为唯一一组跟进同步，不叠开多线程风暴。"""
+    monkeypatch.setattr(plex.scan, "_scan_debounce", 0.05)
+    monkeypatch.setattr(plex.scan, "_scan_followups", (0.12, 0.12))
+    scans, syncs = [], []
+    monkeypatch.setattr(plex.scan, "known_mounts", lambda root, cfg: [])
+    monkeypatch.setattr(
+        plex.scan,
+        "scan_folders",
+        lambda cfg, folders, mounts=(): (scans.append(tuple(folders)) or True, "ok"),
+    )
+    monkeypatch.setattr(plex.scan, "request_sync", lambda root, cfg, act=None: syncs.append(1))
+    cfg = {**config(), "plex_url": "http://plex.test:32400", "plex_token": "tok"}
+
+    # 第一次扫描完成后，在跟进同步尚未到期前再次入库，旧一轮跟进同步应被重置。
+    plex.request_scan(tmp_path, cfg, ["/data/TV Shows/ShowA"])
+    wait(lambda: len(scans) == 1, timeout=5)
+    plex.request_scan(tmp_path, cfg, ["/data/TV Shows/ShowB"])
+    wait(lambda: len(scans) == 2, timeout=5)
+    wait(lambda: len(syncs) == 2, timeout=5)
+    time.sleep(0.2)
+    assert scans == [("/data/TV Shows/ShowA",), ("/data/TV Shows/ShowB",)]
+    assert len(syncs) == 2

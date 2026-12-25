@@ -94,6 +94,8 @@ class Downloads:
     def wake(self):
         for worker in self.services:
             worker.wake_event.set()
+        if self.cloud_worker is not None:
+            self.cloud_worker.wake_event.set()
         self.library.download_events.wake_event.set()
 
     def step(self):

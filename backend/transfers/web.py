@@ -495,7 +495,12 @@ def _submit(library, context, body, choices):
             ]
         cid = collection["id"]
         library.set_web_subtitles(cid, assumption)
-        library.wake(cid)
+        if not collection.get("report", {}).get("rows") and all(
+            t.get("status") not in {"ready", "waiting_files"} for t in tasks
+        ):
+            library.downloads.wake()
+        else:
+            library.wake(cid)
     return {"collection_id": cid, "transfers": tasks, "entry": work_search.entry(library, cid)}
 
 

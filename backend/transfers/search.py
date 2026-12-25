@@ -453,19 +453,23 @@ def start(root, config, collection, body):
 
 
 def get(root, config, ident, collection=None):
+    cutoff = int(time.time()) - 180
     with db(root, config.get("mode")) as conn:
-        conn.execute(
-            "UPDATE results SET busy=0,has_more=1,status='interrupted',message='搜索已中断，可重试此来源' WHERE search_id=? AND busy>0 AND busy<?",
-            (ident, int(time.time()) - 180),
-        )
-        # Read per-source queries and completion state in the transaction opened by the update.
-        # Enrichment can replace a legacy title while other sources finish in parallel.
         search = conn.execute("SELECT * FROM searches WHERE id=?", (ident,)).fetchone()
         if not search:
             raise TransferError("NOT_FOUND", "搜索记录不存在", 404)
         rows = conn.execute(
             "SELECT * FROM results WHERE search_id=? ORDER BY source", (ident,)
         ).fetchall()
+        if any(r["busy"] > 0 and r["busy"] < cutoff for r in rows):
+            conn.execute(
+                "UPDATE results SET busy=0,has_more=1,status='interrupted',message='搜索已中断，可重试此来源' WHERE search_id=? AND busy>0 AND busy<?",
+                (ident, cutoff),
+            )
+            search = conn.execute("SELECT * FROM searches WHERE id=?", (ident,)).fetchone()
+            rows = conn.execute(
+                "SELECT * FROM results WHERE search_id=? ORDER BY source", (ident,)
+            ).fetchall()
     plans = load(search["queries"])
     is_web = isinstance(plans, dict) and plans.get("_target") == "web"
     found = merge_items([x for r in rows for x in load(r["items"])])

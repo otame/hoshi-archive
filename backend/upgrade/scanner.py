@@ -166,6 +166,16 @@ class UpgradeScanner(BackgroundService):
         watch["progress_mark"] = mark if isinstance(mark, dict) else {}
         return watch
 
+    def _bump_next_check(self, cid, next_check_at):
+        """仅推后到期时间，避免对空闲片单反复重写整行 JSON。"""
+        with self.library.store.tx() as run:
+            updated = run(
+                "UPDATE upgrade_watches SET next_check_at=? WHERE collection_id=?",
+                (float(next_check_at), cid),
+            )
+        if not updated.rowcount:
+            self._save(cid, next_check_at=next_check_at)
+
     def _save(self, cid, **fields):
         watch = {**self._watch(cid), **fields}
         with self.library.store.tx() as run:
@@ -689,7 +699,7 @@ class UpgradeScanner(BackgroundService):
             transfer = service.submit(
                 root, config, target, payload, search_scope=context, prepared=prepared
             )
-        self.library.wake(target["id"])
+        self.library.wake_transfer(target["id"], transfer.get("status"))
         return target, transfer
 
     def _remove(self, bad):
@@ -767,20 +777,43 @@ class UpgradeScanner(BackgroundService):
                 cid, state=status, message=message, transfer_id=None, progress_mark={}
             )
         if state.get("busy") and watch["state"] == "submitted":
-            bad = self._unverified(cid, config, watch, state)
+            shared_torrent = None
+            fetched_torrent = False
+            row = state.get("transfer")
+            if row is not None and self._verifiable(config, watch, row):
+                try:
+                    shared_torrent = self._torrent(config, row)
+                    fetched_torrent = True
+                except TransferError:
+                    shared_torrent = None
+                    fetched_torrent = True
+            bad = self._unverified(
+                cid, config, watch, state, found=shared_torrent, fetched=fetched_torrent
+            )
             if not bad:
                 # 核对通过时去掉了 ``verify``：重新读，免得计时又把它写回去。
                 watch = self._watch(cid)
-                bad = self._stalled(cid, config, watch, state)
+                bad = self._stalled(
+                    cid, config, watch, state, found=shared_torrent, fetched=fetched_torrent
+                )
             if bad:
                 return self._replace(collection, config, watch, bad, now)
         want = state["want"]
         if not want:
-            # 不改上一次的结果说明，只把下次查看的时间往后推。
-            fields = {"next_check_at": now + IDLE_INTERVAL}
+            # 磁力正等待元数据以核对文件清单时 60s 复核，避免干等 1 小时或 24 小时。
+            delay = (
+                60
+                if (
+                    state.get("busy")
+                    and watch["state"] == "submitted"
+                    and watch["progress_mark"].get("verify")
+                )
+                else IDLE_INTERVAL
+            )
             if watch["state"] == "queued":
-                fields.update(state="idle", message=state["reason"])
-            self._save(cid, **fields)
+                self._save(cid, state="idle", message=state["reason"], next_check_at=now + delay)
+            else:
+                self._bump_next_check(cid, now + delay)
             return {"collection_id": cid, "searched": False, "reason": state["reason"]}
         if self._active_count(config, exclude=cid) >= MAX_ACTIVE:
             reason = f"同时最多 {MAX_ACTIVE} 个洗版下载，排队等前面的下完"
@@ -823,6 +856,8 @@ class UpgradeScanner(BackgroundService):
                 failure = exc.message
                 continue
             tried.append(item["id"])
+            mark = self._mark(transfer, item)
+            next_due = now + (60 if mark.get("verify") else IDLE_INTERVAL)
             self._save(
                 cid,
                 state="submitted",
@@ -831,9 +866,9 @@ class UpgradeScanner(BackgroundService):
                 transfer_id=transfer["id"],
                 target_collection=target["id"],
                 release_title=item["title"],
-                progress_mark=self._mark(transfer, item),
+                progress_mark=mark,
                 last_checked_at=now,
-                next_check_at=now + CHECK_INTERVAL,
+                next_check_at=next_due,
             )
             self.library.record_activity(
                 "upgrade_hit", f"{label} · {item['title']}", cid
@@ -918,7 +953,7 @@ class UpgradeScanner(BackgroundService):
             "removed": False,
         }
 
-    def _unverified(self, cid, config, watch, state):
+    def _unverified(self, cid, config, watch, state, *, found=None, fetched=False):
         """标题说不清、只有磁力的洗版下载：种子信息到了就核对文件清单。
 
         对得上片单要的每一集：替人确认整季，接着下。对不上：返回要换掉的下载。
@@ -929,7 +964,8 @@ class UpgradeScanner(BackgroundService):
         if row is None or not self._verifiable(config, watch, row):
             return None
         try:
-            found = self._torrent(config, row)
+            if not fetched:
+                found = self._torrent(config, row)
             names = self._files(config, found) if found else []
         except TransferError:
             return None
@@ -953,7 +989,7 @@ class UpgradeScanner(BackgroundService):
         how = f"的文件清单只对得上片单 {got}/{len(wanted)} 集"
         return self._bad("files", cid, watch, row, how, mark)
 
-    def _stalled(self, cid, config, watch, state):
+    def _stalled(self, cid, config, watch, state, *, found=None, fetched=False):
         """上次洗版提交的下载是不是卡住了。卡住时返回要换掉的下载，没卡住返回 ``None``。
 
         每看一次就记下下载器里的进度和活动时长（``progress_mark``）；涨得够快就从现在起
@@ -970,7 +1006,8 @@ class UpgradeScanner(BackgroundService):
         ):
             return None
         try:
-            found = self._torrent(config, row)
+            if not fetched:
+                found = self._torrent(config, row)
             if found is None:
                 return None
             status, completed, total = service.remote_progress(found)
@@ -1081,6 +1118,8 @@ class UpgradeScanner(BackgroundService):
                 failure = exc.message
                 continue
             tried.append(item["id"])
+            mark = self._mark(transfer, item, replaced=old, swapped=kind)
+            next_due = now + (60 if mark.get("verify") else IDLE_INTERVAL)
             self._save(
                 cid,
                 state="submitted",
@@ -1089,9 +1128,9 @@ class UpgradeScanner(BackgroundService):
                 transfer_id=transfer["id"],
                 target_collection=target["id"],
                 release_title=item["title"],
-                progress_mark=self._mark(transfer, item, replaced=old, swapped=kind),
+                progress_mark=mark,
                 last_checked_at=now,
-                next_check_at=now + CHECK_INTERVAL,
+                next_check_at=next_due,
             )
             self.library.record_activity(
                 action, f"{old} {bad['how']}，已删除 · 换成 {item['title']}", cid

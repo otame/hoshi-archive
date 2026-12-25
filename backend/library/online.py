@@ -1,10 +1,15 @@
 """逐个查询已核验但缺字幕的视频。只有入库执行者能写完整报告。"""
 
+import time
+
 from ..background import BackgroundService
 from ..media import network
 from ..media.core import source_matches
 from ..media.decisions import chosen_subtitle_id
 from ..storage import dump, json_optional
+
+_BATCH_LIMIT = 24
+_BATCH_SECONDS = 10.0
 
 
 def _pending(c, rows):
@@ -75,15 +80,28 @@ class OnlineSubtitles(BackgroundService):
                 (cid, key, row["source_identity"], row["version_id"], lease.revision),
             )
 
-    def _claim(self):
+    def _claim(self, *, collection_id=None, media_revision=None):
         lib = self.library
+        now = lib.now()
+        if collection_id is not None:
+            sql = """SELECT c.*,s.episode,s.source_identity,s.version_id,s.issues,s.next_run AS due
+                     FROM online_subtitles s JOIN collections c ON c.id=s.collection_id
+                     WHERE c.id=? AND c.state='active' AND c.cancelled=0
+                       AND c.media_revision=? AND s.media_revision=? AND s.next_run<=?
+                     ORDER BY s.next_run, s.episode LIMIT 1"""
+            params = (collection_id, media_revision, media_revision, now)
+        else:
+            sql = """SELECT c.*,s.episode,s.source_identity,s.version_id,s.issues,s.next_run AS due
+                     FROM online_subtitles s JOIN collections c ON c.id=s.collection_id
+                     WHERE c.state='active' AND c.cancelled=0 AND c.media_revision=s.media_revision
+                     ORDER BY s.next_run LIMIT 1"""
+            params = ()
+        # 先只读探测是否有到期任务，空闲时不获取写锁。
+        peek = lib.store.one(sql, params)
+        if not peek or peek["due"] > now:
+            return None, min(60, peek["due"] - now) if peek else 60
         with lib.store.tx() as run:
-            job = run(
-                """SELECT c.*,s.episode,s.source_identity,s.version_id,s.issues,s.next_run AS due
-                   FROM online_subtitles s JOIN collections c ON c.id=s.collection_id
-                   WHERE c.state='active' AND c.cancelled=0 AND c.media_revision=s.media_revision
-                   ORDER BY s.next_run LIMIT 1"""
-            ).mappings().first()
+            job = run(sql, params).mappings().first()
             now = lib.now()
             if not job or job["due"] > now:
                 return None, min(60, job["due"] - now) if job else 60
@@ -94,18 +112,14 @@ class OnlineSubtitles(BackgroundService):
             )
             return job, 0
 
-    def _step(self):
+    def _process_one(self, job, config):
+        """查询单集在线字幕并更新该集状态，返回 (是否命中/需唤醒入库, 仍有效)。"""
         lib = self.library
-        if self.stopped.is_set():
-            return 60
-        job, delay = self._claim()
-        if not job:
-            return delay
         cid, key = job["id"], job["episode"]
         c = lib.from_row(job)
         row = _pending(c, c["report"].get("rows", [])).get(key)
         if not _same_video(job, row):
-            return 0
+            return False, True
         args = (cid, key, job["source_identity"], job["version_id"], job["media_revision"])
 
         def current():
@@ -116,9 +130,8 @@ class OnlineSubtitles(BackgroundService):
                      AND c.state='active' AND c.cancelled=0""", args,
             )
 
-        config = lib.config()
         if not current():
-            return 0
+            return False, False
         result = {}
         stale = not source_matches(row)
         if not stale:
@@ -127,7 +140,7 @@ class OnlineSubtitles(BackgroundService):
                     lib.folder, config, c, row, current=lambda: current() and source_matches(row)
                 )
         if not current():
-            return 0
+            return False, False
         stale = stale or not source_matches(row)
         if stale:
             result = {}
@@ -137,23 +150,50 @@ class OnlineSubtitles(BackgroundService):
         wake = stale or bool(result.get("items")) or issues != job["issues"]
         retry = max(60, result.get("retry_after", 300)) if issues != "[]" else network.SEARCH_TTL
         with lib.store.tx() as run:
-            if not run(
+            updated = run(
                 """UPDATE online_subtitles SET next_run=?,issues=?
                    WHERE collection_id=? AND episode=? AND source_identity=? AND version_id=?
                      AND media_revision=?""",
                 (lib.now() + retry, issues, *args),
-            ).rowcount or not wake:
-                return 0
-            if not run(
-                """UPDATE collections SET media_revision=media_revision+1,next_run=0,failure=NULL
-                   WHERE id=? AND state='active' AND cancelled=0 AND media_revision=?""",
-                (cid, job["media_revision"]),
-            ).rowcount:
-                return 0
-            # 仅本次补字幕造成的版本推进不影响同一报告中其余集的查询或退避。
-            run(
-                """UPDATE online_subtitles SET media_revision=media_revision+1
-                   WHERE collection_id=? AND media_revision=?""", (cid, job["media_revision"]),
-            )
-        lib.changed.set()
+            ).rowcount
+        return bool(updated and wake), bool(updated)
+
+    def _step(self):
+        lib = self.library
+        if self.stopped.is_set():
+            return 60
+        job, delay = self._claim()
+        if not job:
+            return delay
+        cid, revision = job["id"], job["media_revision"]
+        config = lib.config()
+        started = time.monotonic()
+        need_wake = False
+        processed = 0
+        while job is not None:
+            woke, valid = self._process_one(job, config)
+            need_wake = need_wake or woke
+            processed += 1
+            if (
+                not valid
+                or self.stopped.is_set()
+                or processed >= _BATCH_LIMIT
+                or (time.monotonic() - started) >= _BATCH_SECONDS
+            ):
+                break
+            job, _ = self._claim(collection_id=cid, media_revision=revision)
+        if need_wake:
+            with lib.store.tx() as run:
+                if run(
+                    """UPDATE collections SET media_revision=media_revision+1,next_run=0,failure=NULL
+                       WHERE id=? AND state='active' AND cancelled=0 AND media_revision=?""",
+                    (cid, revision),
+                ).rowcount:
+                    # 仅本次批处理补字幕造成的版本推进不影响同一报告中其余集的查询或退避。
+                    run(
+                        """UPDATE online_subtitles SET media_revision=media_revision+1
+                           WHERE collection_id=? AND media_revision=?""",
+                        (cid, revision),
+                    )
+                    lib.changed.set()
         return 0

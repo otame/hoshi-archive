@@ -18,6 +18,7 @@ import base64
 import binascii
 import hashlib
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -138,18 +139,24 @@ def _fetch(config, provider, kind, source_id):
 # a home page must not wait on twenty timeouts.
 _PAUSE_SECONDS = 300
 _paused_until = {}
+_paused_lock = threading.Lock()
 
 
 def _ask(provider, patient, call):
-    if not patient and time.monotonic() < _paused_until.get(provider, 0):
-        raise CatalogError("元数据源暂不可用", 503)
+    if not patient:
+        with _paused_lock:
+            until = _paused_until.get(provider, 0)
+        if time.monotonic() < until:
+            raise CatalogError("元数据源暂不可用", 503)
     try:
         found = call()
     except CatalogError as exc:
         if exc.status in (401, 403, 409, 429, 502, 503):
-            _paused_until[provider] = time.monotonic() + _PAUSE_SECONDS
+            with _paused_lock:
+                _paused_until[provider] = time.monotonic() + _PAUSE_SECONDS
         raise
-    _paused_until.pop(provider, None)
+    with _paused_lock:
+        _paused_until.pop(provider, None)
     return found
 
 

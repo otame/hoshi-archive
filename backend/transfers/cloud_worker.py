@@ -101,7 +101,7 @@ class CloudWorker(BackgroundService):
                     self._verify_local({**job, "collection": found["collection"]})
                 elif job and job["phase"] not in (*cloud_jobs.FINISHED, "review"):
                     self.run_one({**job, "collection": found["collection"]})
-                return 0.3
+                return 0
         return 3
 
     def _verify_local(self, job):
@@ -299,6 +299,17 @@ class CloudWorker(BackgroundService):
                 update(self.root, tid, message=message, phase="failed", failure=dumps(failure))
         self._wake(job)
 
+    @staticmethod
+    def _offline_poll_delay(elapsed):
+        """渐进式 115 离线轮询：秒传资源 2s 内即刻进入回传，长任务再逐步拉长到 15s。"""
+        if elapsed < 10:
+            return 2
+        if elapsed < 30:
+            return 4
+        if elapsed < 90:
+            return 8
+        return 15
+
     def _cloud(self, client, job, cfg, row):
         now = time.time()
         task = client.find(job) if job["submitted"] else None
@@ -315,7 +326,7 @@ class CloudWorker(BackgroundService):
                     message="等待 OpenList 确认任务",
                     submitted=now,
                     remote_id=task["id"] if task else "",
-                    due=now + 10,
+                    due=now + 2,
                 )
                 job.update(phase="cloud", submitted=now, remote_id=task["id"] if task else "")
                 if not task:
@@ -323,7 +334,7 @@ class CloudWorker(BackgroundService):
         if not task:
             if now - job["submitted"] > cloud_jobs.SUBMIT_GRACE:
                 fail("OpenList 尚未确认提交，请先在云端核对，再手动重试")
-            self._move(job, due=now + 15)
+            self._move(job, due=now + self._offline_poll_delay(now - job["submitted"]))
             return
         if task["id"] != job["remote_id"]:
             self._move(job, remote_id=task["id"])
@@ -343,7 +354,7 @@ class CloudWorker(BackgroundService):
                 job,
                 cloud_progress=min(1, max(0, float(task.get("progress") or 0) / 100)),
                 message="OpenList 正在执行 115 云下载",
-                due=now + 15,
+                due=now + self._offline_poll_delay(now - job["submitted"]),
             )
             return
         files = client.manifest(job["folder"], task)
@@ -372,7 +383,7 @@ class CloudWorker(BackgroundService):
     def _sync(self, client, job, cfg, row):
         files = load(job["manifest"])
         done = 0
-        for item in files:
+        for idx, item in enumerate(files):
             self._alive(job)
             path = local_path(job, "files/" + item.get("target", item["name"]))
             if not item.get("stamp") or not path.is_file() or stamp(path) != item["stamp"]:
@@ -391,8 +402,11 @@ class CloudWorker(BackgroundService):
                         self.root, "live", row["id"], done + item["size"], job["total"]
                     )
                 self.pace.report(item["size"])
-                # Give other cloud jobs a turn between files.
-                return
+                done += item["size"]
+                # boost 保留单步交接边界；direct 仅在还有剩余文件时让行，最后一个文件完成后直接就绪。
+                if job["kind"] != "direct" or idx + 1 < len(files):
+                    return
+                continue
             done += item["size"]
         if job["kind"] == "direct":
             self._move(job, phase="ready", message="本地文件 SHA-1 校验通过")

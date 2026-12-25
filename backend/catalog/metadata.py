@@ -161,21 +161,22 @@ def tvdb(config, path, **params):
     for attempt in range(2):
         with _lock:
             token, expires = _tokens.get(cred, ("", 0))
-            if not token or expires <= time.time():
-                login = {"apikey": key}
-                if pin:
-                    login["pin"] = pin
-                resp = http_json(
-                    _tvdb + "/login",
-                    data=login,
-                    config=config,
-                    timeout=config.get("probe_timeout", 15),
+        if not token or expires <= time.time():
+            login = {"apikey": key}
+            if pin:
+                login["pin"] = pin
+            resp = http_json(
+                _tvdb + "/login",
+                data=login,
+                config=config,
+                timeout=config.get("probe_timeout", 15),
+            )
+            token = (resp.get("data") or {}).get("token")
+            if not token:
+                raise CatalogError(
+                    f"TVDB 登录失败，请在{settings_path('tvdb_key')}检查授权", 401, field="tvdb_key"
                 )
-                token = (resp.get("data") or {}).get("token")
-                if not token:
-                    raise CatalogError(
-                        f"TVDB 登录失败，请在{settings_path('tvdb_key')}检查授权", 401, field="tvdb_key"
-                    )
+            with _lock:
                 _tokens[cred] = (token, time.time() + 24 * 3600)
         try:
             return http_json(

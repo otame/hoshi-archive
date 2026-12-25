@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+import threading
 import time
 import unicodedata
 import uuid
@@ -675,6 +676,7 @@ def _source_proof(row) -> tuple[str, dict] | None:
 
 #: 整个片库的入库账本：操作库路径 → (变更记号, 片单, 账本)。结果只读，各次请求共用。
 _evidence = OrderedDict()
+_evidence_lock = threading.Lock()
 
 
 def load_ledger_evidence(data_dir, cids) -> _LedgerEvidence:
@@ -687,10 +689,15 @@ def load_ledger_evidence(data_dir, cids) -> _LedgerEvidence:
     if len(cids) == 1:
         return _read_ledger_evidence(data_dir, cids)
     seen, wanted = change_stamp(ops_path), frozenset(cids)
-    last, held, evidence = _evidence.get(ops_path, (None, None, None))
-    if seen is None or seen != last or held != wanted:
-        evidence = _read_ledger_evidence(data_dir, cids)
+    with _evidence_lock:
+        last, held, evidence = _evidence.get(ops_path, (None, None, None))
+        if seen is not None and seen == last and held == wanted:
+            _evidence.move_to_end(ops_path)
+            return evidence
+    evidence = _read_ledger_evidence(data_dir, cids)
+    with _evidence_lock:
         _evidence[ops_path] = (seen, wanted, evidence)
+        _evidence.move_to_end(ops_path)
         while len(_evidence) > 4:
             _evidence.popitem(last=False)
     return evidence

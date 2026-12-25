@@ -268,7 +268,10 @@ def create_transfer(cid: str, request: Request, body: rq.TransferSubmit):
         library=library,
         hold=call(work_search.preview_hold, library, collection, payload) if library else None,
     )
-    request.app.state.wake_collection(cid)
+    if library and row.get("status") not in {"ready", "waiting_files"}:
+        library.downloads.wake()
+    else:
+        request.app.state.wake_collection(cid)
     return {**row, "entry": work_search.entry(library, cid)} if library else row
 
 

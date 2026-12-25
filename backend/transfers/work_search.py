@@ -82,7 +82,7 @@ def import_pack(library, body):
             library.folder, config, collection, payload, search_scope=context, prepared=prepared,
             hold=preview_hold(library, collection, {"policy": selected["policy"]}),
         )
-    library.wake(collection["id"])
+    library.wake_transfer(collection["id"], transfer.get("status"))
     return {
         "collection_id": collection["id"],
         "transfer": transfer,
@@ -253,7 +253,7 @@ def download(library, sid, body):
         root, config, collection, payload, search_scope=context, prepared=prepared, library=library,
         hold=preview_hold(library, collection, {"policy": selected["policy"]}),
     )
-    library.wake(collection["id"])
+    library.wake_transfer(collection["id"], transfer.get("status"))
     return {
         "collection_id": collection["id"],
         "transfer": transfer,

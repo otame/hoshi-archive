@@ -1341,7 +1341,25 @@ def _read_year_state(root, ns, year, today):
     return archive, job
 
 
-def _resolve_wall_snapshot(seed, archive, job, active, region) -> _WallSnapshot:
+_YEAR_ROWS_CACHE: dict[tuple, list] = {}
+_YEAR_ROWS_LOCK = threading.Lock()
+
+
+def _cached_year_rows(root, ns, year, archive) -> list:
+    key = (str(root), ns, int(year), archive["version"], archive["updated"])
+    with _YEAR_ROWS_LOCK:
+        cached = _YEAR_ROWS_CACHE.get(key)
+        if cached is not None:
+            return cached
+    rows = json.loads(archive["cards"])
+    with _YEAR_ROWS_LOCK:
+        _YEAR_ROWS_CACHE[key] = rows
+        if len(_YEAR_ROWS_CACHE) > 32:
+            _YEAR_ROWS_CACHE.pop(next(iter(_YEAR_ROWS_CACHE)))
+    return rows
+
+
+def _resolve_wall_snapshot(seed, archive, job, active, region, *, root=None, ns=None, year=None) -> _WallSnapshot:
     """Prefer a newer bundled seed, then derive status, completeness and preview rows."""
     error = (job["error"] if job else "") or ""
     if seed and (
@@ -1362,11 +1380,14 @@ def _resolve_wall_snapshot(seed, archive, job, active, region) -> _WallSnapshot:
         status = "stale" if error else "syncing"
     # Retain the old archive for “全部”; legacy rows have no region evidence.
     complete = bool(archive and not region_refresh)
-    rows = (
-        (archive["rows"] if archive is seed else json.loads(archive["cards"]))
-        if complete
-        else []
-    )
+    if not complete:
+        rows = []
+    elif archive is seed:
+        rows = archive["rows"]
+    elif root is not None and ns is not None and year is not None:
+        rows = _cached_year_rows(root, ns, year, archive)
+    else:
+        rows = json.loads(archive["cards"])
     preview = (
         (not archive or region_refresh)
         and active
@@ -1579,15 +1600,27 @@ def listed(
     archive, job = _read_year_state(root, ns, year, today)
     with _state_lock:
         active = (str(root), ns, year) in _active
-    snap = _resolve_wall_snapshot(seed, archive, job, active, query.region)
+    snap = _resolve_wall_snapshot(
+        seed, archive, job, active, query.region, root=root, ns=ns, year=year
+    )
 
     filtered = [card for card in snap.rows if _wall_row_matches(card, query)]
-    plex_status, filtered = _annotate_wall_cards(
-        root, config, filtered, query, activity, library
-    )
     key = _sort_key(sort)
-    filtered.sort(key=key)
-    signature = _wall_signature(query, snap.version, plex_status, config, filtered)
+    defer_annotate = (
+        query.downloaded == "all"
+        and query.source_tier == "all"
+        and query.bangumi == "all"
+        and query.favorite == "all"
+    )
+    if defer_annotate:
+        filtered.sort(key=key)
+        signature = _wall_signature(query, snap.version, {}, config, filtered)
+    else:
+        plex_status, filtered = _annotate_wall_cards(
+            root, config, filtered, query, activity, library
+        )
+        filtered.sort(key=key)
+        signature = _wall_signature(query, snap.version, plex_status, config, filtered)
 
     total_pages = (len(filtered) + limit - 1) // limit if snap.complete else None
     page_number = min(page, max(1, total_pages or 1))
@@ -1598,6 +1631,10 @@ def listed(
     next_cursor = None
     if not snap.preview and page_cards and index + len(page_cards) < len(filtered):
         next_cursor = _encode_cursor(signature, key(page_cards[-1]))
+    if defer_annotate:
+        plex_status, page_cards = _annotate_wall_cards(
+            root, config, page_cards, query, activity, library
+        )
     visible = _visible(page_cards)
     return dict(
         items=[] if snap.preview else visible,
@@ -1855,28 +1892,45 @@ def airing(
             continue
         filtered.append(card)
 
+    from ..bangumi import mark_cards
     from .plex_matches import annotate
 
-    filtered = _mark_favorites(root, library, filtered, favorite)
-    plex_status, filtered = annotate(root, config, filtered, activity)
-    if downloaded != "all":
-        filtered = [
-            card for card in filtered if card.get("plex_downloaded") is (downloaded == "yes")
-        ]
-    filtered = _attach_library_state(root, filtered, config, library)
-    if source_tier != "all":
-        filtered = [
-            card for card in filtered if _matches_source_tier(card, source_tier)
-        ]
-    from ..bangumi import mark_cards
-
-    filtered = mark_cards(root, config, filtered, bangumi)
-    filtered.sort(key=_sort_key(sort))
-    total_pages = (len(filtered) + limit - 1) // limit
-    page_number = min(page, max(1, total_pages))
-    index = (page_number - 1) * limit
+    defer_annotate = (
+        downloaded == "all"
+        and source_tier == "all"
+        and bangumi == "all"
+        and favorite == "all"
+    )
+    if defer_annotate:
+        filtered.sort(key=_sort_key(sort))
+        total_pages = (len(filtered) + limit - 1) // limit
+        page_number = min(page, max(1, total_pages))
+        index = (page_number - 1) * limit
+        page_cards = filtered[index : index + limit]
+        page_cards = _mark_favorites(root, library, page_cards, favorite)
+        plex_status, page_cards = annotate(root, config, page_cards, activity)
+        page_cards = _attach_library_state(root, page_cards, config, library)
+        page_cards = mark_cards(root, config, page_cards, bangumi)
+    else:
+        filtered = _mark_favorites(root, library, filtered, favorite)
+        plex_status, filtered = annotate(root, config, filtered, activity)
+        if downloaded != "all":
+            filtered = [
+                card for card in filtered if card.get("plex_downloaded") is (downloaded == "yes")
+            ]
+        filtered = _attach_library_state(root, filtered, config, library)
+        if source_tier != "all":
+            filtered = [
+                card for card in filtered if _matches_source_tier(card, source_tier)
+            ]
+        filtered = mark_cards(root, config, filtered, bangumi)
+        filtered.sort(key=_sort_key(sort))
+        total_pages = (len(filtered) + limit - 1) // limit
+        page_number = min(page, max(1, total_pages))
+        index = (page_number - 1) * limit
+        page_cards = filtered[index : index + limit]
     return dict(
-        items=_visible(filtered[index : index + limit]),
+        items=_visible(page_cards),
         preview_items=[],
         complete=True,
         page=page_number,

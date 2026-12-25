@@ -478,7 +478,7 @@ def test_unexpected_error_before_fetch_keeps_all_stored_feeds(env, monkeypatch):
     def broken(*args, **kwargs):
         raise RuntimeError("x" * 400)
 
-    monkeypatch.setattr(tracking_service, "collect_in_flight", broken)
+    monkeypatch.setattr(tracking_service, "adopt_appended_targets", broken)
     script = FeedScript({})
     monkeypatch.setattr(feed_mod, "fetch_feed", script)
 

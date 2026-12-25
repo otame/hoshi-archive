@@ -928,6 +928,7 @@ def _os_json(
     if response.status_code in (406, 429):
         wait = response.headers.get("Retry-After", "3600")
         seconds = int(wait) if wait.isdecimal() else 3600
+        DOMAIN_LIMITER.note_retry_after(address, wait)
         error = MediaError(
             "SUBTITLE_QUOTA", f"OpenSubtitles 请求受限，{seconds} 秒后可重试"
         )

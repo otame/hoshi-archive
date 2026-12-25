@@ -351,6 +351,12 @@ class Worker:
             self._save_refresh(c, config, lease, report, previous_report, next_lifecycle, next_run, quiet)
             self._end_previews(c, batch, report)
             self.online.wake_event.set()
+            filler = getattr(self, "subtitle_autofill", None)
+            if filler is not None and not quiet and any(
+                row.get("published") and not row.get("subtitle_satisfied") and not row.get("waived")
+                for row in report.get("rows") or ()
+            ):
+                filler.wake.set()
         if batch.get("verify_local"):
             from ..transfers import cloud_jobs
 

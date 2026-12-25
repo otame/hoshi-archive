@@ -275,6 +275,13 @@ class Records:
         self.changed.set()
         self.downloads.wake()
 
+    def wake_transfer(self, cid, status=None):
+        """新提交尚未就绪的下载只唤醒下载/云线程，避免无谓触发 archive-worker 重规划。"""
+        if status in {None, "ready", "waiting_files"}:
+            self.wake(cid)
+        else:
+            self.downloads.wake()
+
     def set_web_subtitles(self, cid, assumption):
         """WEB 的字幕决定跟随片单，不参与片单去重或 BD 洗版匹配。"""
         with self.guard, self.store.tx() as run:
