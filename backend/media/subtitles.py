@@ -218,6 +218,22 @@ def _migrate_operations_v6(conn):
     )
 
 
+def _migrate_operations_v7(conn):
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_published_dest ON published(dest)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_ep_ver_dest ON episode_versions(dest)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_ep_ver_transfer "
+        "ON episode_versions(collection, transfer_id, state)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_writes_source ON writes(source)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_replaced_by ON replaced(by_collection)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_requests_id ON requests(id)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_subtitles_path "
+        "ON subtitles(json_extract(item,'$.path'))"
+    )
+
+
 def database(data_dir):
     """media/operations.sqlite3 上的一次事务（见 backend.db.transaction）。"""
     path = operations_path(data_dir)
@@ -229,6 +245,7 @@ def database(data_dir):
             4: _migrate_operations_v4,
             5: _migrate_operations_v5,
             6: _migrate_operations_v6,
+            7: _migrate_operations_v7,
         },
         base_version=3,
         timeout=30,

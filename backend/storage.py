@@ -127,8 +127,9 @@ def compute_owner_key(library_root, work, ordering, targets):
 class Storage:
     def __init__(self, folder: Path):
         folder.mkdir(parents=True, exist_ok=True)
+        self.path = library_path(folder)
         self.engine = create_engine(
-            URL.create("sqlite", database=str(library_path(folder))),
+            URL.create("sqlite", database=str(self.path)),
             connect_args={"timeout": TIMEOUT, "check_same_thread": False},
         )
 

@@ -125,6 +125,7 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         # 见 listed()：片单 id → (这一行的原始内容, 解析结果, 唯一标识)，以及读到它时的变更记号。
         self._parsed = {}
         self._listing = (None, {})
+        self._saved_config = (None, None)
         # 见 _fill_from_plex()：片单 id → (看过的 Plex 快照, 缺的集, 上次说明的原因)。
         self._plex_filled = {}
         self._swept = False  # 见 _sweep_staging()。

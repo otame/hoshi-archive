@@ -21,8 +21,8 @@ pytestmark = pytest.mark.integration
 def test_simultaneous_first_connections_initialize_all_databases(tmp_path):
     stores = [
         (db_at, "years", 5),
-        (media_database, "episode_mux", 6),
-        (transfer_database, "searches", 13),
+        (media_database, "episode_mux", 7),
+        (transfer_database, "searches", 14),
     ]
     for index in range(3):
         root = tmp_path / str(index)

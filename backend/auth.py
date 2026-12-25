@@ -14,6 +14,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from .db import change_stamp
 from .settings_ui import settings_metadata
 
 COOKIE = "hoshi_session"
@@ -87,17 +88,45 @@ async def _password_body(request):
     return body if isinstance(body, dict) else {}
 
 
+_UNSET = object()
+
+
 class AdminSessions:
     def __init__(self, store, password):
         self.store = store
         self.bootstrap = password.encode()
         self.attempts = deque()
         self.lock = threading.Lock()
+        self._cache_stamp = None
+        self._cached_credential = _UNSET
+        self._session_cache = {}
+
+    def _stamp(self):
+        path = getattr(self.store, "path", None)
+        return change_stamp(path) if path is not None else None
+
+    def invalidate_cache(self):
+        with self.lock:
+            self._cache_stamp = None
+            self._cached_credential = _UNSET
+            self._session_cache.clear()
 
     def credential(self):
-        return self.store.one(
+        stamp = self._stamp()
+        if stamp is not None:
+            with self.lock:
+                if stamp == self._cache_stamp and self._cached_credential is not _UNSET:
+                    return self._cached_credential
+        row = self.store.one(
             "SELECT salt,iterations,verifier FROM admin_password WHERE id=1"
         )
+        if stamp is not None:
+            with self.lock:
+                if stamp != self._cache_stamp:
+                    self._session_cache.clear()
+                    self._cache_stamp = stamp
+                self._cached_credential = row
+        return row
 
     def device_key(self, token, credential):
         if token and len(token) == 43 and token.isascii():
@@ -174,14 +203,27 @@ class AdminSessions:
         token = request.cookies.get(COOKIE)
         if not token:
             return False
-        key = self.token_key(token, self.credential())
-        return bool(
-            key
-            and self.store.one(
-                "SELECT 1 FROM browser_sessions WHERE token_key=? AND expires>?",
-                (key, time.time()),
-            )
+        stamp = self._stamp()
+        cred = self.credential()
+        key = self.token_key(token, cred)
+        if not key:
+            return False
+        now = time.time()
+        if stamp is not None:
+            with self.lock:
+                if stamp == self._cache_stamp and key in self._session_cache:
+                    return self._session_cache[key] > now
+        row = self.store.one(
+            "SELECT expires FROM browser_sessions WHERE token_key=? AND expires>?",
+            (key, now),
         )
+        if stamp is not None and row is not None:
+            with self.lock:
+                if stamp == self._cache_stamp:
+                    if len(self._session_cache) >= 256:
+                        self._session_cache.clear()
+                    self._session_cache[key] = float(row["expires"])
+        return row is not None
 
     def create(self, request, credential, replacement=None):
         token = secrets.token_urlsafe(32)
@@ -229,6 +271,7 @@ class AdminSessions:
                 "INSERT OR REPLACE INTO known_devices(token_key,expires) VALUES(?,?)",
                 (self.device_key(device, credential), now + DEVICE_SECONDS),
             )
+        self.invalidate_cache()
         response = _json({"authenticated": True, "required": True})
         response.set_cookie(
             COOKIE,
@@ -411,6 +454,7 @@ def install_auth(app, store, password, published_bind):
         if key:
             with store.tx() as run:
                 run("DELETE FROM browser_sessions WHERE token_key=?", (key,))
+            sessions.invalidate_cache()
         response = _json({"authenticated": not required, "required": required})
         response.delete_cookie(
             COOKIE,
