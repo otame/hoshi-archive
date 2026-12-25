@@ -36,6 +36,7 @@ from ..bd_structure import (
 )
 
 _HAN = re.compile(r"[\u3400-\u9fff]")
+_KANA = re.compile(r"[\u3041-\u3096\u30a1-\u30fa]")
 
 # Generic wrapper folders skipped when locating the arc directory of a video or subtitle.
 _WRAPPER_DIRS = frozenset(
@@ -236,7 +237,9 @@ _SUB_TECH_WORDS = re.compile(
     r"(?<![a-z0-9])(?:bd(?:rip|remux)?|blu[- .]?ray|web[- .]?(?:dl|rip)|\d{3,4}[pi]|\d{3,4}x\d{3,4}"
     r"|[xh]\.?26[45]|hevc|avc|av1|flac|aac|ac3|dts|ma10p|hi10p|\d{1,2}[- ]?bit|10bit"
     r"|chs|cht|sc|tc|scjp|tcjp|jpsc|jptc|jpn|eng|zh[-_]?(?:hans|hant|cn|tw)|sub(?:s|titles?)?"
-    r"|v\d+|fin|end|complete|raw|rip|tv|dvd|ova|oad)(?![a-z0-9])"
+    r"|v\d+|fin|end|complete|raw|rip|tv|dvd|ova|oad"
+    r"|netflix|nf|amzn|dsnp|crunchyroll|cr|bilibili|b[- ]?global|baha|abema|viu"
+    r"|ani[- ]?one|catchplay|mewatch)(?![a-z0-9])"
     r"|简[体中日]?|繁[体中日]?|双语|简繁|繁简|中日|外挂|内封|字幕|精校|修正|校对|特效|正片|本篇|完结",
     re.IGNORECASE,
 )
@@ -287,6 +290,13 @@ def _meaningful(text: str) -> bool:
     if _HAN.search(folded):
         return len(folded) >= 2
     return len(folded) >= 4
+
+
+def _title_script(text: str) -> str:
+    """Writing system of a title: titles in different ones cannot be compared literally."""
+    if _KANA.search(text):
+        return "kana"
+    return "han" if _HAN.search(text) else "other"
 
 
 def _parse_roman(token_str: str) -> int | None:
@@ -794,7 +804,8 @@ def subtitle_title_conflict(
 
     # Rule 3: Subtitle carries an explicit unbracketed title AFTER the episode number
     # (or dot-suffix after video stem) that is not in the video filename and conflicts
-    # with the target's descriptive title.
+    # with the target's descriptive title. Only a title in the same writing system counts:
+    # a Latin tag or a Japanese title never matches a Chinese one, even for the right episode.
     generic_target = not target_title or bool(
         re.fullmatch(
             r"(?:s\d+e\d+|ep(?:isode)?\s*\d+|第\s*\d+\s*[集话話回]|\d+)",
@@ -820,6 +831,7 @@ def subtitle_title_conflict(
         after_fold = fold_title(after_stripped)
         if (
             _meaningful(after_stripped)
+            and _title_script(after_stripped) == _title_script(target_title)
             and (not target_title_fold or (after_fold not in target_title_fold and target_title_fold not in after_fold))
         ):
             groups = {fold_title(g) for g in credited_groups(inspect_text) if g}

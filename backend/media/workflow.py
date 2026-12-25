@@ -332,6 +332,9 @@ def _collect_candidates(
         for item in options:
             if item.get("source") not in {"sidecar", "bundled"} or item.get("invalid"):
                 continue
+            # 片库自己写好的那份在写入前就对应过集号，label 是来源的原名，不拿来重新核对。
+            if item.get("written"):
+                continue
             conflict = subtitle_title_conflict(
                 item.get("label", ""),
                 target,
@@ -1541,10 +1544,19 @@ def _beside_embedded(options):
     ]
 
 
+def _shown_name(option):
+    """A subtitle the library wrote goes by the name it has in the media folder; what it was
+    called in its pack no longer exists on disk."""
+    return option.get("written") or option.get("label") or ""
+
+
 def _listed_candidates(ctx, ep, options, chosen):
     """The options as shown. Files with the same content and language point at one of them
     (``same_as``), which lists every place that holds it (``copies``)."""
-    listed = [{k: v for k, v in o.items() if k not in _INTERNAL} for o in options]
+    listed = [
+        {**{k: v for k, v in o.items() if k not in _INTERNAL}, "label": _shown_name(o)}
+        for o in options
+    ]
     records = Path(ctx.data_dir) / "media" / "subtitles"
 
     def place(item):
@@ -1556,7 +1568,8 @@ def _listed_candidates(ctx, ep, options, chosen):
             if path.is_relative_to(ctx.root)
             else "download"
         )
-        return {"kind": kind, "label": item.get("label") or path.name, "path": str(path)}
+        label = path.name if kind == "library" else item.get("label") or path.name
+        return {"kind": kind, "label": label, "path": str(path)}
 
     groups = defaultdict(list)
     for option, shown in zip(options, listed, strict=True):
@@ -1637,7 +1650,7 @@ def _keeps_hardsub(ctx, ep):
 
 
 # Candidate fields only planning needs.
-_INTERNAL = {"path", "tail", "closing", "cues", "past_end", "unshown", "encoding"}
+_INTERNAL = {"path", "tail", "closing", "cues", "past_end", "unshown", "encoding", "written"}
 
 
 def _past_the_end(options):
@@ -1670,7 +1683,7 @@ def _plan_subtitles(ctx, row, ep, media):
     if beside := [o for o in _beside_embedded(options) if o.get("trusted") or o.get("skipped")]:
         row["sidecars"] = [
             {
-                "label": o["label"],
+                "label": _shown_name(o),
                 "language": o["language"],
                 "format": o.get("format"),
                 "end": o.get("end"),
@@ -1735,7 +1748,7 @@ def _plan_subtitles(ctx, row, ep, media):
         row["subtitle_pending"] = True
         if beyond := _past_the_end(options):
             row["subtitle_review"] = {
-                "id": beyond["id"], "label": beyond.get("label") or "", "reason": beyond["warning"]
+                "id": beyond["id"], "label": _shown_name(beyond), "reason": beyond["warning"]
             }
     return _Subtitles(options, chosen, assumption, implicit_web_sub)
 

@@ -888,6 +888,29 @@ def test_arc_subtitle_title_conflict_pauses_only_that_episode_until_confirmed(li
     assert len([f for f in resolved["files"] if f["kind"] == "subtitle"]) == 52
 
 
+def test_subtitle_title_conflict_needs_a_comparable_title():
+    """集号后的平台名、压制标记和另一种文字的集标题都不能证明字幕放错集；同种文字的别集标题仍要拦下。"""
+    from backend.media.arc_mapping import subtitle_title_conflict
+
+    targets = [
+        {"key": "S01E01", "season": 1, "episode": 1, "title": "银白之谷"},
+        {"key": "S01E02", "season": 1, "episode": 2, "title": "The Crimson Tower"},
+    ]
+
+    def check(label, target):
+        return subtitle_title_conflict(label, target, targets, work=_ARC_WORK, video_name="S01-星海编年史.mkv")
+
+    chinese, english = targets
+    assert not check("sc/Starlight Chronicle - 01.Netflix.zh-Hans.srt", chinese)
+    assert not check("Starlight Chronicle S01E01 BDRip.VOSTFR.LINE-SC.ass", chinese)
+    assert not check("Starlight Chronicle 第01話「しろがねの谷へ」.ass", chinese)
+    assert not check("sc/Starlight Chronicle - 02.Netflix.zh-Hans.srt", english)
+
+    assert "标题不符" in check("Starlight Chronicle - 01 翡翠星港.zh-Hans.srt", chinese)
+    assert "标题不符" in check("Starlight Chronicle - 02 Emerald Harbor.zh-Hans.srt", english)
+    assert "The Crimson Tower" in check("Starlight Chronicle - 01 The Crimson Tower.srt", chinese)
+
+
 @pytest.mark.integration
 def test_automatic_extras_can_be_left_out_or_filed_as_an_episode(lib):
     c = lib.create(WORK, "aired", _targets("S01E01", "S01E02", "S00E01"), {"preview": False})
@@ -1018,6 +1041,31 @@ def test_same_subtitle_in_several_places_is_one_choice_with_its_confirmed_langua
     _, _, plan, _ = run_media(lib, c, assets)
     assert _row(plan)["subtitle"]["language"] == "zh" and _row(plan)["subtitle_published"]
     assert not list(folder.rglob("*.und.ass"))
+
+
+@pytest.mark.integration
+def test_written_subtitle_goes_by_its_library_name(lib):
+    """片库写好的字幕只显示成品名，复扫不拿来源原名核对集标题，简繁仍从原名认出。"""
+    from backend.media.subtitles import import_subtitles, pool
+
+    targets = [{**t, "title": "银白之谷"} for t in _targets("S01E01")]
+    c = lib.create(WORK, "aired", targets, {"preview": False})
+    video = _file(lib, "Hoshi Archive - 01.mkv", b"ep", "tr")
+    original = "Hoshi Archive - 01.翡翠星港.zh-Hans.ass"
+    import_subtitles(lib.folder, c, original, ASS.encode())
+    [item] = pool(lib.folder, c)
+    lib.decide(c["id"], "subtitle", {"key": "S01E01", "candidate_id": item["id"]})
+    _, result, _, _ = run_media(lib, c, [video])
+    assert not result["issues"]
+
+    # 自动补的字幕没有逐集选用记录；下载源清理以后按成品复扫。
+    row = _row(_plan(lib, c, [], decisions={}))
+    [written] = [o for o in row["candidates"] if o["source"] == "sidecar"]
+    [on_disk] = Path(row["destination"]).parent.rglob("*.ass")
+    assert written["label"] == on_disk.name != original and written["language"] == "zh-Hans"
+    assert {"kind": "library", "label": on_disk.name, "path": str(on_disk)} in row["subtitle"]["copies"]
+    assert written["trusted"] and not written.get("title_conflict") and "written" not in written
+    assert row["status"] == "published" and not row["issues"]
 
 
 @pytest.mark.integration

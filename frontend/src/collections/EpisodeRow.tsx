@@ -15,7 +15,7 @@ import { AudioTracks } from "./AudioTracks";
 import { ConflictChoice, type useConflictChoices } from "./ConflictChoice";
 import { duration, extraKinds } from "./extraKinds";
 import { BdStep, rowState, subtitleState, tierBadge } from "./detailParts";
-import { SubtitleChoice, SubtitleOptions } from "./SubtitleChoice";
+import { SubtitleChoice, SubtitleOptions, subtitleName } from "./SubtitleChoice";
 import { stageLabels } from "../components/readiness";
 
 // 逐集状态里的一集：一行说这一集走到哪一步，点开看文件和字幕。
@@ -242,9 +242,7 @@ function EpisodeDetail({
           <>
             <dt>字幕</dt>
             <dd>
-              {r.subtitle.label ||
-                r.subtitle.name ||
-                r.subtitle.id}
+              {subtitleName(r.subtitle)}
             </dd>
           </>
         )}
