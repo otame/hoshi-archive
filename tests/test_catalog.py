@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from backend.catalog import common, discovery, matching, metadata, router, spotlight
 from backend.catalog.common import CatalogError, db_at
+from backend.catalog.scopes import locate_season
 from backend.library import Library
 from backend.media import ledger
 from backend.media.subtitles import database as operations_db
@@ -489,6 +490,80 @@ def test_expanded_mapping_preserves_existing_bound_cour(client, tmp_path, monkey
     updated = _wall_card(client, 2023, 3303)["archive_badge"]
     assert updated["collection_id"] == bound["id"]
     assert (updated["published"], updated["total"], updated["source_tier"]) == (1, 6, "bd")
+
+
+def _merged_rows():
+    """TMDB 把隔了一个季度的第二季接着编成 S01E05–E07，第 3 季另列。"""
+    dates = {
+        1: ["2026-04-02", "2026-04-09", "2026-04-16", "2026-04-23", "2026-10-01", "2026-10-08", "2026-10-15"],
+        3: ["2027-04-01", "2027-04-08"],
+    }
+    return [
+        {"key": f"S{season:02}E{n:02}", "season": season, "episode": n, "date": day, "provider_episode_id": f"{season}{n}"}
+        for season, days in dates.items()
+        for n, day in enumerate(days, 1)
+    ]
+
+
+def _season_card(sid, date, count):
+    return {"subject_id": sid, "title": f"潮汐电台 {sid}", "original_title": "", "type": "TV",
+            "date": date, "episode_count": count}
+
+
+@pytest.mark.parametrize(
+    "season, date, count, expected",
+    [
+        (2, "2026-10-01", 3, (1, 5, 7)),
+        (2, "2026-10-01", 4, None),  # 集数不够
+        (2, "2026-04-02", 3, None),  # 日期写成了第一季的
+        (1, "2026-04-02", 4, (1, 1, 4)),
+        (1, "2026-04-02", 3, None),  # 后面一周就接着播，不是另一季
+    ],
+)
+def test_a_season_only_mapping_moves_only_on_date_and_count(season, date, count, expected):
+    target = {"type": "tv", "id": 77, "season": season}
+    found = locate_season(_season_card(1, date, count), target, _merged_rows())
+    if expected is None:
+        assert found == target
+    else:
+        assert (found["season"], found["episode"], found["episodeEnd"]) == expected
+
+
+@pytest.mark.integration
+def test_one_collection_marks_every_season_tmdb_merged_into_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(matching, "_update_background", lambda *a, **kw: None)
+    cfg = {"mode": "live", "tmdb_token": "tok", "data_dir": tmp_path}
+    rows = _merged_rows()
+    first, second = _season_card(1, "2026-04-02", 4), _season_card(2, "2026-10-01", 3)
+    third = _season_card(3, "2027-04-01", 2)
+    lib = Library(tmp_path, "live")
+    work = {"provider": "tmdb", "kind": "tv", "source_id": "77", "title": "潮汐电台", "year": 2026}
+    merged = lib.create(work, "aired", [r for r in rows if r["season"] == 1], {}, link_source=1,
+                        kind="tracking", lifecycle="tracking")
+    # 没绑条目的片单收了整整两季：各季也只算自己的。
+    both = lib.create({**work, "source_id": "78"}, "aired", rows, {}, kind="tracking", lifecycle="tracking")
+    with operations_db(lib.folder) as db:
+        for n in range(1, 7):
+            ledger.record_installed_version(
+                db, merged["id"], f"S01E{n:02}", source=f"/dl/{n}.mkv", dest=f"/tv/{n}.mkv", tier="web"
+            )
+    with db_at(tmp_path) as con:
+        for sid, tmdb_id, season in ((1, 77, 1), (2, 77, 2), (3, 78, 3)):
+            con.execute("INSERT INTO community VALUES(?,?)",
+                        (sid, json.dumps({"targets": [{"type": "tv", "id": tmdb_id, "season": season}]})))
+    metadata.memo_put(cfg, ["episodes", "tmdb", "tv", "77", "aired"], rows)
+
+    cards = discovery._attach_library_state(tmp_path, [first, second, third], cfg, lib)
+    badges = [card["archive_badge"] for card in cards]
+    assert [b["collection_id"] for b in badges] == [merged["id"], merged["id"], both["id"]]
+    assert [(b["published"], b["total"]) for b in badges] == [(4, 4), (2, 3), (0, 2)]
+    assert [(c["library_source"], c["library_source_count"]) for c in cards] == [("web", 4), ("web", 2), (None, None)]
+
+    # 作品页的对照同样落到这一段，第二季可以单独选。
+    monkeypatch.setattr(discovery, "subject", lambda root, config, sid: second)
+    monkeypatch.setattr(metadata, "get_work", lambda *a: {**work, "orders": ["aired"], "date": "2026-04-02"})
+    monkeypatch.setattr(metadata, "get_episodes", lambda *a: rows)
+    assert matching.season_mapping(tmp_path, cfg, 2, "tmdb", "tv", "77", "aired") == ["S01E05", "S01E06", "S01E07"]
 
 
 @pytest.mark.integration

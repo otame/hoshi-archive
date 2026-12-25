@@ -28,7 +28,7 @@ from .plex_matches import (
     _public_renumbering,
     detect_renumbered_episodes,
 )
-from .scopes import allowed_keys, episode_keys, excluded_keys, target_groups
+from .scopes import allowed_keys, episode_keys, excluded_keys, locate_season, target_groups
 
 _release = "https://github.com/open-ani/bangumi-tmdb/releases"
 _import_lock = threading.Lock()
@@ -143,6 +143,14 @@ def _mapped_work(config, subject, provider, kind, tmdb_id, order, declared, vers
     if order not in target["orders"]:
         return None
     episodes = metadata.get_episodes(config, provider, kind, target["source_id"], order)
+    if kind == "tv" and namespace(config) != "demo":
+        # 对照写的季在 TMDB 不存在时，换成它并进的那一段。写的季存在就照旧列出整季供选择。
+        aired = (
+            episodes
+            if provider == "tmdb"
+            else metadata.get_episodes(config, "tmdb", kind, tmdb_id, "aired")
+        )
+        declared = [locate_season(subject, t, aired, narrow=False) for t in declared]
     evidence = ["社区对照 " + str(version or "待同步")]
     if provider == "tvdb" and namespace(config) != "demo" and kind == "tv":
         keys, exact = _verified_tvdb_scope(config, tmdb_id, declared, episodes)

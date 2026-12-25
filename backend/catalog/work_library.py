@@ -128,10 +128,10 @@ def _wall_scopes(root, config, sids, activity=None):
 
 def _override_links(root, config, wanted, overrides, bound_slots):
     """For each work, overridden subjects linked to it: exact slots and bound slots."""
-    ns = namespace(config)
     sids = sorted(overrides)
     with db_at(root) as conn:
-        matches = subject_matches(conn, ns, sids)
+        # 只要写明了集号的对照；只写季号的由海报墙那边核实（见下）。
+        matches = subject_matches(conn, config, [{"subject_id": sid} for sid in sids])
 
     links = [{} for _ in wanted]
 
