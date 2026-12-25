@@ -22,6 +22,11 @@ _BATCH_WORD = re.compile(
     r"合集|全集|全\s*\d{1,3}\s*[集話话回]|\bbatch\b|\bcomplete\b|\bfull\s+season\b",
     re.IGNORECASE,
 )
+# 「Season 2 - 50」「Part 2 - 14」里的 2 是季号或分段号，后面的才是集号，不是第 2–50 集。
+# 破折号两侧都有空格才算；「Season 1-2」仍是范围。
+_LABEL_BEFORE_EPISODE = re.compile(
+    r"(?<![a-z0-9])(?:season|part|cour)[ ._-]*\d{1,2}(?=\s+[-–]\s+\d)", re.IGNORECASE
+)
 _TECHNICAL_MASK = re.compile(
     r"(?<!\d)\d{4}[-.]\d{1,2}[-.]\d{1,2}(?!\d)|\b(?:8|10|12)[- ]bit\b|\[(?:360|480|540|576|720|1080|2160)\]"
     r"|(?<![a-z])(?:vol(?:ume)?s?|dis[ck]s?)[ ._-]*\d{1,3}(?:\s*[-–~～]\s*\d{1,3})?",
@@ -56,7 +61,8 @@ def is_batch_title(title: str) -> bool:
     clean = unicodedata.normalize("NFKC", str(title or ""))
     if _BATCH_WORD.search(clean):
         return True
-    masked = _TECHNICAL_MASK.sub(" ", clean)
+    # 换成「#」而不是空格，免得前面的数字（「作品名 3 Part 2 - 14」）又和集号连成范围。
+    masked = _TECHNICAL_MASK.sub(" ", _LABEL_BEFORE_EPISODE.sub("#", clean))
     for start, end in _BATCH_RANGE.findall(masked):
         if int(start) < int(end):
             return True
