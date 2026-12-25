@@ -16,6 +16,7 @@
 import json
 import logging
 import threading
+import time
 import uuid
 from collections import defaultdict
 from itertools import batched
@@ -121,7 +122,18 @@ class UpgradeScanner(BackgroundService):
     # ---- 线程 ----
 
     def _step(self):
-        self.run_once()
+        results = self.run_once()
+        if any(r.get("searched") for r in results):
+            now = self.library.clock.now()
+            queued = self.library.store.one(
+                """SELECT 1 FROM upgrade_watches w
+                   JOIN collections c ON c.id=w.collection_id
+                   WHERE w.state='queued' AND w.disabled=0 AND w.next_check_at<=?
+                     AND c.state<>'deleted' AND c.cancelled=0 LIMIT 1""",
+                (now,),
+            )
+            if queued:
+                return 5
         return TICK
 
     def _failure_delay(self, failures):
@@ -597,15 +609,30 @@ class UpgradeScanner(BackgroundService):
         return merged
 
     def _has_namesake(self, work, config):
-        """元数据里有没有和这部同名的另一部作品（重制版、同名旧作）。"""
-        queries = dict.fromkeys(
+        """元数据里有没有和这部同名的另一部作品（重制版、同名旧作）；线上结果缓存 7 天。"""
+        queries = list(dict.fromkeys(
             q for q in (work.get("original_title"), work.get("title")) if q
-        )
-        for query in queries:
-            found = metadata.search_works(config, work["provider"], query, work["kind"])
-            if any(rules.namesake(work, other) for other in found):
-                return True
-        return False
+        ))
+        if not queries:
+            return False
+
+        def compute():
+            for query in queries:
+                found = metadata.search_works(config, work["provider"], query, work["kind"])
+                if any(rules.namesake(work, other) for other in found):
+                    return True
+            return False
+
+        if config.get("mode") == "live" and config.get("data_dir"):
+            key = [
+                "upgrade:namesake-v1",
+                work.get("provider"),
+                work.get("kind"),
+                str(work.get("source_id") or ""),
+                queries,
+            ]
+            return bool(metadata.memo(config, key, compute, ttl=7 * 86400))
+        return compute()
 
     def _season_size(self, collection, config):
         """这一季实际有几集；查不到时返回 ``None``。"""
@@ -624,12 +651,17 @@ class UpgradeScanner(BackgroundService):
     def _search(self, context, config):
         root = self.library.folder
         result = search.start(root, config, context, {"sources": list(SOURCES)})
-        waited = 0.0
-        while result["status"] != "done" and waited < SEARCH_WAIT:
-            if self.stopped.wait(1.0):
+        deadline = time.monotonic() + SEARCH_WAIT
+        while result["status"] != "done" and time.monotonic() < deadline:
+            if self.stopped.is_set():
                 break
-            waited += 1.0
-            result = search.get(root, config, result["id"], context)
+            remaining = max(0.0, deadline - time.monotonic())
+            if search.wait(result["id"], timeout=min(0.5, remaining)):
+                result = search.get(root, config, result["id"], context)
+                if result["status"] == "done":
+                    break
+            elif not self.stopped.is_set():
+                result = search.get(root, config, result["id"], context)
         failed = [
             s for s in result["sources"] if s["status"] not in {"ok", "empty", "partial"}
         ]

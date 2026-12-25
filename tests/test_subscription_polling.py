@@ -557,3 +557,33 @@ def test_upsert_validation_errors_are_reported_in_field_order(env):
     # Validation happens before the tracking collection is created.
     assert library.store.one("SELECT COUNT(*) AS n FROM collections")["n"] == n_collections
     assert library.store.one("SELECT COUNT(*) AS n FROM subscriptions")["n"] == 0
+
+
+def test_live_feed_cache_deduplicates_identical_url_within_ttl(monkeypatch):
+    from types import SimpleNamespace
+
+    feed_mod.clear_feed_cache()
+    calls = []
+    xml = feed_mod._build_demo_rss_xml(
+        feed_mod._default_demo_entries("测试番", "喵萌奶茶屋", 1),
+        "https://mikanani.me",
+        "Mikan",
+    )
+
+    def fake_get_conditional(url, *, etag="", last_modified="", max_bytes=0):
+        calls.append((url, etag, last_modified))
+        return 200, xml, '"etag-1"', ""
+
+    monkeypatch.setattr(
+        feed_mod, "_mikan_http", lambda cfg: SimpleNamespace(get_conditional=fake_get_conditional)
+    )
+    spec = {
+        "type": "mikan",
+        "url": "https://mikanani.me/RSS/Bangumi?bangumiId=9001&subgroupid=382",
+    }
+    first = feed_mod.fetch_feed(spec, {"mode": "live"}, mode="live", cache_ttl=60.0)
+    second = feed_mod.fetch_feed(spec, {"mode": "live"}, mode="live", cache_ttl=60.0)
+    assert len(calls) == 1
+    assert first["status"] == 200 and second["items"] == first["items"]
+    assert second["items"] is not first["items"]
+    feed_mod.clear_feed_cache()

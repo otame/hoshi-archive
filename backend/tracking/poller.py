@@ -3,6 +3,7 @@
 import base64
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -318,12 +319,18 @@ class RssPoller(BackgroundService):
                 )
         return next_status, delay
 
-    def poll_subscription(self, collection_id: str, *, force: bool = False) -> dict:
+    def poll_subscription(
+        self, collection_id: str, *, force: bool = False, use_feed_cache: bool | None = None
+    ) -> dict:
         """Poll all feeds for one subscription safely under a per-subscription mutex."""
         with self._lock_for(collection_id):
-            return self._poll_subscription_locked(collection_id, force=force)
+            return self._poll_subscription_locked(
+                collection_id, force=force, use_feed_cache=use_feed_cache
+            )
 
-    def _poll_subscription_locked(self, collection_id: str, *, force: bool = False) -> dict:
+    def _poll_subscription_locked(
+        self, collection_id: str, *, force: bool = False, use_feed_cache: bool | None = None
+    ) -> dict:
         sub = tracking_service.get_subscription(
             self.library, collection_id, include_items=False, include_secrets=True
         )
@@ -337,11 +344,14 @@ class RssPoller(BackgroundService):
         stamp = self.library.utcnow()
         # 中途异常也会写回订阅，始终保留出错和尚未拉取的源。
         updated_feeds = [dict(f) for f in sub["feeds"]]
+        cache_ttl = 60.0 if (
+            self.mode == "live" and (not force if use_feed_cache is None else use_feed_cache)
+        ) else 0.0
         try:
             collection = self._adopt_new_targets(collection_id, collection)
             config = self.library.config()
             poll = _PollRound(collection_id, sub, collection, config, now, stamp)
-            fetched = self._fetch_feeds(poll, updated_feeds)
+            fetched = self._fetch_feeds(poll, updated_feeds, cache_ttl=cache_ttl)
             inputs = None
             if fetched.collected:
                 inputs = self._load_rule_inputs(poll)
@@ -428,14 +438,14 @@ class RssPoller(BackgroundService):
             allow_global_v2=bool(poll.config.get("rss_v2_enabled", False)),
         )
 
-    def _fetch_feeds(self, poll: _PollRound, updated_feeds: list[dict]) -> _FetchedFeeds:
+    def _fetch_feeds(
+        self, poll: _PollRound, updated_feeds: list[dict], *, cache_ttl: float = 0.0
+    ) -> _FetchedFeeds:
         """逐个拉取订阅源，只有 304 响应可以立即更新缓存标记。"""
         result = _FetchedFeeds()
         for feed_copy in updated_feeds:
             try:
-                fetched = feed_mod.fetch_feed(
-                    feed_copy,
-                    poll.config,
+                kwargs = dict(
                     mode=self.mode,
                     data_dir=self.library.folder,
                     work=poll.collection["work"],
@@ -443,6 +453,9 @@ class RssPoller(BackgroundService):
                     last_modified=str(feed_copy.get("last_modified") or ""),
                     collection=poll.collection,
                 )
+                if cache_ttl > 0:
+                    kwargs["cache_ttl"] = cache_ttl
+                fetched = feed_mod.fetch_feed(feed_copy, poll.config, **kwargs)
             except (TransferError, ValueError, OSError) as exc:
                 result.errors.append(mask_feed_url(getattr(exc, "message", str(exc))))
                 continue
@@ -751,7 +764,7 @@ class RssPoller(BackgroundService):
 
     def poll_now(self, collection_id: str | None = None) -> dict:
         if collection_id is not None:
-            return self.poll_subscription(collection_id, force=True)
+            return self.poll_subscription(collection_id, force=True, use_feed_cache=False)
         rows = self.library.store.all(
             """SELECT s.collection_id
                FROM subscriptions s
@@ -760,14 +773,24 @@ class RssPoller(BackgroundService):
                  AND c.state='active' AND c.cancelled=0
                ORDER BY s.next_poll_at ASC"""
         )
-        results = []
-        for row in rows:
-            results.append(self.poll_subscription(row["collection_id"], force=True))
+        cids = [row["collection_id"] for row in rows]
+        if self.mode == "live" and len(cids) > 1:
+            workers = min(4, len(cids))
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="rss-poll") as pool:
+                results = list(
+                    pool.map(
+                        lambda cid: self.poll_subscription(cid, force=True, use_feed_cache=True),
+                        cids,
+                    )
+                )
+        else:
+            results = [self.poll_subscription(cid, force=True, use_feed_cache=False) for cid in cids]
         return {"total": len(results), "results": results}
 
     def _step(self) -> float:
         now = self.library.clock.now()
-        due = self.library.store.one(
+        limit = 4 if self.mode == "live" else 1
+        due_rows = self.library.store.all(
             """SELECT s.collection_id
                FROM subscriptions s
                JOIN collections c ON c.id = s.collection_id
@@ -775,11 +798,16 @@ class RssPoller(BackgroundService):
                  AND c.state='active' AND c.cancelled=0
                  AND s.next_poll_at <= ?
                ORDER BY s.next_poll_at ASC
-               LIMIT 1""",
-            (now,),
+               LIMIT ?""",
+            (now, limit),
         )
-        if due:
-            self.poll_subscription(due["collection_id"])
+        if due_rows:
+            cids = [r["collection_id"] for r in due_rows]
+            if len(cids) > 1:
+                with ThreadPoolExecutor(max_workers=len(cids), thread_name_prefix="rss-due") as pool:
+                    list(pool.map(self.poll_subscription, cids))
+            else:
+                self.poll_subscription(cids[0])
             return 0.0
         upcoming = self.library.store.one(
             """SELECT MIN(s.next_poll_at) AS due_at

@@ -286,3 +286,32 @@ def test_managed_mount_shows_dependency_on_115_without_accepting_edits(disk, mon
     assert client.delete("/api/openlist").is_success
     assert not client.get(endpoint).json()["connected"]
     assert client.get(endpoint).json()["uses_115"]
+
+
+def test_interrupted_baidu_file_resumes_from_part_offset(disk, monkeypatch):
+    client, route, worker, c, files = disk
+    files.clear()
+    payload = VIDEO
+    files["Show S01E01.mkv"] = payload
+    offsets = []
+
+    def resumable_stream(url, offset, size, **kwargs):
+        offsets.append(offset)
+        if len(offsets) == 1:
+            yield payload[:64]
+            raise OSError("transient drop")
+        yield payload[offset:]
+
+    monkeypatch.setattr(openlist, "stream", resumable_stream)
+    assert client.post(route, json={"path": "Show"}).is_success
+    worker._step()
+    lib = worker.lib
+    assert offsets == [0]
+    assert not service.load_assets(lib.folder, lib.config(), c)["assets"]
+    saved = next(baidu_jobs.jobs(lib.folder))
+    baidu_jobs.save(lib.folder, {**saved, "due": 0})
+    baidu_jobs.BaiduWorker(lib)._step()
+    assert offsets == [0, 64]
+    assets = service.load_assets(lib.folder, lib.config(), c)["assets"]
+    assert len(assets) == 1 and Path(assets[0]["path"]).read_bytes() == payload
+    assert not list(Path(lib.config()["download_root"]).rglob("*.part"))

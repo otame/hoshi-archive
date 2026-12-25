@@ -1,5 +1,6 @@
 """每个任务一份原子快照。已完成文件只读保留，停止监控不会删除网盘或本地文件。"""
 
+import copy
 import hashlib
 import json
 import os
@@ -15,13 +16,51 @@ from .torrents import TransferError
 
 LOCK = threading.RLock()
 RUNNING = {}
+_JOBS_CACHE_LOCK = threading.Lock()
+_JOBS_CACHE: dict[str, tuple[tuple, list[dict]]] = {}
+_EMPTY_BACKOFF = (5, 15, 30, 60)
+
+
+def _jobs_signature(folder: Path):
+    try:
+        entries = []
+        with os.scandir(folder) as it:
+            for e in it:
+                if e.name.endswith(".json") and e.is_file():
+                    st = e.stat()
+                    entries.append((e.name, st.st_mtime_ns, st.st_size))
+        entries.sort()
+        return tuple(entries)
+    except OSError:
+        return None
 
 
 def jobs(root, cid=None):
-    for file in (Path(root) / "baidu").glob("*.json"):
-        job = json.loads(file.read_text("utf-8"))
+    folder = Path(root) / "baidu"
+    sig = _jobs_signature(folder)
+    if sig is None:
+        return
+    if not sig:
+        with _JOBS_CACHE_LOCK:
+            _JOBS_CACHE.pop(str(folder), None)
+        return
+    key = str(folder)
+    with _JOBS_CACHE_LOCK:
+        cached = _JOBS_CACHE.get(key)
+    if cached is not None and cached[0] == sig:
+        loaded = cached[1]
+    else:
+        loaded = []
+        for name, _, _ in sig:
+            try:
+                loaded.append(json.loads((folder / name).read_text("utf-8")))
+            except (OSError, ValueError):
+                continue
+        with _JOBS_CACHE_LOCK:
+            _JOBS_CACHE[key] = (sig, loaded)
+    for job in loaded:
         if cid is None or job["cid"] == cid:
-            yield job
+            yield copy.deepcopy(job)
 
 
 def save(root, job):
@@ -30,6 +69,8 @@ def save(root, job):
     with tempfile.NamedTemporaryFile(dir=folder, mode="w", encoding="utf-8", delete=False) as f:
         json.dump(job, f)
     os.replace(f.name, folder / (job["id"] + ".json"))
+    with _JOBS_CACHE_LOCK:
+        _JOBS_CACHE.pop(str(folder), None)
 
 
 def public(job):
@@ -169,7 +210,14 @@ class BaiduWorker(BackgroundService):
                                   else "回传失败，请检查授权、文件及剩余空间")
                 job["message"] += "，稍后重试"
                 self.record_error("BAIDU")
-            job["due"] = time.time() + (300 if job["watch"] else 60)
+            if job.pop("_empty_listing", False):
+                n = int(job.get("empty_polls") or 0) + 1
+                job["empty_polls"] = n
+                delay = 300 if (job["watch"] and job["files"]) else _EMPTY_BACKOFF[min(n - 1, len(_EMPTY_BACKOFF) - 1)]
+            else:
+                job.pop("empty_polls", None)
+                delay = 300 if job["watch"] else 60
+            job["due"] = time.time() + delay
             with LOCK:
                 RUNNING.pop(job["id"], None)
                 if not cancel.is_set() and self.current(job):
@@ -191,8 +239,10 @@ class BaiduWorker(BackgroundService):
         listing = list(disk.files(job["path"], job["single"], job["subtitles"]))
         if not listing:
             job["message"] = "暂未发现可导入文件，将继续检查"
+            job["_empty_listing"] = True
             return
         complete = {}
+        parts_dir = Path(job["root"]) / ".hoshi-baidu" / ".parts"
         for remote, size, modified in listing:
             if cancel.is_set() or self.stopped.is_set():
                 return
@@ -213,19 +263,54 @@ class BaiduWorker(BackgroundService):
             dest.parent.mkdir(parents=True, exist_ok=True)
             if dest.exists():
                 baidu.fail("本地存在未登记的同名文件，已停止写入")
-            with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".part") as tmp:
-                disk.fetch(remote, size, modified, tmp, lambda: not (cancel.is_set() or self.stopped.is_set()))
-                tmp.flush()
+            parts_dir.mkdir(parents=True, exist_ok=True)
+            part_key = hashlib.sha256(
+                f"{job['id']}\n{name}\n{size}\n{modified}".encode()
+            ).hexdigest()[:24]
+            part = parts_dir / f"{part_key}.part"
+            if part.is_symlink():
+                baidu.fail("本地临时目录包含符号链接")
+            offset = 0
+            if part.is_file():
+                psize = part.stat().st_size
+                if 0 < psize < size:
+                    offset = psize
+                else:
+                    part.unlink(missing_ok=True)
+            keep_part = False
+            try:
+                mode = "r+b" if offset else "wb"
+                with part.open(mode) as tmp:
+                    if offset:
+                        tmp.seek(offset)
+                    disk.fetch(
+                        remote,
+                        size,
+                        modified,
+                        tmp,
+                        lambda: not (cancel.is_set() or self.stopped.is_set()),
+                        offset=offset,
+                    )
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
                 with LOCK:
                     if cancel.is_set() or not self.current(job):
                         return
                     # 先记下临时文件的身份，重启后只认自己已完成的硬链接。
-                    entry = dict(size=size, modified=modified, stamp=cloud_jobs.stamp(Path(tmp.name)))
+                    entry = dict(size=size, modified=modified, stamp=cloud_jobs.stamp(part))
                     job["pending"][name] = entry
                     job["message"] = f"回传中，已下载 {len(job['pending'])} 个文件"
                     save(self.lib.folder, job)
-                    os.link(tmp.name, dest)
+                    os.link(part, dest)
                     complete[name] = entry
+            except OSError:
+                # 瞬时网络/IO 中断保留 .part 供下次断点续传；取消或明确截断错误立即清理。
+                if not (cancel.is_set() or self.stopped.is_set()):
+                    keep_part = True
+                raise
+            finally:
+                if not keep_part:
+                    part.unlink(missing_ok=True)
         if complete.keys() != job["pending"].keys():
             baidu.fail("下载期间云端清单发生变化")
         job["files"].update(complete)

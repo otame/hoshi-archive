@@ -1,4 +1,5 @@
 import re
+import threading
 import time
 import unicodedata
 import uuid
@@ -16,6 +17,36 @@ from .store import db, dumps, load
 from .torrents import TransferError
 
 _pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="bd-search")
+_search_events_lock = threading.Lock()
+_search_events: dict[str, list] = {}
+
+
+def _register_search_wait(ident: str, count: int) -> None:
+    if count <= 0:
+        return
+    with _search_events_lock:
+        _search_events[ident] = [threading.Event(), count]
+
+
+def _finish_search_source(ident: str) -> None:
+    with _search_events_lock:
+        entry = _search_events.get(ident)
+        if entry is None:
+            return
+        entry[1] -= 1
+        if entry[1] <= 0:
+            entry[0].set()
+            _search_events.pop(ident, None)
+
+
+def wait(ident: str, timeout: float | None = None) -> bool:
+    """Wait until all background sources of search `ident` finish (True if done)."""
+    with _search_events_lock:
+        entry = _search_events.get(ident)
+        ev = entry[0] if entry is not None else None
+    if ev is None:
+        return True
+    return ev.wait(timeout)
 
 TERM_LIMIT = 195
 # dmhy 的关键词超过 60 个字符就回 HTTP 400（2026-12-17 实测，61 个字符即报错）。
@@ -275,6 +306,39 @@ def _fetch(
     later=(),
     previous_u2="",
 ):
+    try:
+        _fetch_inner(
+            root,
+            config,
+            collection,
+            ident,
+            source,
+            queries,
+            page,
+            target=target,
+            enrich=enrich,
+            season=season,
+            later=later,
+            previous_u2=previous_u2,
+        )
+    finally:
+        _finish_search_source(ident)
+
+
+def _fetch_inner(
+    root,
+    config,
+    collection,
+    ident,
+    source,
+    queries,
+    page,
+    target="bd",
+    enrich=False,
+    season=None,
+    later=(),
+    previous_u2="",
+):
     mode = config.get("mode", "demo")
     if enrich:
         work = collection["work"]
@@ -432,6 +496,8 @@ def start(root, config, collection, body):
             "INSERT INTO results VALUES(?,?,?,'searching','正在搜索',-1,0,?)",
             [(ident, s, "[]", int(time.time())) for s in enabled],
         )
+    if config.get("mode") != "demo":
+        _register_search_wait(ident, len(enabled))
     for s in enabled:
         enrich = (
             s == "nyaa"
