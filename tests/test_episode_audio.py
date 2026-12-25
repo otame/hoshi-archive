@@ -249,7 +249,12 @@ def test_real_multitrack_mux_preserves_streams_metadata_and_source(features, tmp
     summary = mux_episode(video, [audio], out, {})
     assert summary == {"channels": 6, "track": 3, "added": 2}
     assert original == [digest(path) for path in features]
-    info = probe(out, {})
+    info = probe(out, {}, include_data_hash=True)
+    plain = probe(out, {})
+    assert not any(
+        s["codec_type"] == "attachment" and s.get("extradata_hash")
+        for s in plain["streams"]
+    )
     tracks = [s for s in info["streams"] if s["codec_type"] == "audio"]
     assert [
         (s["codec_name"], s["channels"], s["disposition"]["default"]) for s in tracks

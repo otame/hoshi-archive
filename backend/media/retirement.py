@@ -372,16 +372,14 @@ def _check_outputs(proofs):
 
 
 def _check_member_outputs(proofs, source):
+    # `_remove()` 在拿 `library.work` 锁后已通过 `_check_mounts()` 核验全部入库成品和字体，
+    # 此处仅逐项核对当前源文件直接对应的成品，避免对字体/字幕/压缩包重复 O(N*M) 全量扫盘。
     for proof in proofs:
         targets = proof["destinations"].get(source)
         if targets:
             for name in targets:
                 if not same_stamp(_snapshot(Path(name)), proof["outputs"][name]):
                     _flag("对应的入库成品已变化，已保留下载源文件", "CLEANUP_CHANGED")
-        elif Path(source).suffix.lower() in SIDECARS | FONT_SUFFIXES or archive_part(
-            source
-        ):
-            _check_outputs([proof])
 
 
 def _check_scope(config, content, remote_hash, torrents):
@@ -687,11 +685,9 @@ def _seeding_satisfied(row, remote):
     return True
 
 
-def _apply_share_limits(qb, row, remote):
-    """Push qB share limits only after library outputs have been verified and recorded."""
-    # U2 由 retire 直接核对 qB 的实际分享率或做种时间，避免触发下载器的自动删源动作。
+def _needs_share_limits(qb, row, remote):
     if row.get("source") == "u2" or not hasattr(qb, "set_share_limits"):
-        return
+        return False
     want_ratio = float(row.get("seed_ratio") or 0.0)
     want_hours = int(row.get("seed_hours") or 0)
     target_ratio = want_ratio if want_ratio > 0 else -1.0
@@ -703,8 +699,32 @@ def _apply_share_limits(qb, row, remote):
         and abs(float(cur_ratio) - target_ratio) < 1e-3
     )
     time_matches = isinstance(cur_minutes, int) and cur_minutes == target_minutes
-    if ratio_matches and time_matches:
-        return
+    return not (ratio_matches and time_matches)
+
+
+def _seeding_delay(row, remote, *, pushed_limits=False):
+    """估算保种状态下的下次复核间隔：需要确认分享限制时 60s，稳态保种按剩余时长自适应拉长。"""
+    if pushed_limits:
+        return 60
+    want_ratio = float(row.get("seed_ratio") or 0.0)
+    want_hours = int(row.get("seed_hours") or 0)
+    if want_ratio > 0:
+        return 300
+    if want_hours > 0:
+        remaining = max(0.0, want_hours * 3600.0 - float(remote.get("seeding_time") or 0.0))
+        return min(600, max(60, int(remaining / 4)))
+    return 60
+
+
+def _apply_share_limits(qb, row, remote):
+    """Push qB share limits only after library outputs have been verified and recorded."""
+    # U2 由 retire 直接核对 qB 的实际分享率或做种时间，避免触发下载器的自动删源动作。
+    if not _needs_share_limits(qb, row, remote):
+        return False
+    want_ratio = float(row.get("seed_ratio") or 0.0)
+    want_hours = int(row.get("seed_hours") or 0)
+    target_ratio = want_ratio if want_ratio > 0 else -1.0
+    target_minutes = want_hours * 60 if want_hours > 0 else -1
     try:
         qb.set_share_limits(
             remote["hash"],
@@ -713,6 +733,7 @@ def _apply_share_limits(qb, row, remote):
         )
     except TransferError as exc:
         log.warning("下发保种分享限制失败（%s）：%s", row["id"], exc.code)
+    return True
 
 
 def failure_result(exc):
@@ -796,9 +817,13 @@ def prepare(library, config, collection, assets, plan, report, fonts=None, lease
     if not rows:
         return None
     with database(library.folder) as db:
-        manual = {r[0] for r in db.execute(
-            "SELECT id FROM requests WHERE collection='source-schedule' AND state='manual'"
-        )}
+        schedules = {
+            r["id"]: (r["state"], load(r["result"]))
+            for r in db.execute(
+                "SELECT id,state,result FROM requests WHERE collection='source-schedule'"
+            )
+        }
+    manual = {tid for tid, (state, _) in schedules.items() if state == "manual"}
     results, counted = [], set()
     for row in rows:
         tid = row["id"]
@@ -824,11 +849,6 @@ def prepare(library, config, collection, assets, plan, report, fonts=None, lease
                     results.append(_result("seeding", "已入库，按保种设置保留下载器做种"))
                     continue
                 binding = _binding(config, row, collection)
-                proof = _superseded_proof(library.folder, collection, assets, tid)
-                if not proof:
-                    proof = _proof(library.folder, collection, plan, assets, tid, fonts, config)
-                if not proof:
-                    _flag("等待本单文件清单", "CLEANUP_PENDING")
                 members = {
                     a["path"]: _snapshot(Path(a["path"]))
                     for a in assets if a.get("transfer_id") == tid
@@ -836,13 +856,53 @@ def prepare(library, config, collection, assets, plan, report, fonts=None, lease
                 revision = lease.revision if lease else library.store.one(
                     "SELECT media_revision FROM collections WHERE id=?", (cid,)
                 )["media_revision"]
-                proof.update(binding=binding, revision=revision, plan=report["plan_version"],
-                             manifest=row["version"], members=_member_version(members),
-                             member_stamps=members)
-                if fonts and any(name in members for name in fonts["covered"]):
-                    proof["font_root"] = config.get("font_root")
-                _save_proof(library, cid, tid, proof, lease)
-            _, last = _receipt(library.folder, "source-schedule", tid)
+                expected_font_root = (
+                    config.get("font_root")
+                    if fonts and any(name in members for name in fonts["covered"])
+                    else None
+                )
+                member_ver = _member_version(members)
+                old = _stored(library.folder, cid, "source-proof:" + tid)
+                up_to_date = (
+                    bool(members)
+                    and tid in schedules
+                    and isinstance(old, dict)
+                    and old.get("binding") == binding
+                    and old.get("plan") == report["plan_version"]
+                    and old.get("manifest") == row["version"]
+                    and old.get("revision") == revision
+                    and old.get("library") == collection["library_root"]
+                    and old.get("font_root") == expected_font_root
+                    and old.get("members") == member_ver
+                    and all(
+                        same_stamp(old.get("member_stamps", {}).get(p), sig)
+                        for p, sig in members.items()
+                    )
+                    and (
+                        not expected_font_root
+                        or all(
+                            same_stamp(old.get("outputs", {}).get(k), v)
+                            for k, v in (fonts or {}).get("outputs", {}).items()
+                        )
+                    )
+                )
+                if not up_to_date:
+                    proof = _superseded_proof(library.folder, collection, assets, tid)
+                    if not proof:
+                        proof = _proof(library.folder, collection, plan, assets, tid, fonts, config)
+                    if not proof:
+                        _flag("等待本单文件清单", "CLEANUP_PENDING")
+                    proof.update(binding=binding, revision=revision, plan=report["plan_version"],
+                                 manifest=row["version"], members=member_ver,
+                                 member_stamps=members)
+                    if expected_font_root is not None:
+                        proof["font_root"] = expected_font_root
+                    _save_proof(library, cid, tid, proof, lease)
+            sched = schedules.get(tid)
+            if sched is None:
+                _, last = _receipt(library.folder, "source-schedule", tid)
+            else:
+                last = sched[1]
             results.append((last or {}).get("result") or _result("pending", "等待核对下载源文件"))
         except (OSError, TransferError, MediaError) as exc:
             results.append(failure_result(exc))
@@ -985,7 +1045,7 @@ def protect_remaining(library, tid):
     return True
 
 
-def retire(library, tid, status):
+def retire(library, tid, status, *, next_delay=None):
     """One attempt under the task command lock, including a fresh remote inspection."""
     cfg = library.config()
     row, proofs, version = _current(library, cfg, tid, status)
@@ -1002,18 +1062,24 @@ def retire(library, tid, status):
             torrents = qb.torrents()
     current = lookup(torrents, load(row["hashes"]), row["tag"])
     try:
+        if not direct and current:
+            if not controls.owned_remote(row, [current]) or current["hash"] != row["remote_hash"]:
+                _flag("下载器中的任务所有者已变化")
+            if not _seeding_satisfied(row, current):
+                pushed = False
+                if _needs_share_limits(qb, row, current):
+                    _check_mounts(library, proofs)
+                    if _current(library, cfg, tid, status)[2] != version:
+                        _flag("入库凭据发生变化", "CLEANUP_PENDING")
+                    pushed = _apply_share_limits(qb, row, current)
+                if next_delay is not None:
+                    next_delay.append(_seeding_delay(row, current, pushed_limits=pushed))
+                return _result("seeding", "正在保种，达标后自动清理")
         _check_mounts(library, proofs)
         if direct:
             if not recovering:
                 journal = _direct_manifest(library, cfg, row, proofs)
         elif current:
-            if not controls.owned_remote(row, [current]) or current["hash"] != row["remote_hash"]:
-                _flag("下载器中的任务所有者已变化")
-            if not _seeding_satisfied(row, current):
-                if _current(library, cfg, tid, status)[2] != version:
-                    _flag("入库凭据发生变化", "CLEANUP_PENDING")
-                _apply_share_limits(qb, row, current)
-                return _result("seeding", "正在保种，达标后自动清理")
             files = qb.files(current["hash"])
             skipped = review.skipped_names(row["manifest"])
             if row["manifest"] and review._manifest(

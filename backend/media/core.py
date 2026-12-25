@@ -831,6 +831,11 @@ def plex_path(root, work, targets, suffix, naming=None):
     return Path(root) / folder / f"S{season:02d}" / (stem + suffix.lower())
 
 
+@lru_cache(maxsize=32)
+def _which(name, path_env):
+    return shutil.which(name, path=path_env)
+
+
 def media_executable(name, config):
     exe = config.get(name) or os.environ.get(name.upper() + "_PATH")
     if not exe and name == "ffmpeg":
@@ -839,7 +844,7 @@ def media_executable(name, config):
             sibling = Path(probe_exe).with_name("ffmpeg" + Path(probe_exe).suffix)
             if sibling.is_file():
                 exe = str(sibling)
-    exe = exe or shutil.which(name)
+    exe = exe or _which(name, os.environ.get("PATH", ""))
     if not exe:
         raise MediaError(
             "PROBE_UNAVAILABLE" if name == "ffprobe" else "AUDIO_MUX_UNAVAILABLE",
@@ -862,9 +867,12 @@ def watching_probes(callback):
         _probed.callback = before
 
 
-def probe(path, config, *, require_video=True):
+def probe(path, config, *, require_video=True, include_data_hash=False):
     value = _cached_probe(
-        str(path), tuple(stamp(path)), media_executable("ffprobe", config)
+        str(path),
+        tuple(stamp(path)),
+        media_executable("ffprobe", config),
+        bool(include_data_hash),
     )
     if callback := getattr(_probed, "callback", None):
         callback(str(path))
@@ -876,26 +884,25 @@ def probe(path, config, *, require_video=True):
 
 
 @lru_cache(maxsize=512)
-def _cached_probe(path, signature, exe):
+def _cached_probe(path, signature, exe, include_data_hash=False):
+    cmd = [
+        exe,
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        NATIVE_MEDIA_FORMATS,
+        "-show_streams",
+        "-show_format",
+        "-show_chapters",
+    ]
+    if include_data_hash:
+        cmd.extend(["-show_data_hash", "sha256"])
+    cmd.extend(["-of", "json", str(Path(path).resolve())])
     try:
         result = subprocess.run(
-            [
-                exe,
-                "-v",
-                "error",
-                "-protocol_whitelist",
-                "file",
-                "-format_whitelist",
-                NATIVE_MEDIA_FORMATS,
-                "-show_streams",
-                "-show_format",
-                "-show_chapters",
-                "-show_data_hash",
-                "sha256",
-                "-of",
-                "json",
-                str(Path(path).resolve()),
-            ],
+            cmd,
             capture_output=True,
             timeout=30,
             check=True,

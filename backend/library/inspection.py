@@ -73,7 +73,7 @@ def _inventory(library, c, report):
         for path in folder.iterdir():
             st = path.stat(follow_symlinks=False)
             entries[str(path)] = (
-                st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+                st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns
             )
     if any(str(path) not in entries for path in destinations):
         raise FileNotFoundError

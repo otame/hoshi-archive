@@ -170,11 +170,17 @@ def test_copy_shares_blocks_or_reads_the_source_only_once(env, monkeypatch, supp
     monkeypatch.setattr(publish.shutil, "copyfileobj", lambda *a: copied.append(1) or copyfileobj(*a))
     monkeypatch.setattr(publish, "digest", lambda path: read.append(Path(path).suffix) or digest(path))
     for _ in range(2):  # 第二次成品已在位，不能再读。
-        assert publish.apply_plan(data, config, collection, plan)["published"] == [KEY]
+        res = publish.apply_plan(data, config, collection, plan)
+        assert res["published"] == [KEY]
         assert dst.read_bytes() == video.read_bytes()
         # 克隆共用同一份数据，不用再读。不支持时退回普通复制，复制时顺便算源文件摘要，只回读
         # 暂存副本。改名后不再读，尤其不能占着写事务读。
         assert (len(copied), read) == ((0, []) if supported else (1, [".part"]))
+    # mode=existing 且台账一致时走 O(1) 只读快路径，不再调用 _write 或重写台账。
+    existing_plan = _plan(config, collection, [_op(KEY, "video", video, dst, mode="existing")])
+    monkeypatch.setattr(publish, "_write", lambda *a, **k: pytest.fail("existing 组不应触发 _write"))
+    fast = publish.apply_plan(data, config, collection, existing_plan)
+    assert fast["published"] == [KEY] and fast["written"] == [] and fast["recorded"] == []
 
 
 def test_shared_staged_file_outlives_the_collection_that_gave_up(env):

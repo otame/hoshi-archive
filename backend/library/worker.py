@@ -92,8 +92,8 @@ class Worker:
             staging = bool(result.get("staging"))
             issues.extend(result.get("issues", []))
             if (
-                result.get("published")
-                or result.get("ancillary")
+                result.get("written")
+                or result.get("recorded")
                 or result.get("swapped")
                 or result.get("replaced")
             ):
@@ -103,6 +103,8 @@ class Worker:
                 )
                 if preview_only and approval.finished(plan):
                     approval.withdraw(self.folder, cid)
+            elif preview_only and approval.finished(plan):
+                approval.withdraw(self.folder, cid)
         if proceed():
             stager.settle()
         report, done = self._record(c, batch, plan, issues)

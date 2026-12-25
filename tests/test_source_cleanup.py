@@ -254,6 +254,29 @@ def test_seven_zip_fonts_are_extracted(tmp_path):
     assert (tmp_path / "Fonts/思源黑体.otf").read_bytes() == b"seven zip font"
     again = fonts.collect(tmp_path / "state", config, {"id": "one"}, [asset])
     assert again["added"] == 0 and again["covered"] == first["covered"]
+    # 无字体压缩包首次扫描后写入空负缓存，后续刷新不再重新打开压缩包；已收集的字体包亦不再重开。
+    scans = tmp_path / "downloads" / "Scans.zip"
+    with zipfile.ZipFile(scans, "w") as archive:
+        archive.writestr("booklet/01.jpg", b"jpeg")
+    scans_asset = {"path": str(scans), "relative": "Scans.zip"}
+    assert fonts.collect(tmp_path / "state", config, {"id": "one"}, [scans_asset])["packages"] == []
+    opened = []
+    real_zip = fonts.zipfile.ZipFile
+
+    def track_zip(p, *a, **k):
+        opened.append(Path(p).name)
+        return real_zip(p, *a, **k)
+
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr(fonts.zipfile, "ZipFile", track_zip)
+        monkeypatch.setattr(
+            py7zr, "SevenZipFile", lambda *a, **k: pytest.fail("已收齐字体包不应再次打开")
+        )
+        cached = fonts.collect(tmp_path / "state", config, {"id": "one"}, [asset, scans_asset])
+        assert cached["covered"] == first["covered"] and opened == []
+    finally:
+        monkeypatch.undo()
     # A font that was deleted from the folder is collected again while its source exists.
     (tmp_path / "Fonts/思源黑体.otf").unlink()
     fonts.collect(tmp_path / "state", config, {"id": "one"}, [asset])
