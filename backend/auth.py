@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import ipaddress
+import os
 import secrets
 import threading
 import time
@@ -103,7 +104,7 @@ class AdminSessions:
 
     def _stamp(self):
         path = getattr(self.store, "path", None)
-        return change_stamp(path) if path is not None else None
+        return change_stamp(path) if isinstance(path, (str, bytes, os.PathLike)) else None
 
     def invalidate_cache(self):
         with self.lock:

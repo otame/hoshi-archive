@@ -15,6 +15,7 @@ _SESSION_LOCK = threading.Lock()
 _SESSIONS: dict[tuple, requests.Session] = {}
 _MAX_POOLED_SESSIONS = 16
 _REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
+_ORIG_OPENER_OPEN = request.OpenerDirector.open
 
 
 def _pooled_session(direct: bool, proxy: str, cookie_jar):
@@ -205,7 +206,7 @@ class Http:
         if validators is not None:
             hdr.update(conditional_headers(*validators))
             field = None
-        if self._custom_opener is not None:
+        if self._custom_opener is not None or request.OpenerDirector.open is not _ORIG_OPENER_OPEN:
             return self._request_opener(
                 url, hdr, field, data=data, until=until, validators=validators, max_bytes=max_bytes
             )
@@ -289,7 +290,7 @@ class Http:
     def _request_opener(self, url, hdr, field, *, data=None, until=None, validators=None, max_bytes=MAX_RESPONSE):
         req = request.Request(url, data=data, headers=hdr)
         try:
-            with self._custom_opener.open(req, timeout=self.timeout) as response:
+            with self.opener.open(req, timeout=self.timeout) as response:
                 if until is not None:
                     return _read_until(response, until)
                 body = response.read(max_bytes + 1)
