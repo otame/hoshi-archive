@@ -364,7 +364,7 @@ class SettingsPatch(JsonBody):
     qb_api_key: SkipValidation[str | None] = None
     plex_url: SkipValidation[str | None] = None
     plex_token: SkipValidation[str | None] = None
-    plex_section_tiers: SkipValidation[dict[str, Literal["auto", "bd", "web"]] | None] = Field(
+    plex_section_tiers: SkipValidation[dict[str, Literal["auto", "bd", "dvd", "web"]] | None] = Field(
         None, description="Plex 媒体库 ID → 片源标注"
     )
     plex_tracking_root: SkipValidation[str | None] = None

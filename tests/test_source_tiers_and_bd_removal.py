@@ -280,8 +280,11 @@ def test_legacy_bd_upgrade_settings_silently_ignored_and_stripped_on_save(tmp_pa
 def test_source_tier_helpers_and_path_isolation():
     assert ledger.summarize_tier([]) is None
     assert ledger.summarize_tier(["bdrip", "remux"]) == "bd"
+    assert ledger.summarize_tier(["dvd", "dvdrip"]) == "dvd"
+    assert ledger.summarize_tier(["dvd", "unknown"]) == "dvd"
     assert ledger.summarize_tier(["web", "tv"]) == "web"
     assert ledger.summarize_tier(["bdrip", "web"]) == "mixed"
+    assert ledger.summarize_tier(["bdrip", "dvd"]) == "mixed"
     assert ledger.summarize_tier(["unknown"]) == "unknown"
     assert ledger.summarize_tier(["bdrip", "unknown"]) == "bd"
 
@@ -291,6 +294,9 @@ def test_source_tier_helpers_and_path_isolation():
         ("WEBRip", "web"),
         ("TVRip", "web"),
         ("HDTV", "web"),
+        ("DVD", "dvd"),
+        ("DVDRip", "dvd"),
+        ("DVD-Remux", "dvd"),
         ("BluRay", "bd"),
         ("Blu-Ray", "bd"),
         ("BDRip", "bd"),
@@ -328,10 +334,14 @@ def test_source_tier_helpers_and_path_isolation():
     ):
         assert ledger.classify_source_text(sample) == expected, sample
 
-    # BDMV/ISO preserves disc semantics in classify_release_source
+    # BDMV/ISO preserves disc semantics in classify_release_source; DVD returns dvd
     assert ledger.classify_release_source("Show [BDMV]") == "disc"
     assert ledger.classify_release_source("Show.BD-ISO.iso") == "disc"
     assert ledger.classify_release_source("[Group] Show - 01 [原盘]") == "disc"
+    assert ledger.classify_release_source("[GANTZ][DVDRIP][704x396]") == "dvd"
+    from backend.transfers import sources as transfer_sources
+
+    assert transfer_sources.classify("[杀戮都市][GANTZ][DVDRIP][704x396][MKV]") == "dvd"
     # Stripping known media/download root avoids root-folder false positives
     assert (
         ledger.classify_source_text(
@@ -358,6 +368,7 @@ def test_collection_source_tiers_batch_resolution_priorities(tmp_path):
     )
     c_arch_tr = lib.create(_work("900006"), "aired", _targets(1, 1), {})
     c_unk = lib.create(_work("900007"), "aired", _targets(1, 1), {})
+    c_dvd = lib.create(_work("900009"), "aired", _targets(1, 1), {})
     c_unpub = lib.create(_work("900008"), "aired", _targets(1, 1), {})
 
     with operations_db(tmp_path) as db:
@@ -413,6 +424,15 @@ def test_collection_source_tiers_batch_resolution_priorities(tmp_path):
             dest="/tv/Plain - S01E01.mkv",
             tier="unknown",
         )
+        # archive with legacy unknown tier & DVDRip source path -> recovers 'dvd'
+        ledger.record_installed_version(
+            db,
+            c_dvd["id"],
+            "S01E01",
+            source="/dl/Gantz/[FOSKYFANS&TGF][GANTZ][DVDrip][GB_BIG5][14].mkv",
+            dest="/tv/Gantz - S01E01.mkv",
+            tier="unknown",
+        )
 
     c_arch_tr["report"] = {
         "transfers": [{"id": "t_bd", "title": "[VCB-Studio] Show [BDRip 1080p]"}],
@@ -421,7 +441,7 @@ def test_collection_source_tiers_batch_resolution_priorities(tmp_path):
 
     tiers = ledger.collection_source_tiers(
         tmp_path,
-        [c_bd, c_web, c_mix, c_path_bd, c_track_unk, c_arch_tr, c_unk, c_unpub],
+        [c_bd, c_web, c_mix, c_path_bd, c_track_unk, c_arch_tr, c_unk, c_dvd, c_unpub],
     )
     assert tiers == {
         c_bd["id"]: "bd",
@@ -431,6 +451,7 @@ def test_collection_source_tiers_batch_resolution_priorities(tmp_path):
         c_track_unk["id"]: "web",
         c_arch_tr["id"]: "bd",
         c_unk["id"]: "unknown",
+        c_dvd["id"]: "dvd",
         c_unpub["id"]: None,
     }
 

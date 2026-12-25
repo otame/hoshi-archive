@@ -54,6 +54,7 @@ _REASON_PRIORITY = {
     "plex_section": 0,
     "tracking_root": 1,
     "filename_bd": 2,
+    "filename_dvd": 2,
     "filename_web": 2,
     "lossless_audio": 3,
     "bd_audio": 4,
@@ -211,14 +212,14 @@ def _classify_part_fast(
         return "web", "tracking_root"
     if raw_file.strip():
         if is_dvd_source(raw_file, roots=roots):
-            return "unknown", "filename_dvd"
+            return "dvd", "filename_dvd"
         text_tier = classify_source_text(
             raw_file,
             roots=roots,
             allow_parent=allow_parent,
             allow_grandparent=allow_grandparent,
         )
-        if text_tier in {"bd", "web"}:
+        if text_tier in {"bd", "dvd", "web"}:
             return text_tier, f"filename_{text_tier}"
     return _classify_part_streams(media, part, allow_media_fallback=False)
 
@@ -228,7 +229,7 @@ def _summarize_tier_reason(pairs: list[tuple[str, str]]) -> tuple[str, str]:
     tier = summarize_tier(tiers) or "unknown"
     if tier == "mixed":
         return "mixed", "mixed"
-    if tier in {"bd", "web"}:
+    if tier in {"bd", "dvd", "web"}:
         matching = [r for t, r in pairs if t == tier and r and r != "unknown"]
         if matching:
             best = min(matching, key=lambda r: _REASON_PRIORITY.get(r, 90))
@@ -239,7 +240,7 @@ def _summarize_tier_reason(pairs: list[tuple[str, str]]) -> tuple[str, str]:
 
 def _resolve_single_media_pairs(pairs: list[tuple[str, str]]) -> tuple[str, str]:
     """Resolve stacked parts (e.g. CD1/CD2) within ONE Media version into one (tier, reason)."""
-    known = [(t, r) for t, r in pairs if t in {"bd", "web", "mixed"}]
+    known = [(t, r) for t, r in pairs if t in {"bd", "dvd", "web", "mixed"}]
     if not known:
         return "unknown", "unknown"
     best_prio = min(_REASON_PRIORITY.get(r, 90) for _, r in known)
@@ -300,14 +301,15 @@ def _classify_item_versions(
                 allow_grandparent=p_allow_grand,
             )
             if reason == "filename_dvd":  # 音轨再好也不是 BD，不用再读流信息。
-                part_pairs.append(("unknown", "unknown"))
+                part_pairs.append(("dvd", "filename_dvd"))
                 continue
             has_streams = bool(_valid_streams(part))
             strict_sig, fb_sig = _part_cache_sig(rating_key, part, updated_at)
             if (
-                tier in {"bd", "web"}
+                tier in {"bd", "dvd", "web"}
                 and has_streams
-                and reason not in {"tracking_root", "filename_bd", "filename_web", "plex_section"}
+                and reason
+                not in {"tracking_root", "filename_bd", "filename_dvd", "filename_web", "plex_section"}
                 and strict_sig
                 and cache_writes is not None
             ):
@@ -323,7 +325,7 @@ def _classify_item_versions(
                 media_needs_enrich = True
             part_pairs.append((tier, reason))
         m_tier, m_reason = _resolve_single_media_pairs(part_pairs)
-        if m_tier == "unknown" and edition_tier in {"bd", "web"}:
+        if m_tier == "unknown" and edition_tier in {"bd", "dvd", "web"}:
             m_tier, m_reason = edition_tier, f"filename_{edition_tier}"
             media_needs_enrich = False
         if m_tier != "unknown":

@@ -68,8 +68,10 @@ export function SourceTierControl({
   }
 
   const effective = state.library_source || "unknown";
-  const currentChoice: "auto" | "bd" | "web" =
-    state.library_source_override === "bd" || state.library_source_override === "web"
+  const currentChoice: "auto" | "bd" | "dvd" | "web" =
+    state.library_source_override === "bd" ||
+    state.library_source_override === "dvd" ||
+    state.library_source_override === "web"
       ? state.library_source_override
       : "auto";
   // 认不出片源时胶囊已经写了「片源未知」，不再重复当作依据。
@@ -92,7 +94,7 @@ export function SourceTierControl({
     autoTag,
   ].filter(Boolean);
 
-  function choose(tier: "auto" | "bd" | "web") {
+  function choose(tier: "auto" | "bd" | "dvd" | "web") {
     if (scopeMismatch || tier === currentChoice || action.busy) return;
     const seq = ++reqSeq.current;
     action.run(async () => {
@@ -117,6 +119,7 @@ export function SourceTierControl({
           [
             ["auto", "自动"],
             ["bd", "BD"],
+            ["dvd", "DVD"],
             ["web", "WEB"],
           ] as const
         ).map(([key, label]) => (

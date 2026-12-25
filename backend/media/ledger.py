@@ -17,7 +17,7 @@ from ..storage import json_dict
 from .core import token
 from .subtitles import database
 
-SOURCE_TIERS = {"tv": 0, "web": 1, "bdrip": 2, "remux": 3}
+SOURCE_TIERS = {"tv": 0, "dvd": 1, "web": 1, "bdrip": 2, "remux": 3}
 _STOP_PARENTS = frozenset(
     {"downloads", "tv shows", "movies", "media", "library", "tmp", "temp", "bangumi"}
 )
@@ -127,7 +127,9 @@ _KNOWN_WEB_GROUPS = frozenset(
     }
 )
 _PURE_SOURCE_TAG_RE = re.compile(
-    r"^(?:BD|BDRip|BD-Rip|Blu[- .]?ray(?:\s*Rip)?|Remux|BDRemux|BDMV|BDISO|BD-Box|WEB|WEB[- .]?DL|WEBRip|TVRip|HDTV)"
+    r"^(?:BD|BDRip|BD-Rip|Blu[- .]?ray(?:\s*Rip)?|Remux|BDRemux|BDMV|BDISO|BD-Box|"
+    r"DVD|DVDRip|DVD-Rip|DVDRemux|DVD-Remux|DVDISO|DVD-ISO|DVD-Box|"
+    r"WEB|WEB[- .]?DL|WEBRip|TVRip|HDTV)"
     r"(?:[\s._-]+(?:\d{3,4}[pi]|HEVC|AV1|[xh]\.?26[45]|Hi10P|10bit|FLAC|AAC|EAC3))*$",
     re.IGNORECASE,
 )
@@ -154,7 +156,10 @@ def candidate_version_id(collection_id, target, asset_id, source_path):
 
 
 def tier_rank(tier):
-    return SOURCE_TIERS.get(str(tier or "").lower(), -1)
+    key = str(tier or "").lower()
+    if key in {"dvdrip", "dvdremux", "dvdiso"}:
+        key = "dvd"
+    return SOURCE_TIERS.get(key, -1)
 
 
 def _row_to_dict(row):
@@ -329,7 +334,7 @@ def update_installed_dest(db, collection_id, old_dest, new_dest, *, now=None):
 
 
 def normalize_source_tier(tier) -> str:
-    """Collapse raw release tiers into unified library categories: bd / web / mixed / unknown."""
+    """Collapse raw release tiers into unified library categories: bd / dvd / web / mixed / unknown."""
     value = re.sub(r"[\s._-]+", "", str(tier or "").strip().lower())
     if value in {
         "bd",
@@ -341,6 +346,8 @@ def normalize_source_tier(tier) -> str:
         "blurayremux",
     }:
         return "bd"
+    if value in {"dvd", "dvdrip", "dvdremux", "dvdiso"}:
+        return "dvd"
     if value in {"web", "webdl", "webrip", "tv", "tvrip", "hdtv", "hdtvrip"}:
         return "web"
     if value == "mixed":
@@ -453,13 +460,13 @@ def classify_release_source_evidence(text) -> tuple[str, str]:
 
 
 def classify_release_source(text, *, explicit_only=False) -> str:
-    """Classify a single release title or path segment into disc / bd / web / unknown.
+    """Classify a single release title or path segment into disc / bd / dvd / web / unknown.
 
     Never concatenates multiple path segments; preserves BDMV/ISO disc semantics and
     prevents leading group names from overriding explicit WEB markers.
     """
     kind, strength = classify_release_source_evidence(text)
-    if explicit_only and strength != "explicit" or kind == "dvd":
+    if explicit_only and strength != "explicit":
         return "unknown"
     return kind
 
@@ -569,7 +576,7 @@ def has_bd_or_disc_source(text, *, roots=()) -> bool:
 def classify_source_text(
     text, *, roots=(), allow_parent=True, allow_grandparent=True, explicit_only=False
 ) -> str:
-    """Classify a release title or media file path into bd / web / unknown without cross-segment leaks."""
+    """Classify a release title or media file path into bd / dvd / web / unknown without cross-segment leaks."""
     kind = _inspect_path_source(
         text,
         roots=roots,
@@ -577,22 +584,21 @@ def classify_source_text(
         allow_grandparent=allow_grandparent,
         explicit_only=explicit_only,
     )
-    return kind if kind in {"bd", "web"} else "unknown"
+    return kind if kind in {"bd", "dvd", "web"} else "unknown"
 
 
 def summarize_tier(tiers) -> str | None:
-    """Summarize published episode tiers into bd / web / mixed / unknown / None."""
+    """Summarize published episode tiers into bd / dvd / web / mixed / unknown / None."""
     normalized = [normalize_source_tier(t) for t in tiers if t is not None]
     if not normalized:
         return None
-    has_bd = any(t in {"bd", "mixed"} for t in normalized)
-    has_web = any(t in {"web", "mixed"} for t in normalized)
-    if has_bd and has_web:
+    if "mixed" in normalized:
         return "mixed"
-    if has_bd:
-        return "bd"
-    if has_web:
-        return "web"
+    known = {t for t in normalized if t in {"bd", "dvd", "web"}}
+    if len(known) > 1:
+        return "mixed"
+    if len(known) == 1:
+        return next(iter(known))
     return "unknown"
 
 
@@ -823,7 +829,7 @@ def _unpublished_summary(report, kind, report_pub) -> dict:
     """列不出任何集时，只凭报告里的入库数和保存的片源给出汇总。"""
     if report_pub > 0:
         saved_tier = report.get("source_tier")
-        if saved_tier in {"bd", "web", "mixed", "unknown"}:
+        if saved_tier in {"bd", "dvd", "web", "mixed", "unknown"}:
             fallback = saved_tier
         elif kind == "tracking":
             fallback = "web"

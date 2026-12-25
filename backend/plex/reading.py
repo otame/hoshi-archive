@@ -39,7 +39,7 @@ def _parse_end_episode(start_num: int, raw_last) -> int:
 
 
 def _record_season_reason(season_reasons: dict, season: str, tier: str, reason: str):
-    if tier not in {"bd", "web"} or not reason or reason == "unknown":
+    if tier not in {"bd", "dvd", "web"} or not reason or reason == "unknown":
         return
     per_season = season_reasons.setdefault(season, {})
     prev = per_season.get(tier)

@@ -20,7 +20,7 @@ from .plex_matches import (
 )
 from .scopes import subject_matches
 
-_KNOWN = {"bd", "web", "mixed"}
+_KNOWN = {"bd", "dvd", "web", "mixed"}
 
 
 def _kind(work) -> str:
@@ -232,7 +232,7 @@ def works_library_states(root, config, works, *, activity=None, library=None):
             for r in conn.execute(
                 "SELECT subject, tier FROM source_overrides WHERE namespace=?", (ns,)
             )
-            if str(r["tier"]).strip().lower() in {"bd", "web"}
+            if str(r["tier"]).strip().lower() in {"bd", "dvd", "web"}
         }
     scopes = (
         _override_scopes(root, config, wanted, overrides, bound_slots, activity)
@@ -285,7 +285,7 @@ def works_library_states(root, config, works, *, activity=None, library=None):
         in_library = count > 0
         evidence = [*merged.values(), *fallback]
         source, reason = inventory.source_from_evidence(evidence, in_library)
-        if source in {"bd", "web"} and (source, "manual") in evidence:
+        if source in {"bd", "dvd", "web"} and (source, "manual") in evidence:
             reason = "manual"
         states.append(
             {

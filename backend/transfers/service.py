@@ -24,7 +24,7 @@ from .transport import base_url
 
 _RETENTION_RANK = {"retire_on_publish": 0, "seed_until": 1, "keep_seeding": 2}
 _VALID_ROLES = {"pack", "episode"}
-_VALID_TIERS = {"tv", "web", "bdrip", "remux", "disc", "unknown"}
+_VALID_TIERS = {"tv", "dvd", "web", "bdrip", "remux", "disc", "unknown"}
 # Seconds a just-submitted torrent may stay missing from qBittorrent's list before it
 # counts as lost: the add call returns before qBittorrent has finished taking it in.
 SUBMIT_GRACE = 60

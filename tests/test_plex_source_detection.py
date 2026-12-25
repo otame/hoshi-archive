@@ -116,9 +116,10 @@ def test_enhanced_group_and_encode_signature_classification():
         ("[SweetSub] Show - 01 [B-Global 1080p].mkv", "web"),
         # Explicit WEB still overrides known BD group name
         ("[VCB-Studio] Show - 01 [WEB-DL 1080p].mkv", "web"),
-        # A DVD is neither, whatever its audio codec or group name suggests
-        ("[ReinForce] Show OAD (DVDRip 844x480 x264 FLAC).mkv", "unknown"),
-        ("[VCB-Studio] Show [R2JDVD Remux 480p FLAC]/01.mkv", "unknown"),
+        # Explicit DVD is classified as dvd even when audio codec or group name suggests BD
+        ("[ReinForce] Show OAD (DVDRip 844x480 x264 FLAC).mkv", "dvd"),
+        ("[VCB-Studio] Show [R2JDVD Remux 480p FLAC]/01.mkv", "dvd"),
+        ("[杀戮都市][GANTZ][ガンツ][DVDRIP][704x396][TV1 01-13+TV2 14-26+SP Fin][MKV][FOSKYFans&TGF_内封]", "dvd"),
         ("[Group] Show (DVD order) [01][Ma10p_1080p][x265_flac].mkv", "bd"),
         # Ambiguous/dual-tier groups and plain renamed files stay unknown at text layer
         ("[LoliHouse] Show - 01 [1080p].mkv", "unknown"),
@@ -455,6 +456,14 @@ def test_plex_stream_inspection_tracking_root_and_section_tiers(tmp_path):
         assert eps["subject_library"]["library_source_reason"] == "manual"
         feed = client.get("/api/activity").json()["items"]
         assert any(e["label"] == "调整片源标注" and "WEB" in e["detail"] for e in feed)
+
+        # Manual DVD override & discovery source_tier=dvd filter
+        ov_dvd = client.put("/api/discovery/3304/source-tier", json={"tier": "dvd"})
+        assert ov_dvd.status_code == 200, ov_dvd.text
+        assert ov_dvd.json()["library_source"] == "dvd"
+        assert ov_dvd.json()["library_source_override"] == "dvd"
+        dvd_only = client.get("/api/discovery?year=2023&source_tier=dvd").json()["items"]
+        assert [c["subject_id"] for c in dvd_only] == [3304]
 
         # Restore auto
         reset = client.put("/api/discovery/3304/source-tier", json={"tier": "auto"})

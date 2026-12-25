@@ -2793,7 +2793,7 @@ export interface components {
              */
             ready: number;
             /** Source Tier */
-            source_tier?: ("bd" | "web" | "mixed" | "unknown") | null;
+            source_tier?: ("bd" | "dvd" | "web" | "mixed" | "unknown") | null;
             /** Total */
             total: number;
         } & {
@@ -3366,7 +3366,7 @@ export interface components {
              */
             siblings: components["schemas"]["CollectionSibling"][];
             /** Source Tier */
-            source_tier?: ("bd" | "web" | "mixed" | "unknown") | null;
+            source_tier?: ("bd" | "dvd" | "web" | "mixed" | "unknown") | null;
             /** @description 没有等待写入的文件时为空 */
             staging?: components["schemas"]["StagingProgress"] | null;
             /**
@@ -3435,7 +3435,7 @@ export interface components {
             scope_candidates?: components["schemas"]["ScopeCandidate"][] | null;
             source_cleanup?: components["schemas"]["SourceCleanup"] | null;
             /** Source Tier */
-            source_tier?: ("bd" | "web" | "mixed" | "unknown") | null;
+            source_tier?: ("bd" | "dvd" | "web" | "mixed" | "unknown") | null;
             /**
              * Subtitle Candidates
              * @description 跨多集共享的字幕候选池，各集通过 ref 引用以减少重复传输
@@ -3577,7 +3577,7 @@ export interface components {
             readiness: components["schemas"]["Readiness"];
             report: components["schemas"]["CollectionReport"];
             /** Source Tier */
-            source_tier?: ("bd" | "web" | "mixed" | "unknown") | null;
+            source_tier?: ("bd" | "dvd" | "web" | "mixed" | "unknown") | null;
             /**
              * State
              * @description active、paused、deleting
@@ -7007,7 +7007,7 @@ export interface components {
              * @description Plex 同步时判断的片源
              * @enum {string}
              */
-            tier: "bd" | "web" | "mixed" | "unknown";
+            tier: "bd" | "dvd" | "web" | "mixed" | "unknown";
             /**
              * Title
              * @description Plex 里的标题
@@ -8260,7 +8260,7 @@ export interface components {
              * @description Plex 媒体库 ID → 片源标注
              */
             plex_section_tiers?: {
-                [key: string]: "auto" | "bd" | "web";
+                [key: string]: "auto" | "bd" | "dvd" | "web";
             } | null;
             /** Plex Token */
             plex_token?: string | null;
@@ -8425,7 +8425,7 @@ export interface components {
             plex_scan: boolean;
             /**
              * Plex Section Tiers
-             * @description Plex 媒体库 ID → bd / web
+             * @description Plex 媒体库 ID → bd / dvd / web
              */
             plex_section_tiers: {
                 [key: string]: string;
@@ -8628,7 +8628,7 @@ export interface components {
              * Tier
              * @enum {string}
              */
-            tier: "auto" | "bd" | "web";
+            tier: "auto" | "bd" | "dvd" | "web";
         };
         /** SpecialCandidate */
         SpecialCandidate: {
@@ -10712,13 +10712,13 @@ export interface components {
             /** In Library */
             in_library?: boolean | null;
             /** Library Source */
-            library_source?: ("bd" | "web" | "mixed" | "unknown") | null;
+            library_source?: ("bd" | "dvd" | "web" | "mixed" | "unknown") | null;
             /** Library Source Auto */
-            library_source_auto?: ("bd" | "web" | "mixed" | "unknown") | null;
+            library_source_auto?: ("bd" | "dvd" | "web" | "mixed" | "unknown") | null;
             /** Library Source Count */
             library_source_count?: number | null;
             /** Library Source Override */
-            library_source_override?: ("bd" | "web") | null;
+            library_source_override?: ("bd" | "dvd" | "web") | null;
             /** Library Source Reason */
             library_source_reason?: string | null;
             /** Original Title */
@@ -10732,7 +10732,7 @@ export interface components {
             /** Plex Source Reason */
             plex_source_reason?: string | null;
             /** Plex Source Tier */
-            plex_source_tier?: ("bd" | "web" | "mixed" | "unknown") | null;
+            plex_source_tier?: ("bd" | "dvd" | "web" | "mixed" | "unknown") | null;
             /** Plex Watched */
             plex_watched?: number | null;
             /**

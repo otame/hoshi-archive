@@ -602,6 +602,7 @@
               {
                 "enum": [
                   "bd",
+                  "dvd",
                   "web",
                   "mixed",
                   "unknown"
@@ -1783,6 +1784,7 @@
               {
                 "enum": [
                   "bd",
+                  "dvd",
                   "web",
                   "mixed",
                   "unknown"
@@ -2058,6 +2060,7 @@
               {
                 "enum": [
                   "bd",
+                  "dvd",
                   "web",
                   "mixed",
                   "unknown"
@@ -2385,6 +2388,7 @@
               {
                 "enum": [
                   "bd",
+                  "dvd",
                   "web",
                   "mixed",
                   "unknown"
@@ -9817,6 +9821,7 @@
             "description": "Plex 同步时判断的片源",
             "enum": [
               "bd",
+              "dvd",
               "web",
               "mixed",
               "unknown"
@@ -13243,6 +13248,7 @@
                   "enum": [
                     "auto",
                     "bd",
+                    "dvd",
                     "web"
                   ],
                   "type": "string"
@@ -13886,7 +13892,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "description": "Plex 媒体库 ID → bd / web",
+            "description": "Plex 媒体库 ID → bd / dvd / web",
             "title": "Plex Section Tiers",
             "type": "object"
           },
@@ -14325,6 +14331,7 @@
             "enum": [
               "auto",
               "bd",
+              "dvd",
               "web"
             ],
             "title": "Tier",
@@ -19334,6 +19341,7 @@
               {
                 "enum": [
                   "bd",
+                  "dvd",
                   "web",
                   "mixed",
                   "unknown"
@@ -19351,6 +19359,7 @@
               {
                 "enum": [
                   "bd",
+                  "dvd",
                   "web",
                   "mixed",
                   "unknown"
@@ -19379,6 +19388,7 @@
               {
                 "enum": [
                   "bd",
+                  "dvd",
                   "web"
                 ],
                 "type": "string"
@@ -19460,6 +19470,7 @@
               {
                 "enum": [
                   "bd",
+                  "dvd",
                   "web",
                   "mixed",
                   "unknown"

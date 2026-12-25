@@ -106,6 +106,7 @@ _STRONG_PLEX_REASONS = frozenset(
         "plex_section",
         "tracking_root",
         "filename_bd",
+        "filename_dvd",
         "filename_web",
         "lossless_audio",
         "bd_audio",
@@ -119,6 +120,7 @@ _MERGED_REASON_PRIORITY = {
     "plex_section": 0,
     "tracking_root": 1,
     "filename_bd": 2,
+    "filename_dvd": 2,
     "filename_web": 2,
     "lossless_audio": 3,
     "app_ledger": 4,
@@ -344,12 +346,12 @@ def reconcile_slot_sources(
         if matched_idx:
             reconciled_local_idx.update(matched_idx)
             l_tier = summarize_tier([live_local[i][0] for i in matched_idx]) or "unknown"
-            if p_tier in {"bd", "web"} and p_reason in _STRONG_PLEX_REASONS:
+            if p_tier in {"bd", "dvd", "web"} and p_reason in _STRONG_PLEX_REASONS:
                 resolved_pairs.append((p_tier, p_reason))
-            elif l_tier in {"bd", "web"}:
+            elif l_tier in {"bd", "dvd", "web"}:
                 # Weak Plex heuristics (e.g. mkv_softsub on AAC BD) never override local ledger.
                 resolved_pairs.append((l_tier, "app_ledger"))
-            elif p_tier in {"bd", "web", "mixed"}:
+            elif p_tier in {"bd", "dvd", "web", "mixed"}:
                 resolved_pairs.append((p_tier, p_reason))
             else:
                 resolved_pairs.append(("unknown", "unknown"))
@@ -359,7 +361,7 @@ def reconcile_slot_sources(
     for idx, (l_tier, _, _) in enumerate(live_local):
         if idx in reconciled_local_idx:
             continue
-        if l_tier in {"bd", "web", "mixed"}:
+        if l_tier in {"bd", "dvd", "web", "mixed"}:
             resolved_pairs.append((l_tier, "app_ledger"))
         else:
             resolved_pairs.append(("unknown", "unknown"))
@@ -371,7 +373,7 @@ def source_from_evidence(pairs, in_library: bool):
     """Choose the combined source and strongest matching reason across files or episodes."""
     from ..media.ledger import summarize_tier
 
-    known = [(t, r) for t, r in pairs if t in {"bd", "web", "mixed"}]
+    known = [(t, r) for t, r in pairs if t in {"bd", "dvd", "web", "mixed"}]
     if not known:
         return ("unknown", "unknown") if in_library else (None, None)
     tier = summarize_tier(t for t, _ in known)

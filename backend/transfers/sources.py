@@ -131,6 +131,12 @@ def classify(title):
         r"(?:BD|Blu[- ]?ray)Remux|Remux(?:BD|Blu[- ]?ray)", title, re.I
     ):
         return "remux"
+    if not blu_ray and re.search(
+        r"(?<![a-z\d])(?:R\d[A-Z]{0,2}[- .]?)?DVD(?:[- .]?(?:Rip|Remux|ISO|R|5|9))?(?![a-z\d])(?![- .]*order)",
+        title,
+        re.I,
+    ):
+        return "dvd"
     if re.search(r"BD[- .]?Rip|Blu[- ]?ray[- .]?Rip|[\[【(]BD(?:\s|\])", title, re.I):
         return "bdrip"
     if blu_ray and re.search(
