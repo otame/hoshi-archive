@@ -141,14 +141,49 @@ export interface RequestTiming {
 
 export const lastRequestTimings: RequestTiming[] = [];
 
+const ETAG_CACHE_MAX = 32;
+const etagCache = new Map<string, { etag: string; data: unknown }>();
+
+function rememberEtag(path: string, etag: string, data: unknown) {
+  etagCache.delete(path);
+  etagCache.set(path, { etag, data });
+  while (etagCache.size > ETAG_CACHE_MAX) {
+    etagCache.delete(etagCache.keys().next().value!);
+  }
+}
+
 async function send<T>(path: string, init: RequestInit): Promise<T> {
   const started = performance.now();
-  const response = await fetch("/api" + path, init);
+  const isGet = (init.method || "GET").toUpperCase() === "GET";
+  const cached = isGet ? etagCache.get(path) : undefined;
+  const reqInit: RequestInit = cached
+    ? {
+        ...init,
+        headers: {
+          ...(init.headers as Record<string, string> | undefined),
+          "If-None-Match": cached.etag,
+        },
+      }
+    : init;
+  const response = await fetch("/api" + path, reqInit);
   const fetched = performance.now();
+  if (response.status === 304 && cached) {
+    const etag = response.headers.get("ETag") || cached.etag;
+    rememberEtag(path, etag, cached.data);
+    lastRequestTimings.push({
+      path,
+      networkMs: Math.round((fetched - started) * 10) / 10,
+      parseMs: 0,
+      serverTiming: response.headers.get("Server-Timing") || "",
+    });
+    if (lastRequestTimings.length > 50) lastRequestTimings.shift();
+    return cached.data as T;
+  }
   if (
     response.status === 401 &&
     response.headers.get("X-Hoshi-Auth") === "required"
   ) {
+    etagCache.clear();
     window.dispatchEvent(new Event("hoshi:login-required"));
   }
   const data = await response.json().catch(() => ({}));
@@ -175,6 +210,11 @@ async function send<T>(path: string, init: RequestInit): Promise<T> {
         : undefined) ?? data.code,
       meta,
     );
+  }
+  if (isGet) {
+    const etag = response.headers.get("ETag");
+    if (etag) rememberEtag(path, etag, data);
+    else etagCache.delete(path);
   }
   return data;
 }

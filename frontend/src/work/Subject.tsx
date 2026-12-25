@@ -23,7 +23,9 @@ export function Subject({
   const [manual, setManual] = useState("");
   const [kind, setKind] = useState("tv");
   const [query, setQuery] = useState("");
-  const s = useLoad("/discovery/" + id, tick);
+  const [browsing, setBrowsing] = useState(review);
+  // 自动跳转到作品页时跳过 /discovery/{id}，仅在确认停留在条目页（review 或多候选/未匹配）时加载。
+  const s = useLoad(browsing ? "/discovery/" + id : "", tick);
   const matches = useLoad(
     "/discovery/" + id + "/matches?" + params({ provider: selectedProvider, order }) + query,
     tick,
@@ -66,7 +68,6 @@ export function Subject({
       ? matched[0]
       : null;
   const destination = target && workPath(target);
-  const [browsing, setBrowsing] = useState(review);
   useEffect(() => {
     if (!matches.loading && !target) setBrowsing(true);
   }, [matches.loading, target]);
@@ -74,16 +75,20 @@ export function Subject({
     if (!target) return;
     // 作品页要读的东西先要上，再原地换过去。
     const work = { ...target.work, provider: target.work.provider || selectedProvider };
+    const targetOrder = target.order || order;
+    const prefetchOrder =
+      targetOrder === "aired" && work.provider === "tmdb" && work.kind === "tv"
+        ? "preferred"
+        : targetOrder;
     const paths = workPaths(
       work.provider,
       work.kind,
       String(work.source_id),
-      target.order || order,
+      prefetchOrder,
       id,
     );
     prefetch(paths.episodes);
-    prefetch(paths.scopes);
-    if (paths.groups) prefetch(paths.groups);
+    if (prefetchOrder !== "preferred") prefetch(paths.scopes);
     prefetchArtwork(work);
     location.replace("#" + destination);
   }, [target, destination, selectedProvider, order, id]);
