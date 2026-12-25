@@ -3,12 +3,11 @@
 import sqlite3
 import threading
 from collections import defaultdict
-from contextlib import closing
 
 from . import client
 from .client import PlexError, _server_id, _session
 from .rows import _watch_fields
-from .store import _db
+from .store import database
 
 _watch_lock = threading.Lock()
 _watch_cache: dict[tuple[str, str], tuple[int, dict]] = {}
@@ -53,7 +52,7 @@ def watch_index(root, config) -> dict[str, dict]:
         return cached[1]
     index: dict[str, dict] = defaultdict(dict)
     try:
-        with closing(_db(root)) as conn:
+        with database(root) as conn:
             for row in conn.execute("SELECT * FROM watch WHERE server=?", (key[1],)):
                 entry = _watch_entry(row)
                 if not row["parent_key"]:
@@ -78,7 +77,7 @@ def item_durations(root, config) -> dict[tuple, float]:
     if not config.get("plex_url"):
         return {}
     try:
-        with closing(_db(root)) as conn:
+        with database(root) as conn:
             rows = conn.execute(
                 "SELECT * FROM watch WHERE server=? AND duration>0", (_server_id(config),)
             ).fetchall()
@@ -98,7 +97,7 @@ def refresh_item(root, config, rating_key: str) -> str:
         return "unavailable"
     server = _server_id(config)
     try:
-        with closing(_db(root)) as conn:
+        with database(root) as conn:
             known = conn.execute(
                 "SELECT 1 FROM watch WHERE server=? AND rating_key=?", (server, rating_key)
             ).fetchone()
@@ -112,7 +111,7 @@ def refresh_item(root, config, rating_key: str) -> str:
         row = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None
         if not row or str(row.get("ratingKey") or "") != rating_key:
             return "unavailable"
-        with closing(_db(root)) as conn, conn:
+        with database(root) as conn:
             conn.execute(
                 """UPDATE watch SET view_count=?, view_offset=?, duration=?, last_viewed=?
                    WHERE server=? AND rating_key=?""",

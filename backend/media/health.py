@@ -11,7 +11,7 @@ import subprocess
 from pathlib import Path
 
 from . import container_check, durations
-from .core import MediaError, confined, media_executable, probe
+from .core import MediaError, confined, media_executable, persistent_probe_cache, preprobe, probe
 from .library_subtitles import (
     MIN_LINES,
     beside,
@@ -534,10 +534,27 @@ def check_collection(data_dir, config, collection, *, level="light", keys=None, 
     """
     if level not in VALID_LEVELS:
         raise MediaError("INVALID_LEVEL", "检查强度仅支持 light 或 sampled")
+    with persistent_probe_cache(data_dir):
+        return _check_collection_inner(
+            data_dir, config, collection, level=level, keys=keys, plex=plex
+        )
+
+
+def _check_collection_inner(data_dir, config, collection, *, level="light", keys=None, plex=None):
     roots = [r for r in (*source_roots(data_dir, config), library_root(config, collection)) if r]
     wanted = set(keys) if keys else None
     rows = (collection.get("report") or {}).get("rows") or ()
     runtimes = {t.get("key"): t.get("runtime") for t in collection.get("targets") or ()}
+    preprobe(
+        [
+            t
+            for row in rows
+            if (wanted is None or (row.get("key") or "") in wanted)
+            and (t := _row_target(row, roots)) is not None
+        ],
+        config,
+        data_dir=data_dir,
+    )
     items = []
     for row in rows:
         key = row.get("key") or ""
@@ -569,14 +586,20 @@ def check_collection(data_dir, config, collection, *, level="light", keys=None, 
                 plex=known,
             )
             if level == "sampled" and item["needs_sample"] and item["can_sample"]:
-                item = _check_file(
-                    target,
-                    config,
-                    level="sampled",
-                    key=key,
-                    roots=roots,
-                    subtitle_paths=sub_paths,
-                    plex=known,
+                duration = (item.get("metadata") or {}).get("duration") or 0.0
+                sampled_windows, decode_issues = _sample_decode(target, duration, config)
+                item["check_level"] = "sampled"
+                item["sampled_windows"] = sampled_windows
+                item["issues"]["decode"] = decode_issues
+                item["checked_scope"].append("抽样解码（片头/中段/片尾，非全片解码）")
+                item["status"] = _status(
+                    item["issues"]["container"], decode_issues, item["issues"]["subtitle"]
+                )
+                item["summary"] = _summary(
+                    "sampled",
+                    item["issues"]["container"],
+                    decode_issues,
+                    item["issues"]["subtitle"],
                 )
         items.append(item)
 

@@ -476,7 +476,9 @@ def collect_in_flight(
     listed.
     """
     config = library.config()
-    transfers = transfer_service.list_transfers(library.folder, config, collection_id)
+    transfers = transfer_service.list_transfers(
+        library.folder, config, collection_id, compact=True
+    )
     submitted = _submitted_items(library, sub_id)
     judge = _roles_for(library, sub_id, feeds, rules)
     roles = {tid: judge.replaceable(parsed) for tid, parsed in submitted}
@@ -920,6 +922,9 @@ def delete_subscription(
         )
         library.log(run, collection_id, action, detail, now=stamp)
     library.changed.set()
+    scanner = getattr(library, "upgrade_scanner", None)
+    if scanner is not None:
+        scanner.wake.set()
     return {"deleted": True, "collection_id": collection_id}
 
 
@@ -945,6 +950,38 @@ def adopt_appended_targets(library, collection: dict, *, available: list[dict] |
 
     # 先移出季终后面的占位集，或把补了播出日期的加回来，再收编新列出的集。
     restored = uncounted.reconcile(library, cid, available)
+    # 先只读检查是否存在可追加的尾集，无新增时不占 guard 与写事务。
+    today = local_time(library.clock.now()).date()
+    placeholder_keys = uncounted.placeholders(available, today)
+    snap_row = library.store.one(
+        "SELECT * FROM collections WHERE id=? AND state<>'deleted'", (cid,)
+    )
+    if not snap_row:
+        return restored
+    snap = library.from_row(snap_row)
+    snap_existing = list(snap.get("targets") or [])
+    snap_seasons = {
+        int(t["season"])
+        for t in snap_existing
+        if isinstance(t, dict) and t.get("season") is not None
+    }
+    snap_eps = [int(t["episode"]) for t in snap_existing if t.get("episode") is not None]
+    if len(snap_seasons) != 1 or not snap_eps:
+        return restored
+    snap_season, snap_max = next(iter(snap_seasons)), max(snap_eps)
+    snap_existing_keys = {t["key"] for t in snap_existing if t.get("key")}
+    snap_left_out = uncounted.entries(snap).keys() | placeholder_keys
+    if not any(
+        isinstance(t, dict)
+        and t.get("season") == snap_season
+        and t.get("episode") is not None
+        and int(t["episode"]) > snap_max
+        and t.get("key") not in snap_existing_keys
+        and t.get("key") not in snap_left_out
+        for t in (available or [])
+    ):
+        return restored
+
     added_keys: list[str] = []
     stamp = library.utcnow()
     with library.guard, library.store.tx() as run:
@@ -1136,6 +1173,9 @@ def evaluate_completion(library, sub: dict, collection: dict) -> dict:
             (next_lifecycle, stamp, cid),
         )
         library.log(run, cid, "tracking_completed", reason, now=stamp)
+    scanner = getattr(library, "upgrade_scanner", None)
+    if scanner is not None:
+        scanner.wake.set()
     return {"completed": True, "reason": reason}
 
 

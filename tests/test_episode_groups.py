@@ -489,3 +489,39 @@ def test_specials_under_group_without_s00_adopt_and_verify_without_switching_ord
     assert not lib._order_conflict(sp) and not lib._order_conflict(reg)
     assert _plex_ordering_compatible({"show_ordering": "tmdb_" + WHOLE.removeprefix("group:")}, "tmdb", "aired", season=0)
     assert not _plex_ordering_compatible({"show_ordering": "tmdb_" + WHOLE.removeprefix("group:")}, "tmdb", "aired", season=1)
+
+
+def test_preferred_order_resolves_in_single_episodes_call_with_server_timing(tmp_path):
+    client = TestClient(create_app(tmp_path, "demo", start_worker=False))
+    # 尚未创建片单时，order=preferred 解析为 aired，并随集表返回剧集组与 Server-Timing。
+    initial = client.get(EPISODES, params={"order": "preferred"})
+    assert initial.status_code == 200
+    assert "episodes;dur=" in initial.headers.get("server-timing", "")
+    body = initial.json()
+    assert body["order"] == "aired" and body["preferred_order"] == "aired"
+    assert [g["id"] for g in body["episode_groups"]] == [SPLIT_ID, WHOLE.removeprefix("group:")]
+
+    # 创建按剧集组排的片单后，order=preferred 单次请求直接返回该剧集组的集表。
+    ref = {"provider": "tmdb", "kind": "tv", "source_id": "900001"}
+    created = client.post("/api/collections", json={"work_ref": ref, "order": SPLIT, "keys": keys(2, 1, 6)})
+    assert created.status_code == 200
+    resolved = client.get(EPISODES, params={"order": "preferred"}).json()
+    assert resolved["order"] == SPLIT and resolved["preferred_order"] == SPLIT
+    assert resolved["episode_group"]["name"] == "分段放送"
+    assert [g["id"] for g in resolved["episode_groups"]] == [SPLIT_ID, WHOLE.removeprefix("group:")]
+
+    # 非 TMDB 剧集使用 order=preferred 回退为 aired 且不报错。
+    movie = client.get("/api/works/tmdb/movie/900002/episodes", params={"order": "preferred"})
+    assert movie.status_code == 200
+    assert movie.json()["order"] == "aired" and movie.json()["episode_groups"] == []
+
+    # 关键浏览与 Plex 导入接口均输出 Server-Timing 头以便定位慢查询。
+    for path, token in (
+        ("/api/spotlight", "build;dur="),
+        ("/api/discovery", "wall;dur="),
+        ("/api/discovery/airing", "airing;dur="),
+        ("/api/plex/import", "overview;dur="),
+    ):
+        resp = client.get(path)
+        assert resp.status_code == 200, path
+        assert token in resp.headers.get("server-timing", ""), (path, resp.headers.get("server-timing"))

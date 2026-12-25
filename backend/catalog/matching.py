@@ -18,6 +18,7 @@ from .common import (
     db_at,
     fold,
     http_json,
+    index_community_targets,
     namespace,
     numeric_id,
     read_url,
@@ -63,6 +64,7 @@ def import_release(root, manifest, read_asset):
             "INSERT INTO community VALUES(?,?)",
             ((sid, compact(val)) for sid, val in buckets.items()),
         )
+        index_community_targets(con, buckets)
         con.execute(
             "INSERT OR REPLACE INTO mapping_version VALUES(1,?,?)",
             (version, time.time()),
@@ -532,10 +534,32 @@ def _find_standalone_for_special(root, config, subj: dict, provider: str, main_i
     return result
 
 
-def _annotate_renumbering_on_item(root, config, provider: str, order: str, item: dict):
+def _plex_by_id_index(root, config):
+    if not config.get("plex_url"):
+        return None
+    try:
+        status, works = plex.snapshot(
+            root, {**config, "data_dir": root}, with_works=True, cached_only=True
+        )
+    except Exception:
+        return None
+    if status.get("state") != "ready" or not works:
+        return None
+    return _build_or_get_index(status, works)[0]
+
+
+def _annotate_renumbering_on_item(
+    root, config, provider: str, order: str, item: dict, *, plex_by_id=None
+):
     """H58：为候选条目附上 Plex 集号与当前元数据源集号的改号对照，发现旧号被新内容占用时标为待核对。"""
     work = item.get("work") or {}
-    if work.get("kind") != "tv" or provider not in ("tmdb", "tvdb"):
+    if work.get("kind") != "tv" or provider not in ("tmdb", "tvdb") or not config.get("plex_url"):
+        return
+    by_id = plex_by_id if plex_by_id is not None else _plex_by_id_index(root, config)
+    if not by_id:
+        return
+    plex_works = by_id.get(("tv", f"{provider}:{work['source_id']}"), ())
+    if not any(pw.get("episode_ids") for pw in plex_works):
         return
     try:
         episodes = metadata.get_episodes(config, provider, "tv", work["source_id"], order)
@@ -837,8 +861,12 @@ def choices(
             )
             candidates.append(item)
     combined = locked + candidates
-    for item in combined:
-        _annotate_renumbering_on_item(root, config, provider, order, item)
+    plex_by_id = _plex_by_id_index(root, config)
+    if plex_by_id:
+        for item in combined:
+            _annotate_renumbering_on_item(
+                root, config, provider, order, item, plex_by_id=plex_by_id
+            )
     return _response(subj, combined, version)
 
 

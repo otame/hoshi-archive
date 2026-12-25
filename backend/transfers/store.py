@@ -184,6 +184,30 @@ def _migrate_transfer_v13(conn):
     add_column_if_missing(conn, "cloud_jobs", "rejected", "TEXT NOT NULL DEFAULT ''")
 
 
+def _migrate_transfer_v14(conn):
+    """为下载轮询、核对、归属校验和云下载队列补充热路径索引。"""
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_transfers_active ON transfers(status, client) "
+        "WHERE status NOT IN ('retired','retiring')"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_obs_action ON transfer_observations(action) "
+        "WHERE action IS NOT NULL"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_obs_review_due ON transfer_observations(review_due)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_reviews_task ON transfer_reviews(transfer_id)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_identities_hash ON identities(hash)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_identities_task ON identities(transfer_id)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_cloud_jobs_active ON cloud_jobs(due, phase) "
+        "WHERE phase NOT IN ('failed','ready','cancelled','review')"
+    )
+
+
 def pending_events(root, mode, limit=256):
     with db(root, mode) as conn:
         return [dict(r) for r in conn.execute(
@@ -214,6 +238,7 @@ def db(data_dir, mode="demo"):
             11: _migrate_transfer_v11,
             12: _migrate_transfer_v12,
             13: _migrate_transfer_v13,
+            14: _migrate_transfer_v14,
         },
         base_version=4,
         timeout=20,

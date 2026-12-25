@@ -1,13 +1,12 @@
 import { useState } from "react";
 import { Back, Notice } from "../components/ui";
 import { api, Data } from "../api/client";
-import { useAction, useLoad } from "../api/load";
+import { useAction } from "../api/load";
 import { go } from "../lib/navigation";
 import Releases from "../releases/Releases";
 import SubscribePanel from "../releases/SubscribePanel";
 import { DetailPlaceholder, WorkBanner } from "./artwork";
 import { SourceTierControl } from "./SourceTierControl";
-import { workPaths } from "./workPaths";
 import "./work.css";
 import { activeSubject, airingOf, Carry, defaultSeason, seasonTable } from "./seasonChoice";
 import { useWorkData } from "./useWorkData";
@@ -21,23 +20,16 @@ type WorkProps = { provider: string; kind: string; id: string; search: string };
 
 export function WorkPage(props: WorkProps) {
   const asked = new URLSearchParams(props.search).get("order");
-  const { groups } = workPaths(props.provider, props.kind, props.id, "aired", null);
-  // 网址没写集序时，先看这部作品惯用哪个集序：之前的片单是按剧集组排的，就接着用那个剧集组。
-  const usual = useLoad(asked ? "" : groups, 0, true);
   const [view, setView] = useState<{ order: string; carry: Carry | null } | null>(null);
-  const current =
-    view ??
-    (asked || !groups
-      ? { order: asked || "aired", carry: null }
-      : usual.data || usual.error
-        ? { order: usual.data?.preferred_order || "aired", carry: null }
-        : null);
-  if (!current) return <DetailPlaceholder />;
+  // 网址没写集序时用 order=preferred 由 /episodes 单次解析惯用集序并返回剧集组，消除串行瀑布。
+  const defaultOrder =
+    asked || (props.provider === "tmdb" && props.kind === "tv" ? "preferred" : "aired");
+  const current = view ?? { order: defaultOrder, carry: null };
   return (
     <SeasonSourcePage
       key={current.order}
       {...props}
-      order={current.order}
+      requestedOrder={current.order}
       carry={current.carry}
       setOrder={(order, carry) => setView({ order, carry })}
     />
@@ -49,11 +41,11 @@ function SeasonSourcePage({
   kind,
   id,
   search,
-  order,
+  requestedOrder,
   carry,
   setOrder,
 }: WorkProps & {
-  order: string;
+  requestedOrder: string;
   carry: Carry | null;
   setOrder: (o: string, carry: Carry) => void;
 }) {
@@ -72,11 +64,11 @@ function SeasonSourcePage({
   const [remembered, setRemembered] = useState("");
   const [showEpisodes, setShowEpisodes] = useState(false);
   const [showPolicy, setShowPolicy] = useState(false);
-  const { data, error, scopes, ref, art, shown, groups, setLoadTick } = useWorkData(
+  const { data, error, order, scopes, ref, art, shown, groups, setLoadTick } = useWorkData(
     provider,
     kind,
     id,
-    order,
+    requestedOrder,
     subject,
   );
   const work = data?.work;

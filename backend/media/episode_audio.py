@@ -262,7 +262,7 @@ def _track_duration(track):
 
 
 def _validate_output(output, expected, primary, best, config):
-    actual = probe(output, config)
+    actual = probe(output, config, include_data_hash=True)
     observed = actual["streams"]
     if len(observed) != len(expected):
         raise MediaError("AUDIO_MUX_VERIFY_FAILED", "封装后轨道数量不符")
@@ -355,7 +355,7 @@ def mux_episode(video, audio, output, config):
         raise MediaError("AUDIO_MUX_FAILED", "外挂音轨列表为空或含有重复文件")
     try:
         signatures = [stamp(p) for p in paths]
-        primary = probe(video, config)
+        primary = probe(video, config, include_data_hash=True)
         if external_segments(str(video), tuple(signatures[0])):
             raise MediaError("AUDIO_MUX_FAILED", "视频引用了外部片段，无法独立封装")
         expected = list(primary["streams"])

@@ -4,7 +4,7 @@ from collections import Counter
 from time import sleep
 
 from ..settings_ui import settings_path
-from .client import QBittorrent, lookup, torrent_identity
+from .client import QBittorrent, fetch_torrents, lookup, torrent_identity
 from .commands import command, protect_links
 from .store import boostable, db, load, review_status
 from .torrents import TransferError
@@ -286,8 +286,9 @@ def apply(library, cid, state, version):
                 for delay in (0, 0.1, 0.2, 0.4, 0.6):
                     if delay:
                         sleep(delay)
-                    torrents = qb.torrents()
-                    if not owned_remote(row, torrents):
+                    remaining = fetch_torrents(qb, [remote["hash"]])
+                    if not owned_remote(row, remaining):
+                        torrents = [t for t in torrents if t.get("hash") != remote["hash"]]
                         break
                 else:
                     pending = TransferError(

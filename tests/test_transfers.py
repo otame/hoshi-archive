@@ -470,3 +470,56 @@ def test_magnet_rejects_newline_injection():
     with pytest.raises(TransferError) as exc:
         magnet_payload(bad)
     assert exc.value.code == "INVALID_MAGNET"
+
+
+def test_sync_maindata_merges_incremental_updates_and_falls_back(monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.transfers import observations
+
+    replies = iter(
+        [
+            {
+                "rid": 1,
+                "full_update": True,
+                "torrents": {
+                    "a" * 40: {"state": "downloading", "progress": 0.2},
+                    "b" * 40: {"state": "uploading", "progress": 1.0},
+                },
+            },
+            {
+                "rid": 2,
+                "torrents": {"a" * 40: {"progress": 0.9}},
+                "torrents_removed": ["b" * 40],
+            },
+        ]
+    )
+    rids = []
+
+    class FakeQB:
+        def __init__(self, cfg):
+            pass
+
+        def sync_maindata(self, rid=0):
+            rids.append(rid)
+            return next(replies)
+
+        def torrents(self):
+            return [{"hash": "c" * 40, "state": "uploading", "progress": 1.0}]
+
+    monkeypatch.setattr(service, "QBittorrent", FakeQB)
+    worker = SimpleNamespace()
+    first = observations._fetch_torrents(worker, {}, "client-1")
+    assert {t["hash"] for t in first} == {"a" * 40, "b" * 40}
+    second = observations._fetch_torrents(worker, {}, "client-1")
+    assert second == [{"hash": "a" * 40, "state": "downloading", "progress": 0.9}]
+    assert rids == [0, 1]
+
+    class NoMaindataQB(FakeQB):
+        def sync_maindata(self, rid=0):
+            raise TransferError("UPSTREAM_HTTP", "404", 502, http_status=404)
+
+    monkeypatch.setattr(service, "QBittorrent", NoMaindataQB)
+    worker2 = SimpleNamespace()
+    assert observations._fetch_torrents(worker2, {}, "client-2")[0]["hash"] == "c" * 40
+    assert worker2._maindata_supported is False

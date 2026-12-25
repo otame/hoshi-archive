@@ -1,6 +1,7 @@
 """一次性获取 WEB 电影或已完结的剧集，复用收藏片单、下载器和媒体检查。"""
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ..activity import TRANSFER_STATES
@@ -411,11 +412,28 @@ def _submit(library, context, body, choices):
         selected = work_search.with_policy(
             {k: v for k, v in context.items() if k not in ("id", "parts")}, body
         )
-    # 完成所有联网、种子及集号检查后再创建片单。慢速种子站不占用下载器锁。
+    # 完成所有联网、种子及集号检查后再创建片单。慢速种子站不占用下载器锁；多集并行预取 .torrent。
+    choice_list = list(choices)
+    if len(choice_list) > 1 and config.get("mode") == "live":
+        with ThreadPoolExecutor(
+            max_workers=min(4, len(choice_list)), thread_name_prefix="web-torrent"
+        ) as pool:
+            raw_prepared = list(
+                pool.map(
+                    lambda item: service.prepare(
+                        root, config, context, item[0], resolved=item[1]
+                    ),
+                    choice_list,
+                )
+            )
+    else:
+        raw_prepared = [
+            service.prepare(root, config, context, payload, resolved=resolved)
+            for payload, resolved in choice_list
+        ]
     prepared = []
     hashes = set()
-    for payload, resolved in choices:
-        data = service.prepare(root, config, context, payload, resolved=resolved)
+    for (payload, resolved), data in zip(choice_list, raw_prepared, strict=True):
         torrent, _, _, title, _ = data
         if movie:
             # 手动导入没有搜索标题。也要核对片源站返回的实际种子名称。
@@ -495,7 +513,12 @@ def _submit(library, context, body, choices):
             ]
         cid = collection["id"]
         library.set_web_subtitles(cid, assumption)
-        library.wake(cid)
+        if not collection.get("report", {}).get("rows") and all(
+            t.get("status") not in {"ready", "waiting_files"} for t in tasks
+        ):
+            library.downloads.wake()
+        else:
+            library.wake(cid)
     return {"collection_id": cid, "transfers": tasks, "entry": work_search.entry(library, cid)}
 
 

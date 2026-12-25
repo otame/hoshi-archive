@@ -271,23 +271,29 @@ def test_every_state_database_keeps_its_timeout_and_wal(tmp_path):
             raw = conn.connection.dbapi_connection
             assert _pragmas(raw) == (15000, 1)
             assert raw.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+            assert raw.execute("PRAGMA synchronous").fetchone()[0] == 1
+            assert raw.execute("PRAGMA cache_size").fetchone()[0] == -16000
     finally:
         store.engine.dispose()
     with closing(plex._db(tmp_path)) as conn:
         assert _pragmas(conn) == (15000, 1)
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1
         assert conn.row_factory is sqlite3.Row
     with db_at(tmp_path) as conn:
         assert _pragmas(conn) == (10000, 1)
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1
     for mode, name in (("demo", "transfer-demo.sqlite3"), ("live", "transfer.sqlite3")):
         with transfer_db(tmp_path, mode) as conn:
             assert _pragmas(conn) == (20000, 1)
             assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+            assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1
         assert (tmp_path / name).is_file()
     with operations_db(tmp_path) as conn:
         assert _pragmas(conn) == (30000, 1)
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1
     assert (tmp_path / "media" / "operations.sqlite3").is_file()
 
 

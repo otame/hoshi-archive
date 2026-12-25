@@ -19,7 +19,15 @@ from ..settings import known_media_roots
 from ..storage import json_dict
 from . import archive as bundled
 from . import fixtures, inventory, metadata
-from .common import CatalogError, compact, db_at, fold, http_json, namespace
+from .common import (
+    CatalogError,
+    compact,
+    db_at,
+    fold,
+    http_json,
+    index_year_cards,
+    namespace,
+)
 from .scopes import allowed_keys, episode_keys, excluded_keys, target_groups
 
 _active = {}
@@ -288,6 +296,8 @@ def sync_year(root, config, year, stop_event=None):
                     "INSERT OR REPLACE INTO imports VALUES(?,?,?,?,?,?,?)",
                     (ns, year, offset, total, compact(draft), "", time.time()),
                 )
+        now = time.time()
+        values = list(draft.values())
         with db_at(root) as con:
             con.execute(
                 "INSERT OR REPLACE INTO years VALUES(?,?,?,?,?)",
@@ -295,10 +305,11 @@ def sync_year(root, config, year, stop_event=None):
                     ns,
                     year,
                     _snapshot_prefix + uuid4().hex,
-                    time.time(),
-                    compact(list(draft.values())),
+                    now,
+                    compact(values),
                 ),
             )
+            index_year_cards(con, ns, year, now, values)
             con.execute("DELETE FROM imports WHERE namespace=? AND year=?", (ns, year))
     except Exception as exc:
         message = (
@@ -376,19 +387,37 @@ def subject(root, config, subject_id, *, offline=False):
     """One Bangumi card. ``offline`` only reads local caches and never asks Bangumi."""
     if not isinstance(subject_id, int) or not 1 <= subject_id <= 999_999_999_999:
         raise CatalogError("条目 ID 无效", 422)
+    ns = namespace(config)
     with db_at(root) as con:
         row = con.execute(
-            """
-          SELECT j.value FROM years, json_each(years.cards) j
-          WHERE namespace=? AND json_extract(j.value,'$.subject_id')=? ORDER BY updated DESC LIMIT 1
-        """,
-            (namespace(config), subject_id),
+            "SELECT card FROM subjects WHERE namespace=? AND subject_id=?",
+            (ns, subject_id),
         ).fetchone()
+        if not row:
+            # 兼容测试或外部直接写入 years 表而未维护 subjects 索引的场景。
+            unindexed = con.execute(
+                """SELECT 1 FROM years y
+                   WHERE y.namespace=? AND y.cards NOT IN ('', '[]')
+                     AND NOT EXISTS(
+                         SELECT 1 FROM subjects s
+                         WHERE s.namespace=y.namespace AND s.year=y.year
+                     )
+                   LIMIT 1""",
+                (ns,),
+            ).fetchone()
+            if unindexed:
+                row = con.execute(
+                    """
+                  SELECT j.value FROM years, json_each(years.cards) j
+                  WHERE namespace=? AND json_extract(j.value,'$.subject_id')=? ORDER BY updated DESC LIMIT 1
+                """,
+                    (ns, subject_id),
+                ).fetchone()
         if not row:
             row = con.execute(
                 """SELECT j.value FROM imports, json_each(imports.draft) j
                    WHERE namespace=? AND j.key=? ORDER BY attempted DESC LIMIT 1""",
-                (namespace(config), str(subject_id)),
+                (ns, str(subject_id)),
             ).fetchone()
     if row:
         return json.loads(row[0])
@@ -547,23 +576,57 @@ def linked_subjects_for_work(
                 for sid, card in cards.items():
                     add_mapping(sid, fixtures.fixture_map(card))
         else:
-            # In live mode, resolve titles/cards from local years cache without any upstream calls.
+            # In live mode, resolve titles/cards from local indexed tables without upstream calls.
             if provider == "tmdb" and order == "aired" and source_id.isdecimal():
-                needle, needle_num = f'"{source_id}"', f":{source_id}"
-                for row in conn.execute("SELECT subject, payload FROM community"):
-                    raw = row["payload"] or ""
-                    if needle in raw or needle_num in raw:
-                        add_mapping(row["subject"], json_dict(raw).get("targets") or ())
+                has_index = conn.execute("SELECT 1 FROM community_targets LIMIT 1").fetchone()
+                if has_index:
+                    for row in conn.execute(
+                        """SELECT c.subject, c.payload
+                           FROM community_targets t
+                           JOIN community c ON c.subject = t.subject
+                           WHERE t.kind=? AND t.target_id=?""",
+                        (kind, source_id),
+                    ):
+                        add_mapping(row["subject"], json_dict(row["payload"]).get("targets") or ())
+                else:
+                    needle, needle_num = f'"{source_id}"', f":{source_id}"
+                    for row in conn.execute("SELECT subject, payload FROM community"):
+                        raw = row["payload"] or ""
+                        if needle in raw or needle_num in raw:
+                            add_mapping(row["subject"], json_dict(raw).get("targets") or ())
             if candidates:
                 needed = set(candidates)
-                for row in conn.execute("SELECT cards FROM years WHERE namespace=?", (ns,)):
-                    for card in inventory.safe_json_list(row["cards"]):
-                        if isinstance(card, dict) and card.get("subject_id") in needed:
-                            sid = card["subject_id"]
+                ids = sorted(needed)
+                for offset in range(0, len(ids), 400):
+                    chunk = ids[offset : offset + 400]
+                    marks = ",".join("?" for _ in chunk)
+                    for row in conn.execute(
+                        f"SELECT subject_id, card FROM subjects WHERE namespace=? AND subject_id IN ({marks})",
+                        [ns, *chunk],
+                    ):
+                        card = json_dict(row["card"])
+                        if card:
+                            sid = int(row["subject_id"])
                             cards[sid] = card
                             needed.discard(sid)
-                    if not needed:
-                        break
+                if needed and conn.execute(
+                    """SELECT 1 FROM years y
+                       WHERE y.namespace=? AND y.cards NOT IN ('', '[]')
+                         AND NOT EXISTS(
+                             SELECT 1 FROM subjects s
+                             WHERE s.namespace=y.namespace AND s.year=y.year
+                         )
+                       LIMIT 1""",
+                    (ns,),
+                ).fetchone():
+                    for row in conn.execute("SELECT cards FROM years WHERE namespace=?", (ns,)):
+                        for card in inventory.safe_json_list(row["cards"]):
+                            if isinstance(card, dict) and card.get("subject_id") in needed:
+                                sid = card["subject_id"]
+                                cards[sid] = card
+                                needed.discard(sid)
+                        if not needed:
+                            break
 
     usable = [
         (sid, cards[sid], keys)
@@ -1161,10 +1224,11 @@ def _attach_library_state(root, cards, config=None, library=None):
     )
 
     # Phase 3: Aggregate active badge + file-reconciled local/Plex inventory per card.
-    return [
-        _card_library_entry(card, scope, matches, same_work, evidence)
-        for card, scope, matches, same_work in card_matches
-    ]
+    with inventory.stat_batch():
+        return [
+            _card_library_entry(card, scope, matches, same_work, evidence)
+            for card, scope, matches, same_work in card_matches
+        ]
 
 
 def _matches_source_tier(card, source_tier):
@@ -1341,7 +1405,25 @@ def _read_year_state(root, ns, year, today):
     return archive, job
 
 
-def _resolve_wall_snapshot(seed, archive, job, active, region) -> _WallSnapshot:
+_YEAR_ROWS_CACHE: dict[tuple, list] = {}
+_YEAR_ROWS_LOCK = threading.Lock()
+
+
+def _cached_year_rows(root, ns, year, archive) -> list:
+    key = (str(root), ns, int(year), archive["version"], archive["updated"])
+    with _YEAR_ROWS_LOCK:
+        cached = _YEAR_ROWS_CACHE.get(key)
+        if cached is not None:
+            return cached
+    rows = json.loads(archive["cards"])
+    with _YEAR_ROWS_LOCK:
+        _YEAR_ROWS_CACHE[key] = rows
+        if len(_YEAR_ROWS_CACHE) > 32:
+            _YEAR_ROWS_CACHE.pop(next(iter(_YEAR_ROWS_CACHE)))
+    return rows
+
+
+def _resolve_wall_snapshot(seed, archive, job, active, region, *, root=None, ns=None, year=None) -> _WallSnapshot:
     """Prefer a newer bundled seed, then derive status, completeness and preview rows."""
     error = (job["error"] if job else "") or ""
     if seed and (
@@ -1362,11 +1444,14 @@ def _resolve_wall_snapshot(seed, archive, job, active, region) -> _WallSnapshot:
         status = "stale" if error else "syncing"
     # Retain the old archive for “全部”; legacy rows have no region evidence.
     complete = bool(archive and not region_refresh)
-    rows = (
-        (archive["rows"] if archive is seed else json.loads(archive["cards"]))
-        if complete
-        else []
-    )
+    if not complete:
+        rows = []
+    elif archive is seed:
+        rows = archive["rows"]
+    elif root is not None and ns is not None and year is not None:
+        rows = _cached_year_rows(root, ns, year, archive)
+    else:
+        rows = json.loads(archive["cards"])
     preview = (
         (not archive or region_refresh)
         and active
@@ -1579,15 +1664,27 @@ def listed(
     archive, job = _read_year_state(root, ns, year, today)
     with _state_lock:
         active = (str(root), ns, year) in _active
-    snap = _resolve_wall_snapshot(seed, archive, job, active, query.region)
+    snap = _resolve_wall_snapshot(
+        seed, archive, job, active, query.region, root=root, ns=ns, year=year
+    )
 
     filtered = [card for card in snap.rows if _wall_row_matches(card, query)]
-    plex_status, filtered = _annotate_wall_cards(
-        root, config, filtered, query, activity, library
-    )
     key = _sort_key(sort)
-    filtered.sort(key=key)
-    signature = _wall_signature(query, snap.version, plex_status, config, filtered)
+    defer_annotate = (
+        query.downloaded == "all"
+        and query.source_tier == "all"
+        and query.bangumi == "all"
+        and query.favorite == "all"
+    )
+    if defer_annotate:
+        filtered.sort(key=key)
+        signature = _wall_signature(query, snap.version, {}, config, filtered)
+    else:
+        plex_status, filtered = _annotate_wall_cards(
+            root, config, filtered, query, activity, library
+        )
+        filtered.sort(key=key)
+        signature = _wall_signature(query, snap.version, plex_status, config, filtered)
 
     total_pages = (len(filtered) + limit - 1) // limit if snap.complete else None
     page_number = min(page, max(1, total_pages or 1))
@@ -1598,6 +1695,10 @@ def listed(
     next_cursor = None
     if not snap.preview and page_cards and index + len(page_cards) < len(filtered):
         next_cursor = _encode_cursor(signature, key(page_cards[-1]))
+    if defer_annotate:
+        plex_status, page_cards = _annotate_wall_cards(
+            root, config, page_cards, query, activity, library
+        )
     visible = _visible(page_cards)
     return dict(
         items=[] if snap.preview else visible,
@@ -1627,6 +1728,7 @@ _AIRING_WINDOW_DAYS = 365
 _airing_cache = {}
 _airing_lock = threading.Lock()
 _airing_refreshing = set()
+_airing_inflight = {}
 
 
 def _https_image(url):
@@ -1639,14 +1741,14 @@ def _snapshot_cards(root, ns, year):
     """Published year cards (local snapshot, else the bundled seed) used to enrich the calendar."""
     with db_at(root) as con:
         row = con.execute(
-            "SELECT version, cards FROM years WHERE namespace=? AND year=?", (ns, year)
+            "SELECT version, updated, cards FROM years WHERE namespace=? AND year=?", (ns, year)
         ).fetchone()
     if row and row["version"].startswith(_snapshot_prefix):
-        return json.loads(row["cards"])
+        return _cached_year_rows(root, ns, year, row)
     seed = bundled.year(year) if ns == "live" else None
     if seed:
         return seed["rows"]
-    return json.loads(row["cards"]) if row else []
+    return _cached_year_rows(root, ns, year, row) if row else []
 
 
 def _calendar_cards(config):
@@ -1697,6 +1799,8 @@ def _airing_source(root, config, ns, force, *, today=None):
     the home page and 当季在播 should not wait on Bangumi every half hour."""
     today = today or local_today()
     cache_key = (str(root), ns)
+    waiter = None
+    leader = None
     with _airing_lock:
         cached = _airing_cache.get(cache_key)
         fresh = bool(
@@ -1713,7 +1817,24 @@ def _airing_source(root, config, ns, force, *, today=None):
                     name="airing-calendar",
                 ).start()
             return cached[1], cached[0]
-    return _read_airing(root, config, ns, today)
+        if not force and cache_key in _airing_inflight:
+            waiter = _airing_inflight[cache_key]
+        else:
+            leader = _airing_inflight[cache_key] = threading.Event()
+    if waiter is not None:
+        waiter.wait(timeout=20)
+        with _airing_lock:
+            cached = _airing_cache.get(cache_key)
+            if cached and (cached[2] == today or ns == "live"):
+                return cached[1], cached[0]
+        return _read_airing(root, config, ns, today)
+    try:
+        return _read_airing(root, config, ns, today)
+    finally:
+        with _airing_lock:
+            if _airing_inflight.get(cache_key) is leader:
+                _airing_inflight.pop(cache_key, None)
+            leader.set()
 
 
 def airing_now(root, config, *, library=None):
@@ -1855,28 +1976,45 @@ def airing(
             continue
         filtered.append(card)
 
+    from ..bangumi import mark_cards
     from .plex_matches import annotate
 
-    filtered = _mark_favorites(root, library, filtered, favorite)
-    plex_status, filtered = annotate(root, config, filtered, activity)
-    if downloaded != "all":
-        filtered = [
-            card for card in filtered if card.get("plex_downloaded") is (downloaded == "yes")
-        ]
-    filtered = _attach_library_state(root, filtered, config, library)
-    if source_tier != "all":
-        filtered = [
-            card for card in filtered if _matches_source_tier(card, source_tier)
-        ]
-    from ..bangumi import mark_cards
-
-    filtered = mark_cards(root, config, filtered, bangumi)
-    filtered.sort(key=_sort_key(sort))
-    total_pages = (len(filtered) + limit - 1) // limit
-    page_number = min(page, max(1, total_pages))
-    index = (page_number - 1) * limit
+    defer_annotate = (
+        downloaded == "all"
+        and source_tier == "all"
+        and bangumi == "all"
+        and favorite == "all"
+    )
+    if defer_annotate:
+        filtered.sort(key=_sort_key(sort))
+        total_pages = (len(filtered) + limit - 1) // limit
+        page_number = min(page, max(1, total_pages))
+        index = (page_number - 1) * limit
+        page_cards = filtered[index : index + limit]
+        page_cards = _mark_favorites(root, library, page_cards, favorite)
+        plex_status, page_cards = annotate(root, config, page_cards, activity)
+        page_cards = _attach_library_state(root, page_cards, config, library)
+        page_cards = mark_cards(root, config, page_cards, bangumi)
+    else:
+        filtered = _mark_favorites(root, library, filtered, favorite)
+        plex_status, filtered = annotate(root, config, filtered, activity)
+        if downloaded != "all":
+            filtered = [
+                card for card in filtered if card.get("plex_downloaded") is (downloaded == "yes")
+            ]
+        filtered = _attach_library_state(root, filtered, config, library)
+        if source_tier != "all":
+            filtered = [
+                card for card in filtered if _matches_source_tier(card, source_tier)
+            ]
+        filtered = mark_cards(root, config, filtered, bangumi)
+        filtered.sort(key=_sort_key(sort))
+        total_pages = (len(filtered) + limit - 1) // limit
+        page_number = min(page, max(1, total_pages))
+        index = (page_number - 1) * limit
+        page_cards = filtered[index : index + limit]
     return dict(
-        items=_visible(filtered[index : index + limit]),
+        items=_visible(page_cards),
         preview_items=[],
         complete=True,
         page=page_number,

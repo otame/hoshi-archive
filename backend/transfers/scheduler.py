@@ -6,6 +6,7 @@ from threading import Event, Lock
 
 from ..background import BackgroundService
 from . import cloud_jobs, controls, service
+from .client import fetch_torrents
 from .commands import command, protect_links
 from .store import db, dumps, load
 from .torrents import TransferError
@@ -94,6 +95,8 @@ class Downloads:
     def wake(self):
         for worker in self.services:
             worker.wake_event.set()
+        if self.cloud_worker is not None:
+            self.cloud_worker.wake_event.set()
         self.library.download_events.wake_event.set()
 
     def step(self):
@@ -136,10 +139,19 @@ class _Worker(BackgroundService):
 class Commands(_Worker):
     thread_name = "download-commands"
     failure_message = "执行下载指令失败"
+    release_parallelism = 3
 
     def __init__(self, owner):
         super().__init__(owner)
         self.starting = {}
+        self.release_pool = ThreadPoolExecutor(
+            max_workers=self.release_parallelism, thread_name_prefix="release"
+        )
+
+    def close(self, timeout=None):
+        stopped = super().close(timeout)
+        self.release_pool.shutdown(wait=True, cancel_futures=True)
+        return stopped
 
     def _step(self):
         for tid, future in list(self.starting.items()):
@@ -185,15 +197,25 @@ class Commands(_Worker):
                 if manual:
                     if code := self._release(tid, cfg, row["remote_hash"]):
                         self.record_error(code)
-                elif tid not in self.starting and len(self.starting) < self.owner.review.parallelism:
-                    future = self.owner.review.pool.submit(self._release, tid, cfg, row["remote_hash"])
+                elif tid not in self.starting and len(self.starting) < self.release_parallelism:
+                    future = self.release_pool.submit(self._release, tid, cfg, row["remote_hash"])
                     self.starting[tid] = future
                     future.add_done_callback(lambda _: self.wake_event.set())
             if not pending:
                 return self.library.control_delay()
+            # 批量查一次远端，每条指令仍须在自己的锁内重读意图、归属和控制状态。
+            batch = list(pending) if manual else list(pending)[:24]
+            batch_rows = [pending[tid] for tid in batch]
+            need_all = any(
+                r["status"] == "queued" or not r["remote_hash"] for r in batch_rows
+            )
             with self.owner.login.watch(cfg):
                 qb = service.QBittorrent(cfg)
-                torrents = qb.torrents()
+                torrents = (
+                    qb.torrents()
+                    if need_all
+                    else fetch_torrents(qb, [r["remote_hash"] for r in batch_rows])
+                )
             self.misses = 0
         except TransferError as exc:
             from .observations import sync_failed
@@ -201,8 +223,6 @@ class Commands(_Worker):
             self.record_error(exc.code)
             sync_failed(self.root, pending, exc.code)
             return min(self.retry_delay(cfg), self.library.control_delay())
-        # 批量查一次远端，每条指令仍须在自己的锁内重读意图、归属和控制状态。
-        batch = list(pending) if manual else list(pending)[:6]
         for tid in batch:
             if self.stopped.is_set():
                 break
@@ -233,7 +253,13 @@ class Commands(_Worker):
                     qb.files(remote_hash), ready=False, skipped=skipped_names(row and row[0])
                 )
             with command(self.library, tid), protect_links(self.library, tid):
-                self._execute(tid, cfg, qb, qb.torrents(), selection=(remote_hash, files))
+                self._execute(
+                    tid,
+                    cfg,
+                    qb,
+                    fetch_torrents(qb, [remote_hash]),
+                    selection=(remote_hash, files),
+                )
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             self._clear_action(tid, retry=True)
             return exc.code if isinstance(exc, TransferError) else "INVALID_RESPONSE"

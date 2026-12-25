@@ -998,6 +998,62 @@ def test_mkv_retries_temporary_read_error_and_finds_ordered_chapters_at_the_end(
     assert matroska.external_segments(str(two), signature) == (other.hex(),)
     assert matroska.alternate_segments(str(two), signature) == (other.hex(),)
 
+    # 带有效 SeekHead 时直接跳到末尾 Chapters，不顺序遍历海量 Cluster；SeekHead 损坏时回退顺序扫描。
+    def _seek(target_id, pos):
+        id_bytes = target_id.to_bytes((target_id.bit_length() + 7) // 8, "big")
+        pos_bytes = pos.to_bytes(4, "big")
+        return _element(
+            bytes.fromhex("4dbb"),
+            _element(bytes.fromhex("53ab"), id_bytes) + _element(bytes.fromhex("53ac"), pos_bytes),
+        )
+
+    many_clusters = cluster * 8
+    placeholder = _element(bytes.fromhex("114d9b74"), _seek(0x1043A770, 0))
+    chapters_offset = len(placeholder) + len(many_clusters)
+    real_seek = _element(bytes.fromhex("114d9b74"), _seek(0x1043A770, chapters_offset))
+    assert len(real_seek) == len(placeholder)
+    indexed = tmp_path / "seekhead.mkv"
+    indexed.write_bytes(
+        _element(bytes.fromhex("1a45dfa3"), b"")
+        + _element(bytes.fromhex("18538067"), real_seek + many_clusters + chapters)
+    )
+    seeks = []
+    real_open = open
+
+    class _CountingFile:
+        def __init__(self, f):
+            self._f = f
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return self._f.__exit__(*a)
+
+        def read(self, n=-1):
+            return self._f.read(n)
+
+        def tell(self):
+            return self._f.tell()
+
+        def seek(self, pos, whence=0):
+            seeks.append(pos)
+            return self._f.seek(pos, whence)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(matroska, "open", lambda *a, **k: _CountingFile(real_open(*a, **k)), raising=False)
+        assert matroska.external_segments(str(indexed), tuple(stamp(indexed))) == (uid.hex(),)
+    # 8 个 Cluster 若顺序扫描需额外跳 8+ 次，SeekHead 应直接定位。
+    assert len(seeks) < 12
+
+    broken = tmp_path / "broken-seekhead.mkv"
+    bad_seek = _element(bytes.fromhex("114d9b74"), _seek(0x1043A770, chapters_offset + 5))
+    broken.write_bytes(
+        _element(bytes.fromhex("1a45dfa3"), b"")
+        + _element(bytes.fromhex("18538067"), bad_seek + many_clusters + chapters)
+    )
+    assert matroska.external_segments(str(broken), tuple(stamp(broken))) == (uid.hex(),)
+
 
 def _mkvmerge_subtitles(config, path, scripts):
     """An MKV whose untitled SRT tracks say "chi" in the old Language field and the
@@ -1463,3 +1519,32 @@ def test_a17_quota_and_auth_are_distinct(library, monkeypatch):
     with pytest.raises(MediaError) as auth:
         network._os_json("GET", "subtitles", cfg)
     assert auth.value.code == "SUBTITLE_AUTH"
+
+
+def test_persistent_probe_cache_reuses_across_memory_clear_and_hardlinks(library, monkeypatch):
+    from backend.media import core as media_core
+
+    data, cfg, _, video = library
+    a = video(1)
+    src = Path(a["path"])
+    linked = src.with_name("hardlink_ep01" + src.suffix)
+    os.link(src, linked)
+
+    calls = []
+    real_run = media_core.subprocess.run
+
+    def counting_run(*args, **kwargs):
+        calls.append(args[0])
+        return real_run(*args, **kwargs)
+
+    media_core._cached_probe.cache_clear()
+    monkeypatch.setattr(media_core.subprocess, "run", counting_run)
+    with media_core.persistent_probe_cache(data):
+        first = media_core.probe(src, cfg)
+        # Hardlink shares the exact same inode -> hits memory LRU with zero extra ffprobe.
+        second = media_core.probe(linked, cfg)
+        assert second == first and len(calls) == 1
+        # Clearing memory LRU falls back to operations.sqlite3 probe_cache -> still 0 extra ffprobe.
+        media_core._cached_probe.cache_clear()
+        third = media_core.probe(src, cfg)
+        assert third == first and len(calls) == 1

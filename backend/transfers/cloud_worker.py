@@ -3,8 +3,10 @@
 import hashlib
 import logging
 import os
+import threading
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -20,6 +22,9 @@ from .store import db, dumps, load
 from .torrents import TransferError
 
 log = logging.getLogger(__name__)
+# 低风控并发：最多 2 路并发单连接回传（不对单文件多段 Range 切分），进度每 2.5 秒落库一次。
+_DATA_WORKERS = 2
+_PROGRESS_INTERVAL = 2.5
 
 
 class Interrupted(Exception):
@@ -62,6 +67,34 @@ class CloudWorker(BackgroundService):
         self.root = library.folder
         self._next_cleanup = 0
         self.pace = Pace(0)
+        self._sync_lock = threading.Lock()
+        self._active_syncs: set[str] = set()
+        self._sync_futures = set()
+        self._sync_pool = ThreadPoolExecutor(
+            max_workers=_DATA_WORKERS, thread_name_prefix="openlist-data"
+        )
+
+    def close(self, timeout=None):
+        super().close(timeout)
+        with self._sync_lock:
+            futures = list(self._sync_futures)
+        deadline = time.monotonic() + (timeout if timeout is not None else 10)
+        for fut in futures:
+            left = max(0.0, deadline - time.monotonic())
+            try:
+                fut.result(timeout=left)
+            except Exception:
+                pass
+        self._sync_pool.shutdown(wait=False)
+
+    def _run_sync_async(self, job):
+        tid = job["transfer_id"]
+        try:
+            self.run_one(job)
+        finally:
+            with self._sync_lock:
+                self._active_syncs.discard(tid)
+            self.wake_event.set()
 
     def _cleanup(self):
         # Include previously completed jobs and boosts that qB overtook. This
@@ -94,15 +127,40 @@ class CloudWorker(BackgroundService):
                 ORDER BY j.phase IN ('checking','installing','restoring') DESC, j.due, j.rowid""",
                 (time.time(),),
             ).fetchall()
+        with self._sync_lock:
+            active_syncs = set(self._active_syncs)
+            slots_free = _DATA_WORKERS - len(active_syncs)
+        dispatched = False
         for found in rows:
-            if self.library.runnable(found["collection"]):
-                job = job_for(self.root, found["transfer_id"])
-                if job and job["phase"] == "ready" and job["verify_local"]:
-                    self._verify_local({**job, "collection": found["collection"]})
-                elif job and job["phase"] not in (*cloud_jobs.FINISHED, "review"):
-                    self.run_one({**job, "collection": found["collection"]})
-                return 0.3
-        return 3
+            tid = found["transfer_id"]
+            if tid in active_syncs or not self.library.runnable(found["collection"]):
+                continue
+            job = job_for(self.root, tid)
+            if not job:
+                continue
+            full_job = {**job, "collection": found["collection"]}
+            if job["phase"] == "ready" and job["verify_local"]:
+                self._verify_local(full_job)
+                return 0
+            if job["phase"] in (*cloud_jobs.FINISHED, "review"):
+                continue
+            # 守护线程运行时将耗时回传（sync）卸载到 2 路数据线程池，控制面可继续提交/轮询/交接。
+            if job["phase"] == "sync" and self.thread is not None:
+                if slots_free <= 0:
+                    continue
+                with self._sync_lock:
+                    if tid in self._active_syncs or len(self._active_syncs) >= _DATA_WORKERS:
+                        continue
+                    self._active_syncs.add(tid)
+                    fut = self._sync_pool.submit(self._run_sync_async, full_job)
+                    self._sync_futures.add(fut)
+                    fut.add_done_callback(lambda f: self._sync_futures.discard(f))
+                    slots_free -= 1
+                dispatched = True
+                continue
+            self.run_one(full_job)
+            return 0
+        return 0 if dispatched else 3
 
     def _verify_local(self, job):
         """复查入库发现的暂存文件异常。磁盘检查不占用下载指令锁或写事务。"""
@@ -242,7 +300,10 @@ class CloudWorker(BackgroundService):
                 fail(f"OpenList 连接已改变，请在{settings_path('url')}核对后手动重试")
             client = openlist.Client(connection)
             if job["kind"] == "boost":
-                acceleration.inspect(self.root, cfg, row)
+                if job["phase"] == "queued":
+                    acceleration.inspect(self.root, cfg, row)
+                else:
+                    acceleration.check_active(self.root, cfg, row)
             if job["phase"] == "sync":
                 self._sync(client, job, cfg, row)
             else:
@@ -299,6 +360,17 @@ class CloudWorker(BackgroundService):
                 update(self.root, tid, message=message, phase="failed", failure=dumps(failure))
         self._wake(job)
 
+    @staticmethod
+    def _offline_poll_delay(elapsed):
+        """渐进式 115 离线轮询：秒传资源 2s 内即刻进入回传，长任务再逐步拉长到 15s。"""
+        if elapsed < 10:
+            return 2
+        if elapsed < 30:
+            return 4
+        if elapsed < 90:
+            return 8
+        return 15
+
     def _cloud(self, client, job, cfg, row):
         now = time.time()
         task = client.find(job) if job["submitted"] else None
@@ -315,7 +387,7 @@ class CloudWorker(BackgroundService):
                     message="等待 OpenList 确认任务",
                     submitted=now,
                     remote_id=task["id"] if task else "",
-                    due=now + 10,
+                    due=now + 2,
                 )
                 job.update(phase="cloud", submitted=now, remote_id=task["id"] if task else "")
                 if not task:
@@ -323,7 +395,7 @@ class CloudWorker(BackgroundService):
         if not task:
             if now - job["submitted"] > cloud_jobs.SUBMIT_GRACE:
                 fail("OpenList 尚未确认提交，请先在云端核对，再手动重试")
-            self._move(job, due=now + 15)
+            self._move(job, due=now + self._offline_poll_delay(now - job["submitted"]))
             return
         if task["id"] != job["remote_id"]:
             self._move(job, remote_id=task["id"])
@@ -343,7 +415,7 @@ class CloudWorker(BackgroundService):
                 job,
                 cloud_progress=min(1, max(0, float(task.get("progress") or 0) / 100)),
                 message="OpenList 正在执行 115 云下载",
-                due=now + 15,
+                due=now + self._offline_poll_delay(now - job["submitted"]),
             )
             return
         files = client.manifest(job["folder"], task)
@@ -372,34 +444,107 @@ class CloudWorker(BackgroundService):
     def _sync(self, client, job, cfg, row):
         files = load(job["manifest"])
         done = 0
-        for item in files:
+        pending = []
+        for idx, item in enumerate(files):
             self._alive(job)
             path = local_path(job, "files/" + item.get("target", item["name"]))
             if not item.get("stamp") or not path.is_file() or stamp(path) != item["stamp"]:
-                self.pace = Pace(time.time() - job["due"] if job["due"] else 0)
-                self._download(client, job, item, path, done)
-                item["stamp"] = stamp(path)
+                pending.append((idx, item, path))
+            else:
+                done += item["size"]
+        if not pending:
+            if job["kind"] == "direct":
+                self._move(job, phase="ready", message="本地文件 SHA-1 校验通过")
+            else:
+                self._handover(job, files)
+            return
+        # 守护模式下 direct 多文件任务最多并行 2 个文件（每文件仍为单连接顺序流），降低风控风险同时提速。
+        if job["kind"] == "direct" and self.thread is not None and len(pending) >= 2:
+            self._sync_parallel_direct(client, job, row, files, pending, done)
+            return
+        idx, item, path = pending[0]
+        self.pace = Pace(time.time() - job["due"] if job["due"] else 0)
+        self._download(client, job, item, path, done)
+        item["stamp"] = stamp(path)
+        self._move(
+            job,
+            manifest=dumps(files),
+            message="正在从 115 回传至本地",
+            done=done + item["size"],
+            due=time.time(),
+        )
+        if job["kind"] == "direct":
+            controls.record_size(
+                self.root, "live", row["id"], done + item["size"], job["total"]
+            )
+        self.pace.report(item["size"])
+        # boost 保留单步交接边界；direct 仅在还有剩余文件时让行，最后一个文件完成后直接就绪。
+        if job["kind"] != "direct" or len(pending) > 1:
+            return
+        self._move(job, phase="ready", message="本地文件 SHA-1 校验通过")
+
+    def _sync_parallel_direct(self, client, job, row, files, pending, initial_done):
+        """Low-risk 2-file concurrent streaming for direct 115 multi-file downloads."""
+        lock = threading.Lock()
+        completed_bytes = initial_done
+        inflight_offsets: dict[int, int] = {}
+        last_db_push = [time.monotonic()]
+        first_error: list[BaseException] = []
+
+        def report_progress(idx, offset):
+            now = time.monotonic()
+            with lock:
+                inflight_offsets[idx] = offset
+                if now - last_db_push[0] < _PROGRESS_INTERVAL:
+                    return
+                last_db_push[0] = now
+                total_done = completed_bytes + sum(inflight_offsets.values())
+            self._alive(job)
+            update(
+                self.root,
+                job["transfer_id"],
+                done=total_done,
+                message="正在从 115 回传至本地",
+            )
+            controls.record_size(self.root, "live", job["transfer_id"], total_done, job["total"])
+
+        def worker(entry):
+            nonlocal completed_bytes
+            idx, item, path = entry
+            if first_error:
+                return
+            try:
+                self._download(
+                    client, job, item, path, initial_done,
+                    on_progress=lambda off: report_progress(idx, off),
+                )
+                file_stamp = stamp(path)
+                with lock:
+                    inflight_offsets.pop(idx, None)
+                    item["stamp"] = file_stamp
+                    completed_bytes += item["size"]
+                    snapshot = dumps(files)
+                    total_done = completed_bytes + sum(inflight_offsets.values())
                 self._move(
                     job,
-                    manifest=dumps(files),
+                    manifest=snapshot,
                     message="正在从 115 回传至本地",
-                    done=done + item["size"],
+                    done=total_done,
                     due=time.time(),
                 )
-                if job["kind"] == "direct":
-                    controls.record_size(
-                        self.root, "live", row["id"], done + item["size"], job["total"]
-                    )
-                self.pace.report(item["size"])
-                # Give other cloud jobs a turn between files.
-                return
-            done += item["size"]
-        if job["kind"] == "direct":
-            self._move(job, phase="ready", message="本地文件 SHA-1 校验通过")
-        else:
-            self._handover(job, files)
+                controls.record_size(self.root, "live", row["id"], total_done, job["total"])
+            except BaseException as exc:
+                with lock:
+                    if not first_error:
+                        first_error.append(exc)
 
-    def _download(self, client, job, item, path, done):
+        with ThreadPoolExecutor(max_workers=_DATA_WORKERS, thread_name_prefix="openlist-file") as pool:
+            list(pool.map(worker, pending))
+        if first_error:
+            raise first_error[0]
+        self._move(job, phase="ready", message="本地文件 SHA-1 校验通过")
+
+    def _download(self, client, job, item, path, done, *, on_progress=None):
         part = local_path(job, "parts/" + item["sha1"] + ".part")
         path.parent.mkdir(parents=True, exist_ok=True)
         part.parent.mkdir(parents=True, exist_ok=True)
@@ -419,7 +564,7 @@ class CloudWorker(BackgroundService):
                             break
                         digest.update(chunk)
                     offset += len(chunk)
-                    if time.monotonic() - last > 1:
+                    if time.monotonic() - last > _PROGRESS_INTERVAL:
                         self._alive(job)
                         last = time.monotonic()
         if existing:
@@ -443,7 +588,9 @@ class CloudWorker(BackgroundService):
                         fp.write(chunk)
                         digest.update(chunk)
                     offset += len(chunk)
-                    if time.monotonic() - last > 1:
+                    if on_progress is not None:
+                        on_progress(offset)
+                    elif time.monotonic() - last > _PROGRESS_INTERVAL:
                         with self.pace.on("database"):
                             self._alive(job)
                             update(

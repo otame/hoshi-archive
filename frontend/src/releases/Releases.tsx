@@ -88,10 +88,19 @@ export default function Releases({
   const [previewOnce, setPreviewOnce] = useState(false);
   const policy = selection ? selection.policy : previewOnce ? { preview: true } : undefined;
   const connected = useOpenListConnected();
+  const [localTransfers, setLocalTransfers] = useState<Data[]>([]);
   const [cloudTick, refreshCloud] = useState(0);
-  const showCloud = !selection && (connected || collection.report?.transfers?.some((t: Data) => t.cloud));
-  const cloudPoll = usePollTick(3500, { enabled: !!showCloud, restartOn: cid });
-  const latest = useLoad(showCloud ? prefix + "/transfers" : "", cloudTick + cloudPoll);
+  const hasActiveCloud = !selection && Boolean(
+    [...(collection.report?.transfers || []), ...localTransfers].some(
+      (t: Data) => t.cloud && !["ready", "failed", "cancelled"].includes(t.cloud.phase),
+    ),
+  );
+  const cloudPoll = usePollTick(3500, { enabled: hasActiveCloud, restartOn: cid });
+  // 切到该标签页时由下方 effect 拉取一次 /transfers；之后仅在有活跃 115 云任务或显式操作后刷新。
+  const latest = useLoad(
+    !selection && (cloudPoll > 0 || cloudTick > 0) ? prefix + "/transfers" : "",
+    cloudTick + cloudPoll,
+  );
   const [magnet, setMagnet] = useState("");
   const [torrent, setTorrent] = useState<File | null>(null);
   const torrentInput = useRef<HTMLInputElement>(null);
@@ -100,7 +109,6 @@ export default function Releases({
   const [pollAttempt, setPollAttempt] = useState(0);
   const pollFailures = useRef(0);
   const [bind, setBind] = useState<Record<string, string>>({});
-  const [localTransfers, setLocalTransfers] = useState<Data[]>([]);
   // 刚移除的下载：片单报告要等后台重新整理才不再列出它，先在这里藏起来。
   const [removed, setRemoved] = useState<string[]>([]);
   const batchState = useTransferBatch({

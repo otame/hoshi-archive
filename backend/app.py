@@ -86,7 +86,9 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     rss_poller = tracking.RssPoller(library, mode)
     library.rss_poller = rss_poller
     upgrade_scanner = upgrade.UpgradeScanner(library)
+    library.upgrade_scanner = upgrade_scanner
     subtitle_filler = subtitle_autofill.SubtitleAutofill(library)
+    library.subtitle_autofill = subtitle_filler
     bangumi_worker = bangumi.BangumiWorker(library)
     baidu_worker = BaiduWorker(library)
     cloud_worker = CloudWorker(library)

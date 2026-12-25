@@ -7,14 +7,13 @@ import secrets
 import sqlite3
 import threading
 import time
-from contextlib import closing
 
 from fastapi import APIRouter, HTTPException, Request
 
 from ..schemas import responses as rs
 from ..schemas.base import returns
 from . import sync
-from .store import _db, _meta_get, _meta_set
+from .store import _meta_get, _meta_set, database
 from .sync import request_sync
 from .watch import refresh_item
 
@@ -47,7 +46,7 @@ def resync(request: Request):
 
 
 def webhook_secret(root, *, rotate=False) -> str:
-    with closing(_db(root)) as conn, conn:
+    with database(root) as conn:
         secret = "" if rotate else _meta_get(conn, "webhook_secret")
         if not secret:
             secret = secrets.token_urlsafe(24)
@@ -59,7 +58,7 @@ def webhook_allowed(root, candidate: str) -> bool:
     if not 16 <= len(candidate) <= 128:
         return False
     try:
-        with closing(_db(root)) as conn:
+        with database(root) as conn:
             secret = _meta_get(conn, "webhook_secret")
     except sqlite3.Error:
         return False
@@ -72,7 +71,7 @@ def _spawn(target, *args):
 
 def handle_event(root, config, event: str, rating_key: str, activity=None):
     try:
-        with closing(_db(root)) as conn, conn:
+        with database(root) as conn:
             _meta_set(
                 conn, "webhook_last", json.dumps({"event": event, "at": time.time()})
             )
@@ -94,7 +93,7 @@ def handle_event(root, config, event: str, rating_key: str, activity=None):
 def webhook_info(request: Request):
     lib = request.app.state.library
     last = None
-    with closing(_db(lib.folder)) as conn:
+    with database(lib.folder) as conn:
         try:
             last = json.loads(_meta_get(conn, "webhook_last") or "null")
         except ValueError:

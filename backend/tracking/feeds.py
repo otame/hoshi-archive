@@ -73,6 +73,14 @@ KEYWORD_FEEDS: dict[str, dict] = {
 }
 FEED_TYPES = frozenset({"mikan", "custom_rss", *KEYWORD_FEEDS})
 _DEMO_LOCK = threading.Lock()
+_FEED_CACHE_LOCK = threading.Lock()
+_FEED_CACHE: dict[tuple, tuple[float, dict]] = {}
+_FEED_INFLIGHT: dict[tuple, threading.Event] = {}
+
+
+def clear_feed_cache() -> None:
+    with _FEED_CACHE_LOCK:
+        _FEED_CACHE.clear()
 _HEX_HASH_RE = re.compile(r"([a-fA-F0-9]{40}|[a-fA-F0-9]{64})")
 _DEMO_MIKAN_CATALOG = (
     ("9001", "星轨档案", "/art/cover-1.jpg"),
@@ -1216,6 +1224,7 @@ def fetch_feed(
     last_modified: str = "",
     collection: dict | None = None,
     resolver=None,
+    cache_ttl: float = 0.0,
 ) -> dict:
     """Unified feed fetcher across Mikan, keyword sources, Custom RSS, and offline Demo."""
     feed_type = str(feed_spec.get("type") or "mikan").strip().lower()
@@ -1266,10 +1275,10 @@ def fetch_feed(
             config,
         )
         url = validate_mikan_url(url, config)
-        status, body, new_etag, new_lm = _mikan_http(config).get_conditional(
+        base = mikan_base_url(config)
+        fetch_fn = lambda: _mikan_http(config).get_conditional(  # noqa: E731
             url, etag=etag, last_modified=last_modified, max_bytes=MAX_CUSTOM_RSS_BYTES
         )
-        base = mikan_base_url(config)
     elif feed_type in KEYWORD_FEEDS:
         keyword = str(feed_spec.get("keyword") or "").strip()
         if not keyword:
@@ -1281,12 +1290,14 @@ def fetch_feed(
         url = keyword_feed_url(feed_type, keyword)
         parts = urlsplit(url)
         base = f"{parts.scheme}://{parts.netloc}"
-        status, body, new_etag, new_lm = _feed_http(feed_type, config).get_conditional(
+        fetch_fn = lambda: _feed_http(feed_type, config).get_conditional(  # noqa: E731
             url, etag=etag, last_modified=last_modified, max_bytes=MAX_CUSTOM_RSS_BYTES
         )
     else:
         url = str(feed_spec.get("url") or "").strip()
-        status, body, new_etag, new_lm = safe_custom_rss_fetch(
+        parts = urlsplit(url)
+        base = f"{parts.scheme}://{parts.netloc}"
+        fetch_fn = lambda: safe_custom_rss_fetch(  # noqa: E731
             url,
             config,
             etag=etag,
@@ -1294,11 +1305,59 @@ def fetch_feed(
             max_bytes=MAX_CUSTOM_RSS_BYTES,
             resolver=resolver,
         )
-        parts = urlsplit(url)
-        base = f"{parts.scheme}://{parts.netloc}"
 
-    items = [] if status == 304 else parse_tracking_feed(body, feed_type, base, config)
-    return {"status": status, "items": items, "etag": new_etag, "last_modified": new_lm}
+    use_cache = cache_ttl > 0 and resolver is None
+    cache_key = None
+    leader = None
+    if use_cache:
+        cache_key = (
+            feed_type,
+            url,
+            etag,
+            last_modified,
+            proxy_address(config),
+            tuple(sorted(config.get("proxy_services") or ())),
+        )
+        now = time.monotonic()
+        waiter = None
+        with _FEED_CACHE_LOCK:
+            hit = _FEED_CACHE.get(cache_key)
+            if hit is not None and hit[0] > now:
+                return {**hit[1], "items": list(hit[1]["items"])}
+            if cache_key in _FEED_INFLIGHT:
+                waiter = _FEED_INFLIGHT[cache_key]
+            else:
+                leader = _FEED_INFLIGHT[cache_key] = threading.Event()
+        if waiter is not None:
+            waiter.wait(timeout=35)
+            with _FEED_CACHE_LOCK:
+                hit = _FEED_CACHE.get(cache_key)
+                if hit is not None and hit[0] > time.monotonic():
+                    return {**hit[1], "items": list(hit[1]["items"])}
+            # Leader failed; fall through to try ourselves without singleflight hold.
+            use_cache = False
+
+    try:
+        status, body, new_etag, new_lm = fetch_fn()
+        items = [] if status == 304 else parse_tracking_feed(body, feed_type, base, config)
+        result = {"status": status, "items": items, "etag": new_etag, "last_modified": new_lm}
+        if use_cache and cache_key is not None:
+            with _FEED_CACHE_LOCK:
+                if len(_FEED_CACHE) > 256:
+                    now = time.monotonic()
+                    for k in [k for k, (exp, _) in _FEED_CACHE.items() if exp <= now]:
+                        _FEED_CACHE.pop(k, None)
+                    while len(_FEED_CACHE) > 256:
+                        _FEED_CACHE.pop(next(iter(_FEED_CACHE)))
+                _FEED_CACHE[cache_key] = (time.monotonic() + cache_ttl, result)
+            return {**result, "items": list(items)}
+        return result
+    finally:
+        if leader is not None and cache_key is not None:
+            with _FEED_CACHE_LOCK:
+                if _FEED_INFLIGHT.get(cache_key) is leader:
+                    _FEED_INFLIGHT.pop(cache_key, None)
+                leader.set()
 
 
 def fetch_torrent_bytes(

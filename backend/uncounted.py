@@ -197,6 +197,30 @@ def reconcile(library, cid, available):
     """按元数据站最新的集表自动移出占位集；补上播出日期后自动加回来。返回加回来的集号。"""
     latest = {e["key"]: e for e in available or ()}
     empty = placeholders(available, local_time(library.clock.now()).date())
+    # 先只读判断是否存在可移出/可恢复的集，无变更时不占 guard 与写事务。
+    snap = library.store.one(
+        "SELECT * FROM collections WHERE id=? AND state<>'deleted'", (cid,)
+    )
+    if not snap:
+        return []
+    preview = library.from_row(snap)
+    if (
+        preview["cancelled"]
+        or preview["state"] != "active"
+        or preview["work"].get("kind") != "tv"
+    ):
+        return []
+    preview_back = [
+        k for k, e in entries(preview).items()
+        if e.get("by") == "auto" and k in latest and k not in empty
+    ]
+    if not preview_back:
+        kept = set(preview["decisions"].get("counted") or ())
+        if not any(
+            t["key"] in empty and t["key"] not in kept for t in preview["targets"]
+        ):
+            return []
+
     with library.guard, library.store.tx() as run:
         c = _fresh(library, run, cid)
         if not c or c["cancelled"] or c["state"] != "active" or c["work"].get("kind") != "tv":

@@ -166,8 +166,19 @@ def _review(worker, tid):
     demo_mode = worker.mode == "demo"
     with db(worker.root, worker.mode) as conn:
         rows = service.linked_rows(conn, tid=tid, snapshot=True, compact=not demo_mode)
-    scopes = {r["collection"]: lib.collection(r["collection"])
-              for r in rows if lib.runnable(r["collection"])}
+    scopes = {}
+    scope_stamps = {}
+    for r in rows:
+        cid = r["collection"]
+        if cid in scopes:
+            continue
+        col_row = lib.store.one(
+            "SELECT * FROM collections WHERE id=? AND state='active' AND cancelled=0", (cid,)
+        )
+        if col_row is None:
+            continue
+        scopes[cid] = lib.from_row(col_row)
+        scope_stamps[cid] = (col_row["media_revision"], col_row["updated"])
     if not scopes:
         return
     row = next(r for r in rows if r["collection"] in scopes)
@@ -197,7 +208,39 @@ def _review(worker, tid):
         return
     manifest = dumps(files)
     version = digest(manifest)
+    info_json = dumps(info)
     steady = version == row["version"]
+    # 稳态快路径：清单、状态、远端信息与各片单指纹均无变化且无待处理告警时，跳过 check_manifest 与整份 JSON 重写。
+    if (
+        steady
+        and not direct
+        and not demo_mode
+        and status != "paused_remote"
+        and row["info"] == info_json
+        and all(
+            (cid := link["collection"]) in scopes
+            and not link["review_issue"]
+            and link["fingerprint"]
+            == service.review_fingerprint(
+                cfg, {**link, "status": status, "version": version}, scopes[cid]
+            )
+            for link in rows
+        )
+    ):
+        with db(worker.root, worker.mode) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if worker.stopped.is_set() or lib.config() != cfg:
+                return
+            if before != _identity(service.linked_rows(conn, tid=tid, snapshot=True, compact=True)):
+                return
+            now = lib.now()
+            interval = _recheck(worker, tid, status, files, True)
+            conn.execute(
+                "UPDATE transfer_observations SET review_due=?, attempts=0 WHERE transfer_id=?",
+                (now + interval, tid),
+            )
+        return
+
     results = {}
     for link in rows:
         cid = link["collection"]
@@ -212,6 +255,8 @@ def _review(worker, tid):
         fingerprint = service.review_fingerprint(cfg, link, scopes[cid])
         results[cid] = (fingerprint, issue, specials)
         steady = steady and not issue and fingerprint == link["fingerprint"]
+    wrote_events = False
+    set_action = False
     with db(worker.root, worker.mode) as conn:
         conn.execute("BEGIN IMMEDIATE")
         # 映射和设置先在片单库提交，再由 invalidate_reviews 写下载库。
@@ -220,9 +265,17 @@ def _review(worker, tid):
             return
         for link in rows:
             cid = link["collection"]
-            if cid in results and (not lib.runnable(cid) or results[cid][0] !=
-                                   service.review_fingerprint(cfg, link, lib.collection(cid))):
+            if cid not in results:
+                continue
+            cur = lib.store.one(
+                "SELECT state, cancelled, media_revision, updated FROM collections WHERE id=?",
+                (cid,),
+            )
+            if not cur or cur["state"] != "active" or cur["cancelled"]:
                 return
+            if (cur["media_revision"], cur["updated"]) != scope_stamps[cid]:
+                if results[cid][0] != service.review_fingerprint(cfg, link, lib.collection(cid)):
+                    return
         now = lib.now()
         if before != _identity(service.linked_rows(conn, tid=tid, snapshot=True, compact=True)):
             return
@@ -246,18 +299,20 @@ def _review(worker, tid):
             VALUES(?,?,?,?,?,?) ON CONFLICT(transfer_id) DO UPDATE SET
             info=excluded.info,manifest=excluded.manifest,version=excluded.version,attempts=0,
             review_due=excluded.review_due,observed=COALESCE(excluded.observed,observed)""",
-            (tid, now if direct or demo_mode else None, dumps(info), manifest, version, now+interval))
-        _save_reviews(conn, tid, rows, results, now)
+            (tid, now if direct or demo_mode else None, info_json, manifest, version, now+interval))
+        wrote_events = _save_reviews(conn, tid, rows, results, now)
         if direct and info["phase"] == "review":
             _handoff(conn, tid, rows, results)
         elif not demo_mode and not direct and info.get("owned") and _choose_files(lib, rows, results, files, status):
             conn.execute("UPDATE transfer_observations SET action='files' WHERE transfer_id=?", (tid,))
+            set_action = True
         elif not demo_mode and not direct and len(rows) == 1 and info.get("owned"):
-            _suggest_action(conn, row, results[row["collection"]][1])
-    worker.notify()
+            set_action = _suggest_action(conn, row, results[row["collection"]][1])
+    if wrote_events or direct or demo_mode:
+        worker.notify()
     if direct and worker.owner.cloud_worker:
         worker.owner.cloud_worker.wake_event.set()
-    if not demo_mode and not direct:
+    if not demo_mode and not direct and set_action:
         worker.owner.commands.wake_event.set()
 
 
@@ -287,11 +342,17 @@ def _recheck(worker, tid, status, files, steady):
         delay = min(_READY_RECHECK_MAX, 2 * last) if last else _READY_RECHECK
         worker.quiet[tid] = delay
         return delay
+    if status == "downloading" and steady:
+        last = worker.quiet.get(tid)
+        delay = min(300, 2 * last) if last and last >= 30 else 30
+        worker.quiet[tid] = delay
+        return delay
     worker.quiet.pop(tid, None)
     return 2 if status == "ready" else 30
 
 
 def _save_reviews(conn, tid, rows, results, now):
+    wrote = False
     for link in rows:
         cid = link["collection"]
         if cid not in results:
@@ -308,6 +369,8 @@ def _save_reviews(conn, tid, rows, results, now):
         state = review_status(issue) if issue else "verified"
         conn.execute("""INSERT INTO transfer_events(collection,transfer_id,kind,status,media,created)
                         VALUES(?,?,'review',?,1,?)""", (cid, tid, state, now))
+        wrote = True
+    return wrote
 
 
 def _handoff(conn, tid, rows, results):
@@ -326,10 +389,13 @@ def _suggest_action(conn, row, issue):
     tid, status = row["id"], row["status"]
     if issue and status == "downloading":
         conn.execute("UPDATE transfer_observations SET action='stop' WHERE transfer_id=?", (tid,))
+        return True
     elif not issue and status == "paused_remote":
-        conn.execute("""UPDATE transfer_observations SET action='start' WHERE transfer_id=?
+        cur = conn.execute("""UPDATE transfer_observations SET action='start' WHERE transfer_id=?
             AND (EXISTS (SELECT 1 FROM season_metadata_holds WHERE transfer_id=?)
               OR EXISTS (SELECT 1 FROM controlled_stops WHERE transfer_id=?))""", (tid, tid, tid))
+        return bool(cur.rowcount)
     # 零进度的「下载中」可能来自取得元数据前的列表。等核对后的下一次同步确认。
     elif not issue and (status == "ready" or (status == "downloading" and row["progress"] > 0)):
         conn.execute("DELETE FROM season_metadata_holds WHERE transfer_id=?", (tid,))
+    return False

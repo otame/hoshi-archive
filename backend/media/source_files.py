@@ -18,6 +18,7 @@ from . import rar
 from .arc_mapping import arc_directory, plan_transfer_arcs
 from .core import (
     MediaError,
+    active_plan_caches,
     classify,
     classify_in,
     confined,
@@ -65,16 +66,45 @@ def _text_candidate(name, path, signature, names=()):
     return {**inspect_text(name, raw, names), "sha256": hashlib.sha256(raw).hexdigest()}
 
 
+def _resolved_roots(roots, caches):
+    raw = tuple(str(r) for r in roots if r)
+    if caches is not None:
+        cached = caches["roots"].get(raw)
+        if cached is not None:
+            return cached
+    resolved = tuple(Path(r).resolve() for r in raw)
+    if caches is not None:
+        caches["roots"][raw] = resolved
+    return resolved
+
+
+def _folder_sidecars(folder, resolved_roots, caches):
+    key = (str(folder), resolved_roots)
+    if caches is not None:
+        cached = caches["sidecar_dirs"].get(key)
+        if cached is not None:
+            return cached
+    if not folder.is_dir():
+        found = ()
+    else:
+        resolved_folder = folder.resolve()
+        if not any(resolved_folder.is_relative_to(r) for r in resolved_roots):
+            found = ()
+        else:
+            found = tuple(
+                entry for entry in folder.iterdir() if entry.suffix.lower() in SIDECARS
+            )
+    if caches is not None:
+        caches["sidecar_dirs"][key] = found
+    return found
+
+
 def nearby_subtitles(path, roots, indexed=None, published_db=None, names=()):
     entries = dict(indexed or {})
+    caches = active_plan_caches()
+    resolved_roots = _resolved_roots(roots, caches)
     for folder in [path.parent, path.parent / "Subs", path.parent / "Subtitles"]:
-        if not folder.is_dir() or not any(
-            folder.resolve().is_relative_to(Path(r).resolve()) for r in roots if r
-        ):
-            continue
-        for entry in folder.iterdir():
-            if entry.suffix.lower() not in SIDECARS:
-                continue
+        for entry in _folder_sidecars(folder, resolved_roots, caches):
             if not same_video_name(entry.name, path):
                 continue
             entry = confined(entry, roots)

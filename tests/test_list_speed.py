@@ -215,3 +215,24 @@ def test_the_library_is_read_again_only_after_a_commit(tmp_path, monkeypatch):
         old = {c["id"]: c["source_tier"] for c in before.json()["items"]}
         assert tiers[first] != old[first]
         assert reads == ["_read_listing", "_read_ledger_evidence"]
+
+
+def test_collections_list_etag_304_and_invalidation(tmp_path):
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
+        library = client.app.state.library
+        cid = order(library)
+        first = client.get("/api/collections")
+        assert first.status_code == 200
+        etag = first.headers.get("etag")
+        assert etag
+        not_modified = client.get("/api/collections", headers={"If-None-Match": etag})
+        assert not_modified.status_code == 304
+        assert not_modified.headers.get("etag") == etag
+        assert "read;dur=" in not_modified.headers["server-timing"]
+
+        with library.store.tx() as run:
+            run("UPDATE collections SET failure='空间不足' WHERE id=?", (cid,))
+        changed = client.get("/api/collections", headers={"If-None-Match": etag})
+        assert changed.status_code == 200
+        assert changed.headers.get("etag") != etag
+        assert changed.json()["items"][0]["failure"] == "空间不足"

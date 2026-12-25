@@ -36,21 +36,30 @@ def _entered(tid, report):
 
 class Records:
     def config(self):
-        row = self.store.one("SELECT value FROM settings WHERE id=1")
-        saved = json.loads(row["value"]) if row else {}
-        if not isinstance(saved, dict):
-            saved = {}
+        seen = change_stamp(library_path(self.folder))
+        last, cached = getattr(self, "_saved_config", (None, None))
+        if seen is not None and seen == last and cached is not None:
+            saved = cached
+        else:
+            row = self.store.one("SELECT value FROM settings WHERE id=1")
+            saved = json.loads(row["value"]) if row else {}
+            if not isinstance(saved, dict):
+                saved = {}
+            self._saved_config = (seen, saved)
         allowed = self.default.keys() - {"mode", "ffprobe"}
-        saved = {k: v for k, v in saved.items() if k in allowed}
-        if "plex_section_tiers" in saved and not isinstance(
-            saved["plex_section_tiers"], dict
+        filtered = {k: v for k, v in saved.items() if k in allowed}
+        if "plex_section_tiers" in filtered and not isinstance(
+            filtered["plex_section_tiers"], dict
         ):
-            saved.pop("plex_section_tiers", None)
-        merged = {**self.default, **saved}
+            filtered.pop("plex_section_tiers", None)
+        merged = {**self.default, **filtered}
         # 老版本只支持 Prowlarr，保留已有索引器，直到用户主动切换到直连。
-        if "u2_mode" not in saved and saved.get("prowlarr_url"):
+        if "u2_mode" not in filtered and filtered.get("prowlarr_url"):
             merged["u2_mode"] = "prowlarr"
         merged["plex_section_tiers"] = dict(merged.get("plex_section_tiers") or {})
+        for k, v in list(merged.items()):
+            if isinstance(v, list):
+                merged[k] = list(v)
         return merged
 
     def configure(self, patch):
@@ -265,6 +274,13 @@ class Records:
                 self.log(run, cid, *audit)
         self.changed.set()
         self.downloads.wake()
+
+    def wake_transfer(self, cid, status=None):
+        """新提交尚未就绪的下载只唤醒下载/云线程，避免无谓触发 archive-worker 重规划。"""
+        if status in {None, "ready", "waiting_files"}:
+            self.wake(cid)
+        else:
+            self.downloads.wake()
 
     def set_web_subtitles(self, cid, assumption):
         """WEB 的字幕决定跟随片单，不参与片单去重或 BD 洗版匹配。"""

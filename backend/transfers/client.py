@@ -4,13 +4,16 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from http.cookiejar import CookieJar
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlencode
+
+from requests.cookies import RequestsCookieJar
 
 from ..settings_ui import settings_path
 from .torrents import TransferError
 from .transport import Http, base_url, json_data
+
+_HASH_RE = re.compile(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}")
 
 
 class _Session:
@@ -18,7 +21,7 @@ class _Session:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.jar = CookieJar()
+        self.jar = RequestsCookieJar()
         self.serial = 0  # 第几次登录成功；0 表示还没登录。
         self.refused_at = 0.0
 
@@ -153,6 +156,26 @@ class QBittorrent:
     def torrents(self):
         return self._info("")
 
+    def torrents_by_hash(self, hashes):
+        valid = sorted(
+            {h for h in hashes if isinstance(h, str) and _HASH_RE.fullmatch(h)}
+        )
+        if not valid:
+            return []
+        return self._info("?" + urlencode({"hashes": "|".join(valid)}))
+
+    def sync_maindata(self, rid=0):
+        data = json_data(
+            self.http.get(
+                self.base + "sync/maindata",
+                params={"rid": int(rid)},
+                headers=self.headers,
+            )
+        )
+        if not isinstance(data, dict):
+            raise TransferError("INVALID_RESPONSE", "qBittorrent 增量同步响应异常", 502)
+        return data
+
     def _info(self, query):
         rows = json_data(
             self.http.get(self.base + "torrents/info" + query, headers=self.headers)
@@ -189,11 +212,17 @@ class QBittorrent:
 
     def control(self, command, ident, *, delete_files=False):
         """delete 默认只删任务、留下文件；delete_files 只给移除下错的下载用。"""
-        if command not in {"stop", "start", "delete", "recheck"} or not re.fullmatch(
-            r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", ident
+        if isinstance(ident, str):
+            hashes = [ident]
+        else:
+            hashes = list(ident or ())
+        if (
+            command not in {"stop", "start", "delete", "recheck"}
+            or not hashes
+            or not all(isinstance(h, str) and _HASH_RE.fullmatch(h) for h in hashes)
         ):
             raise TransferError("INVALID_ACTION", "下载器操作或任务标识无效")
-        fields = {"hashes": ident}
+        fields = {"hashes": "|".join(hashes)}
         if command == "delete":
             fields["deleteFiles"] = "true" if delete_files else "false"
         self.http.send(
@@ -310,6 +339,13 @@ class QBittorrent:
             raise TransferError(
                 "CLIENT_REJECTED", "qBittorrent 拒绝了种子，请检查原始输入", 422
             )
+
+
+def fetch_torrents(qb, hashes=None):
+    """按哈希点查任务；不支持点查的测试替身平滑回退全量列表。"""
+    if hashes and hasattr(qb, "torrents_by_hash"):
+        return qb.torrents_by_hash(hashes)
+    return qb.torrents()
 
 
 def torrent_identity(torrent):

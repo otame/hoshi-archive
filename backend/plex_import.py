@@ -33,7 +33,7 @@ import uuid
 from collections import Counter
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from . import plex
 from .catalog.common import CatalogError
@@ -1594,6 +1594,7 @@ def _importer(request):
 @router.get("/plex/import", responses=returns(rs.PlexImportOverview))
 def overview(
     request: Request,
+    response: Response,
     page: int = Query(1, ge=1, le=10000),
     page_size: int = Query(_DEFAULT_PAGE_SIZE, ge=0, le=500),
     q: str = "",
@@ -1602,15 +1603,23 @@ def overview(
     refresh: bool = False,
 ):
     """Plex 里可以认领的作品清单（按作品分页、优先返回带更新时间的最近快照），以及认领进度。"""
-    return _importer(request).overview(
+    t0 = time.perf_counter()
+    received = getattr(request.state, "received", None)
+    queue = max(0.0, t0 - received) if received is not None else 0.0
+    result = _importer(request).overview(
         page=page,
         page_size=page_size,
         q=q,
         section=section,
         status_filter=status,
         refresh=refresh,
-        queue_started=getattr(request.state, "received", None),
+        queue_started=received,
     )
+    dur = time.perf_counter() - t0
+    response.headers["Server-Timing"] = (
+        f"queue;dur={queue * 1000:.1f}, overview;dur={dur * 1000:.1f}"
+    )
+    return result
 
 
 @router.post("/plex/import/refresh", status_code=202, responses={202: {"model": rs.PlexImportRefresh}})

@@ -61,4 +61,4 @@ class DownloadEvents(BackgroundService):
         if wake:
             lib.changed.set()
         store.ack_events(lib.folder, mode, batch[-1]["seq"])
-        return 0
+        return 0 if len(batch) >= 256 else 2

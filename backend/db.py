@@ -84,10 +84,15 @@ def operations_path(folder):
 # --- 连接 --------------------------------------------------------------------
 
 
-def configure(conn, timeout=DEFAULT_TIMEOUT):
+def configure(conn, timeout=DEFAULT_TIMEOUT, *, readonly=False):
     """给一个新连接设置统一的 PRAGMA；SQLAlchemy 的 connect 事件也用它。"""
     conn.execute(f"PRAGMA busy_timeout={int(timeout * 1000)}")
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA temp_store=MEMORY")
+    conn.execute("PRAGMA cache_size=-16000")
+    if not readonly:
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA journal_size_limit=67108864")
 
 
 def connect(
@@ -121,7 +126,7 @@ def connect(
     try:
         if row_factory is not None:
             conn.row_factory = row_factory
-        configure(conn, timeout)
+        configure(conn, timeout, readonly=readonly or immutable)
     except BaseException:
         conn.close()
         raise

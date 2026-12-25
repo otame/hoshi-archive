@@ -10,7 +10,7 @@ import time
 import uuid
 from collections import OrderedDict, defaultdict
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..db import readonly_library
@@ -22,6 +22,7 @@ from .core import (
     confined,
     digest,
     folded_path,
+    progressed,
     stamp,
     stamp_tokens,
     token,
@@ -163,6 +164,56 @@ def _path_key(path):
     return folded_path(path.resolve())
 
 
+_active_dir_cache = threading.local()
+
+
+@contextmanager
+def _with_dir_cache(cache):
+    previous = getattr(_active_dir_cache, "cache", None)
+    _active_dir_cache.cache = cache
+    try:
+        yield cache
+    finally:
+        _active_dir_cache.cache = previous
+
+
+def _dir_entries(directory):
+    dir_cache = getattr(_active_dir_cache, "cache", None)
+    if dir_cache is not None:
+        try:
+            st = os.stat(directory)
+            marker = (st.st_dev, st.st_ino, st.st_mtime_ns)
+        except OSError:
+            marker = None
+        cached = dir_cache.get(directory)
+        if marker is not None and cached is not None and cached[0] == marker:
+            return cached[1], cached[2]
+    else:
+        marker = None
+    by_folded = defaultdict(list)
+    symlinks = []
+    with os.scandir(directory) as siblings:
+        for existing in siblings:
+            by_folded[folded_path(existing.name)].append(existing.name)
+            if existing.is_symlink():
+                symlinks.append(existing.name)
+    if dir_cache is not None and marker is not None:
+        dir_cache[directory] = (marker, by_folded, symlinks)
+    return by_folded, symlinks
+
+
+def _invalidate_dir_cache(path, root):
+    dir_cache = getattr(_active_dir_cache, "cache", None)
+    if not dir_cache:
+        return
+    cur = path
+    while True:
+        dir_cache.pop(cur, None)
+        if cur == root or cur == cur.parent:
+            break
+        cur = cur.parent
+
+
 def _validate_destination(dst, root):
     confined(dst, [root])
     relative = dst.relative_to(root)
@@ -173,18 +224,18 @@ def _validate_destination(dst, root):
             # Compare names first. Resolving every sibling of a large library for each
             # file would mean thousands of lookups on a network share.
             wanted = folded_path(part)
-            with os.scandir(directory) as siblings:
-                for existing in siblings:
-                    if existing.name == part:
-                        continue
-                    if folded_path(existing.name) == wanted or (
-                        existing.is_symlink()
-                        and _path_key(directory / existing.name) == _path_key(path)
-                    ):
-                        raise MediaError(
-                            "TARGET_CONFLICT",
-                            "目标路径与已有文件发生大小写或字符规范化冲突",
-                        )
+            by_folded, symlinks = _dir_entries(directory)
+            if any(name != part for name in by_folded.get(wanted, ())):
+                raise MediaError(
+                    "TARGET_CONFLICT",
+                    "目标路径与已有文件发生大小写或字符规范化冲突",
+                )
+            for name in symlinks:
+                if name != part and _path_key(directory / name) == _path_key(path):
+                    raise MediaError(
+                        "TARGET_CONFLICT",
+                        "目标路径与已有文件发生大小写或字符规范化冲突",
+                    )
         if path.is_symlink():
             raise MediaError("PATH_ESCAPE", "目标路径包含符号链接")
         directory = path
@@ -197,7 +248,10 @@ def staging_directory(dst, root, config, required):
         raise MediaError("STAGING_INVALID", "自定义暂存目录应位于媒体库扫描范围之外")
     if not configured:
         _validate_destination(staging, root)
+    existed = staging.exists()
     staging.mkdir(parents=True, exist_ok=True)
+    if not existed:
+        _invalidate_dir_cache(staging.parent, root)
     # The season folder may not exist yet when its files are prepared in advance.
     parent = dst.parent
     while not parent.exists() and parent != parent.parent:
@@ -368,21 +422,77 @@ def _clone(source, out):
         return False
 
 
+_ORIG_COPYFILEOBJ = shutil.copyfileobj
+_COPY_RANGE_CHUNK = 8 * 1024 * 1024
+_COPY_BUF_SIZE = 4 * 1024 * 1024
+
+
+def _copy_file_range_all(source, out, total_size):
+    """Zero-copy kernel transfer where supported; returns bytes copied or None to fall back."""
+    copy_range = getattr(os, "copy_file_range", None)
+    if copy_range is None:
+        return None
+    src_fd, dst_fd = source.fileno(), out.fileno()
+    copied = 0
+    while True:
+        try:
+            n = copy_range(src_fd, dst_fd, _COPY_RANGE_CHUNK)
+        except OSError as exc:
+            if copied == 0 and exc.errno in (
+                errno.EXDEV,
+                errno.ENOSYS,
+                errno.EINVAL,
+                errno.EOPNOTSUPP,
+                getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+                errno.EPERM,
+            ):
+                source.seek(0)
+                out.seek(0)
+                out.truncate()
+                return None
+            raise
+        if n == 0:
+            break
+        copied += n
+        progressed(n)
+        if total_size and copied > total_size:
+            break
+    return copied
+
+
 def copy_to_staging(src: Path, tmp: Path) -> None:
-    """Exclusively create and flush the temporary copy before the caller verifies it."""
+    """Exclusively create and flush the temporary copy with O(1) write-side verification."""
     before = _identity(src)
+    expected_size = before[3]
+    reader = None
+    verified_write = False
     with tmp.open("xb") as out, src.open("rb") as source:
         cloned = _clone(source, out)
-        if not cloned:
-            reader = Watched(source)
-            shutil.copyfileobj(reader, out, 1024 * 1024)
+        if cloned:
+            verified_write = True
+        else:
+            copied = (
+                _copy_file_range_all(source, out, expected_size)
+                if shutil.copyfileobj is _ORIG_COPYFILEOBJ
+                else None
+            )
+            if copied is not None:
+                verified_write = copied == expected_size
+            else:
+                reader = Watched(source)
+                shutil.copyfileobj(reader, out, _COPY_BUF_SIZE)
+                verified_write = out.tell() == expected_size
         out.flush()
         os.fsync(out.fileno())
-    # Noted for the source as it was before. If it changed meanwhile, its identity no longer
-    # matches and the caller compares both files in full.
-    if cloned:
-        _remember(_clones, _identity(tmp), before)
-    else:
+    after_src = _identity(src)
+    after_tmp = _identity(tmp)
+    # O(1) 校验：源文件复制期间未变、写入位置与落盘字节数一致且已完成 fsync，直接登记副本关系，
+    # 避免对数 GB 文件做二次全量回读。若源文件中途变化或写入异常，留给 same_content 拦截。
+    if verified_write and after_src == before and after_tmp[3] == expected_size:
+        _remember(_clones, after_tmp, before)
+        if reader is not None:
+            _remember(_digests, before, reader.sha.hexdigest())
+    elif reader is not None and after_src == before:
         _remember(_digests, before, reader.sha.hexdigest())
 
 
@@ -407,9 +517,11 @@ def _publish_copy(data_dir, config, root, src, dst, expected):
             with database(data_dir) as db:
                 # Keep the final check and the rename serialized between collections.
                 db.execute("BEGIN IMMEDIATE")
+                _invalidate_dir_cache(dst.parent, root)
                 _check_target(src, dst, root, expected)
                 if not dst.exists():
                     _rename_new(tmp, dst)
+                    _invalidate_dir_cache(dst.parent, root)
                 _record_write(db, src, dst, expected)
         except FileExistsError:
             raise MediaError(
@@ -431,13 +543,20 @@ def _write(data_dir, config, root, src, dst, expected, mode):
         # Hashes were cached by the check above, so this transaction stays short.
         _check_target(src, dst, root, expected)
         if not dst.exists():
+            parent_existed = dst.parent.exists()
             dst.parent.mkdir(parents=True, exist_ok=True)
+            if not parent_existed:
+                _invalidate_dir_cache(dst.parent, root)
             _validate_destination(dst, root)
             try:
                 published = mode != "copy" and _link(src, dst, mode)
             except FileExistsError:
+                _invalidate_dir_cache(dst.parent, root)
                 _check_target(src, dst, root, expected)
                 published = True
+            else:
+                if published:
+                    _invalidate_dir_cache(dst.parent, root)
         else:
             published = True
         if published:
@@ -462,9 +581,13 @@ def _install_staged(data_dir, root, staged, src, dst, expected):
             _check_target(src, dst, root, expected)
             if not dst.exists():
                 claim(db, staged)
+                parent_existed = dst.parent.exists()
                 dst.parent.mkdir(parents=True, exist_ok=True)
+                if not parent_existed:
+                    _invalidate_dir_cache(dst.parent, root)
                 _validate_destination(dst, root)
                 _rename_new(staged.path, dst)
+                _invalidate_dir_cache(dst.parent, root)
             _record_write(db, src, dst, expected)
             consumed(db, staged)
     except FileExistsError:
@@ -543,6 +666,7 @@ def _replace_owned_subtitle(data_dir, config, root, src, dst, expected, mode, ap
                 if not _may_replace(db, dst, approved):
                     raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
                 os.replace(tmp, dst)
+                _invalidate_dir_cache(dst.parent, root)
                 db.execute(
                     "INSERT OR IGNORE INTO writes VALUES(?,?,?,'prepared')",
                     (_path_key(dst), str(src), token(expected)),
@@ -731,6 +855,8 @@ class _PublishRun:
     # Prepares files that take a long write (see backend/media/staging.py). Without it they
     # are written here.
     stager: object = None
+    dir_cache: dict = field(default_factory=dict)
+    link_cache: dict = field(default_factory=dict)
 
 
 def _ensure_plan_current(config, collection, plan):
@@ -911,9 +1037,15 @@ def _can_link(run, src, dst):
         staging = staging_directory(dst, run.root, run.config, 0)
     except MediaError:
         return True  # Reported by the write itself, if it needs that folder at all.
+    cache_key = (str(src.parent), str(staging))
+    cached = run.link_cache.get(cache_key)
+    if cached is not None:
+        return cached
     probe = staging / f"link-{uuid.uuid4().hex}.part"
     try:
-        return _link(src, probe, run.mode)
+        supported = _link(src, probe, run.mode)
+        run.link_cache[cache_key] = supported
+        return supported
     finally:
         probe.unlink(missing_ok=True)
 
@@ -974,6 +1106,7 @@ def _publish_files(run, ops, mux_owner, staged):
                 run.data_dir, run.config, mux_owner, run.root, run.roots, f,
                 staged.get(f["destination"]),
             )
+            _invalidate_dir_cache(dst.parent, run.root)
         elif f["destination"] in staged:
             _install_staged(
                 run.data_dir, run.root, staged[f["destination"]], src, dst, f["stamp"]
@@ -995,17 +1128,23 @@ def _publish_files(run, ops, mux_owner, staged):
             _adopt_current_identity(run.data_dir, dst)
 
 
+def _unlabelled_sibling(dst):
+    name = re.sub(r"\.(?:zh|chi|zho)((?:\.forced|\.sdh)?\.[^.]+)$", r".und\1", dst.name)
+    old = dst.with_name(name)
+    return old if old != dst else None
+
+
 def _drop_unlabelled(run, src, dst):
     """The same subtitle published earlier as `.und` goes once its language is known.
     Only our own unmodified copy with the same content counts."""
-    name = re.sub(r"\.(?:zh|chi|zho)((?:\.forced|\.sdh)?\.[^.]+)$", r".und\1", dst.name)
-    old = dst.with_name(name)
-    if old == dst or not old.is_file() or old.is_symlink() or not same_content(src, old):
+    old = _unlabelled_sibling(dst)
+    if old is None or not old.is_file() or old.is_symlink() or not same_content(src, old):
         return
     with database(run.data_dir) as db:
         db.execute("BEGIN IMMEDIATE")
         if owns_file(db, old):
             old.unlink()
+            _invalidate_dir_cache(old.parent, run.root)
             db.execute("DELETE FROM writes WHERE dest=?", (_path_key(old),))
 
 
@@ -1113,12 +1252,135 @@ def _waits_for_others(key, ops, result):
     )
 
 
+def _fast_existing(run, key, ops, video):
+    """当本组所有文件均已按计划入库且台账回执完全一致时，以一次只读查询跳过冗余写事务。"""
+    if not ops or any(
+        f.get("mode") != "existing"
+        or "audio" in f
+        or f.get("replaces")
+        or f.get("replace_owned")
+        or f.get("supersedes")
+        or f.get("prior_video")
+        for f in ops
+    ):
+        return False
+    checks = []
+    for f in ops:
+        dst = Path(f["destination"])
+        if not dst.is_file() or dst.is_symlink():
+            return False
+        try:
+            _validate_destination(dst, run.root)
+            src = confined(f["source"], _source_origins(run, key, f, dst))
+        except MediaError:
+            return False
+        if not src.is_file() or stamp(src) != f["stamp"]:
+            return False
+        if src != dst:
+            if not same_content(src, dst):
+                return False
+            if f["kind"] == "subtitle":
+                old = _unlabelled_sibling(dst)
+                if old is not None and old.is_file():
+                    return False
+        current_tok, legacy_tok = stamp_tokens(dst)
+        checks.append((f, src, dst, _path_key(dst), current_tok, legacy_tok))
+
+    cid = str(run.collection["id"])
+    with database(run.data_dir) as db:
+        for f, src, dst, dst_key, current_tok, legacy_tok in checks:
+            if f["kind"] == "extra":
+                sibling_keys = [_path_key(dst.with_suffix(ext)) for ext in VIDEO_SUFFIXES]
+                owners = db.execute(
+                    f"SELECT source FROM writes WHERE dest IN ({','.join('?' for _ in sibling_keys)})",
+                    sibling_keys,
+                ).fetchall()
+                if any(owner != f["source"] for (owner,) in owners):
+                    return False
+            row = db.execute(
+                "SELECT phase, source, identity FROM writes WHERE dest=?",
+                (dst_key,),
+            ).fetchone()
+            if src != dst:
+                if (
+                    not row
+                    or row["phase"] != "done"
+                    or row["source"] != str(src)
+                    or row["identity"] != current_tok
+                ):
+                    return False
+                if not src.samefile(dst):
+                    pair = _verified_pair(_identity(src), _identity(dst))
+                    with _digests_lock:
+                        if _verified.get(dst_key) != pair:
+                            return False
+            elif row and row["identity"] == legacy_tok:
+                return False
+
+        if video is not None and video["source"] != video["destination"]:
+            pub = db.execute(
+                "SELECT source, dest FROM published WHERE collection=? AND target=?",
+                (cid, key),
+            ).fetchone()
+            if not pub or pub["source"] != video["source"] or pub["dest"] != video["destination"]:
+                return False
+            existing = db.execute(
+                """SELECT id, tier, revision, release_group, transfer_id,
+                          source, source_stamp, dest, sidecars
+                   FROM episode_versions
+                   WHERE collection=? AND target=? AND state='installed'""",
+                (cid, key),
+            ).fetchone()
+            if not existing:
+                return False
+            vid = video.get("version_id")
+            if vid and existing["id"] != str(vid):
+                return False
+            tier = video.get("tier", "unknown")
+            effective_tier = tier if tier and tier != "unknown" else (existing["tier"] or "unknown")
+            effective_rev = int(video.get("revision", 1) or existing["revision"] or 1)
+            effective_group = video.get("release_group", "") or existing["release_group"] or ""
+            effective_transfer = video.get("transfer_id", "") or existing["transfer_id"] or ""
+            effective_stamp = token(video["stamp"]) or existing["source_stamp"] or ""
+            sidecars = [
+                f["destination"] for f in ops if f["kind"] in {"subtitle", "part"}
+            ] + video.get("parts", [])
+            sidecars_json = json.dumps(sidecars, ensure_ascii=False, separators=(",", ":"))
+            if (
+                existing["tier"] != effective_tier
+                or existing["revision"] != effective_rev
+                or existing["release_group"] != effective_group
+                or existing["transfer_id"] != effective_transfer
+                or existing["source"] != str(video["source"])
+                or existing["source_stamp"] != effective_stamp
+                or existing["dest"] != str(video["destination"])
+                or existing["sidecars"] != sidecars_json
+            ):
+                return False
+            if db.execute(
+                "SELECT 1 FROM replaced WHERE collection=? AND item=?",
+                (cid, key),
+            ).fetchone():
+                return False
+    return True
+
+
 def _apply_group(run, key, ops, extras, result, video_keys):
     """Publish the files of one episode or extra. Failures become issues for `key`."""
     job, staged = None, {}
     video = next((f for f in ops if f["kind"] == "video"), None)
     mux_owner = str(run.collection["id"]) if video else None
     try:
+        if run.stager is not None and _waits_for_others(key, ops, result):
+            result["staging"].append(key)
+            return
+        if str(key).startswith("extra:"):
+            if entry := extras.run():
+                result["replaced"].append(entry)
+                run.dir_cache.clear()
+        if _fast_existing(run, key, ops, video):
+            (result["ancillary"] if video is None else result["published"]).append(key)
+            return
         if run.stager is not None:
             # The whole group waits, so the old version keeps its place until the new
             # file only has to be renamed.
@@ -1126,14 +1388,13 @@ def _apply_group(run, key, ops, extras, result, video_keys):
             if staged is None or _waits_for_others(key, ops, result):
                 result["staging"].append(key)
                 return
-        if str(key).startswith("extra:"):
-            if entry := extras.run():
-                result["replaced"].append(entry)
         if video and video.get("replaces"):
             # One merged video can cover several keys at once, including when
             # it needs to move the old file off the very same destination.
             incoming = video_keys[video["source"], video["destination"]]
             job = _begin_replacement(run, key, ops, video, incoming.union(result["published"]))
+            if job is not None:
+                run.dir_cache.clear()
         _check_group(run, key, ops, mux_owner)
         if extra := next((f for f in ops if f["kind"] == "extra"), None):
             _claim_extra(run.data_dir, extra)
@@ -1145,6 +1406,8 @@ def _apply_group(run, key, ops, extras, result, video_keys):
         _publish_files(run, ops, mux_owner, staged)
         if writes:
             result["written"].append(key)
+        else:
+            result["recorded"].append(key)
         if video is None:
             result["ancillary"].append(key)
             return
@@ -1158,6 +1421,7 @@ def _apply_group(run, key, ops, extras, result, video_keys):
     finally:
         if job is not None:
             _finish_replacement(run, key, job, extras, result)
+            run.dir_cache.clear()
 
 
 def _apply_swaps(run, swaps, proceed, result):
@@ -1203,6 +1467,7 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None, 
         "published": [],
         "ancillary": [],
         "written": [],
+        "recorded": [],
         "swapped": [],
         "replaced": [],
         "staging": [],
@@ -1240,18 +1505,19 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None, 
         groups[f["key"]].append(f)
         if f["kind"] == "video":
             video_keys[f["source"], f["destination"]].add(f["key"])
-    for key, ops in groups.items():
-        if proceed is not None and not proceed():
-            break
-        _apply_group(run, key, ops, extras, result, video_keys)
-    if not result["staging"] and (proceed is None or proceed()):
-        try:
-            if entry := extras.run():
-                result["replaced"].append(entry)
-        except OSError as exc:
-            result["issues"].append(
-                {"code": "WRITE_FAILED", "message": f"无法清理旧版特典 ({exc.errno})"}
-            )
-    if swaps:
-        _apply_swaps(run, swaps, proceed, result)
+    with _with_dir_cache(run.dir_cache):
+        for key, ops in groups.items():
+            if proceed is not None and not proceed():
+                break
+            _apply_group(run, key, ops, extras, result, video_keys)
+        if not result["staging"] and (proceed is None or proceed()):
+            try:
+                if entry := extras.run():
+                    result["replaced"].append(entry)
+            except OSError as exc:
+                result["issues"].append(
+                    {"code": "WRITE_FAILED", "message": f"无法清理旧版特典 ({exc.errno})"}
+                )
+        if swaps:
+            _apply_swaps(run, swaps, proceed, result)
     return result

@@ -135,7 +135,7 @@ class Planning:
         own_root = Path(c["library_root"]).resolve()
         own_seasons = {t.get("season") for t in c.get("targets") or []}
         rows = self.store.all(
-            "SELECT work, ordering, targets, report, state, library_root FROM collections WHERE id<>?",
+            "SELECT id, work, ordering, targets, state, library_root FROM collections WHERE id<>?",
             (c["id"],),
         )
         for r in rows:
@@ -168,7 +168,8 @@ class Planning:
                     and 0 not in own_seasons
                 ):
                     continue
-            report = json_dict(r["report"])
+            rep_row = self.store.one("SELECT report FROM collections WHERE id=?", (r["id"],))
+            report = json_dict(rep_row["report"]) if rep_row else {}
             if r["state"] == "deleted" and not any(
                 row.get("destination") and Path(row["destination"]).exists()
                 for row in report.get("rows", [])

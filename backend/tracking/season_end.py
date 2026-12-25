@@ -177,8 +177,12 @@ def step(library) -> bool:
     if not config.get(SETTING):
         return False
     now = library.clock.now()
-    for collection, sub in _subscribed(library):
-        item = assess(config, collection, sub, library_versions(library.folder, collection["id"]), now)
+    subscribed = _subscribed(library)
+    if not subscribed:
+        return False
+    versions = library_versions_by_collection(library.folder, (c["id"] for c, _ in subscribed))
+    for collection, sub in subscribed:
+        item = assess(config, collection, sub, versions[collection["id"]], now)
         if item["state"] != "due":
             continue
         try:

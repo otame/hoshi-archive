@@ -17,7 +17,6 @@ import logging
 import sqlite3
 import threading
 import time
-from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -25,6 +24,7 @@ from fastapi import APIRouter, Request
 
 from .background import BackgroundService
 from .catalog.common import CatalogError, read_url
+from .db import transaction as db_transaction
 from .schemas import responses as rs
 from .schemas.base import returns
 from .schemas.errors import SettingsError
@@ -87,6 +87,10 @@ def _db(root):
     conn.execute("PRAGMA busy_timeout=15000")
     migrate_schema(conn, _SCHEMA)
     return conn
+
+
+def _database(root):
+    return db_transaction(Path(root) / "bangumi.sqlite3", _SCHEMA, base_version=1, timeout=15)
 
 
 def _meta(conn, key, default=""):
@@ -203,7 +207,7 @@ def sync(root, config, activity=None):
     counts = {name: 0 for name in TYPES.values()}
     for row in rows:
         counts[TYPES[row[2]]] += 1
-    with closing(_db(root)) as conn, conn:
+    with _database(root) as conn:
         # Another account's collection never mixes in, and an entry removed there goes.
         conn.execute("DELETE FROM collection")
         conn.executemany("INSERT OR REPLACE INTO collection VALUES(?,?,?,?,?)", rows)
@@ -230,7 +234,7 @@ def sync(root, config, activity=None):
 
 
 def _record_error(root, message):
-    with closing(_db(root)) as conn, conn:
+    with _database(root) as conn:
         _set_meta(conn, error=message, attempted=time.time())
 
 
@@ -239,7 +243,7 @@ def collection_map(root, config) -> dict[int, str]:
     if not str(config.get("bangumi_token") or "").strip():
         return {}
     try:
-        with closing(_db(root)) as conn:
+        with _database(root) as conn:
             account = _meta(conn, "account")
             stamp = account + ":" + _meta(conn, "synced")
             with _cache_lock:
@@ -310,7 +314,7 @@ def collected_cards(root, config, kinds=(CODES["watching"],), limit=None):
     if not str(config.get("bangumi_token") or "").strip():
         return []
     try:
-        with closing(_db(root)) as conn:
+        with _database(root) as conn:
             account = _meta(conn, "account")
             marks = ",".join("?" * len(kinds))
             rows = conn.execute(
@@ -411,7 +415,7 @@ def push(root, config, activity=None):
     """Mark the episodes the Plex account has finished as 看过 on Bangumi."""
     if not config.get("bangumi_sync_watched") or not config.get("plex_url"):
         return {"marked": 0}
-    with closing(_db(root)) as conn:
+    with _database(root) as conn:
         account = _meta(conn, "account")
         rows = conn.execute(
             f"SELECT subject, type, subject_json FROM collection WHERE account=? AND type IN ({','.join('?' * len(FOLLOWED))})",
@@ -443,6 +447,9 @@ def push(root, config, activity=None):
             if _slot_key(s) not in done.get(subject, set())
         ]
         if not pending:
+            continue
+        starts = card.get("_plex_starts") or {}
+        if any(s != "movie" for s in pending) and len(starts) != 1:
             continue
         episodes = _episodes(config, subject)
         mark, settled = plan_marks(card, episodes, done.get(subject, set()))
@@ -478,7 +485,7 @@ def push(root, config, activity=None):
                     + ("，整部标为看过" if finished else ""),
                 )
         now = time.time()
-        with closing(_db(root)) as conn, conn:
+        with _database(root) as conn:
             conn.executemany(
                 "INSERT OR REPLACE INTO pushed VALUES(?,?,?,?,?)",
                 [(account, subject, _slot_key(slot), episode, now) for slot, episode in settled],
@@ -504,7 +511,7 @@ def status(root, config, worker=None):
     }
     if not configured:
         return {**out, "account": None, "counts": {}, "synced": 0, "error": ""}
-    with closing(_db(root)) as conn:
+    with _database(root) as conn:
         account = _meta(conn, "account")
         counts = {name: 0 for name in TYPES.values()}
         for row in conn.execute(
@@ -579,7 +586,7 @@ class BangumiWorker(BackgroundService):
             self._token_seen = None
             self._sync_now = self.busy = False
             return
-        with closing(_db(root)) as conn:
+        with _database(root) as conn:
             synced = float(_meta(conn, "synced", "0") or 0)
             attempted = float(_meta(conn, "attempted", "0") or 0)
             failed = bool(_meta(conn, "error"))

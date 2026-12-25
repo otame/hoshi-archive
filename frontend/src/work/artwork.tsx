@@ -186,7 +186,7 @@ export function useWorkArt(work: WorkRef | null) {
 
 /**
  * 什么时候把标题、简介和下面的选季一起亮出来：资料到了、主视觉的图也到齐了；
- * 图迟迟不来就最多再等 1.2 秒，先用文字标题。亮出来之后不再收回。
+ * 图未命中缓存时最多等 180ms 即先渲染文字标题与选季，避免被远程 Logo 下载/解码拖住 1.2s。
  */
 export function useReveal(infoReady: boolean, artReady: boolean) {
   const ready = infoReady && artReady;
@@ -194,7 +194,7 @@ export function useReveal(infoReady: boolean, artReady: boolean) {
   useEffect(() => {
     if (held || !infoReady) return;
     if (ready) return setHeld(true);
-    const timer = window.setTimeout(() => setHeld(true), 1200);
+    const timer = window.setTimeout(() => setHeld(true), 180);
     return () => window.clearTimeout(timer);
   }, [held, infoReady, ready]);
   return held || ready;

@@ -2,9 +2,10 @@
 
 import logging
 import sqlite3
+import time
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi import Path as FastAPIPath
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -89,23 +90,44 @@ def works(
     }
 
 
+def _set_server_timing(response: Response, parts: list[tuple[str, float]]) -> None:
+    response.headers["Server-Timing"] = ", ".join(
+        f"{name};dur={max(0.0, dur) * 1000:.1f}" for name, dur in parts
+    )
+
+
 @router.get("/works/{provider}/{kind}/{source_id}/episodes")
 def episodes(
     request: Request,
+    response: Response,
     provider: str,
     kind: str,
     source_id: str,
     order: str = "aired",
     subject_id: int | None = Query(None, ge=1, le=999_999_999_999),
 ):
+    t0 = time.perf_counter()
+    queue = max(0.0, t0 - getattr(request.state, "received", t0))
     root, config = _state(request)
+    lib_obj = getattr(request.app.state, "library", None)
+    extra_groups = None
+    effective_order = order
+    if order == "preferred":
+        extra_groups = (
+            _call(episode_groups, config, provider, kind, source_id)
+            if provider == "tmdb" and kind == "tv"
+            else []
+        )
+        effective_order = _preferred_order(lib_obj, provider, kind, source_id, extra_groups)
+    t_groups = time.perf_counter()
     work = _call(get_work, config, provider, kind, source_id)
-    items = _call(get_episodes, config, provider, kind, source_id, order)
+    t_work = time.perf_counter()
+    items = _call(get_episodes, config, provider, kind, source_id, effective_order)
+    t_eps = time.perf_counter()
     mapped, mapping_notice = [], ""
     suggestion = None
     subject_library = None
     linked_subjects = []
-    lib_obj = getattr(request.app.state, "library", None)
     activity_fn = getattr(lib_obj, "record_activity", None)
     card = None
     if subject_id:
@@ -116,7 +138,7 @@ def episodes(
     if subject_id and kind == "tv":
         try:
             mapped = matching.season_mapping(
-                root, config, subject_id, provider, kind, source_id, order
+                root, config, subject_id, provider, kind, source_id, effective_order
             )
         except CatalogError:
             mapping_notice = "暂时无法核实该番的独立播出季，可选择元数据来源的完整季。"
@@ -138,22 +160,34 @@ def episodes(
             subject_library = None
     elif not subject_id:
         linked_subjects = _linked_subjects(
-            root, config, provider, kind, source_id, order, items, activity_fn, lib_obj
+            root, config, provider, kind, source_id, effective_order, items, activity_fn, lib_obj
         )
-    group = metadata.group_of(order)
+    group = metadata.group_of(effective_order)
     renumbering = (
         matching.work_episode_renumbering(root, config, provider, kind, source_id, items)
         if kind == "tv"
         else []
     )
-    return {
+    t_end = time.perf_counter()
+    _set_server_timing(
+        response,
+        [
+            ("queue", queue),
+            ("groups", t_groups - t0),
+            ("work", t_work - t_groups),
+            ("episodes", t_eps - t_work),
+            ("enrich", t_end - t_eps),
+        ],
+    )
+    payload = {
+        "order": effective_order,
         "work": work,
         "orders": work["orders"],
         # 剧集组集序：剧集组本身（名称、类型）和它给每一季起的名字。
         "episode_group": _call(metadata.episode_group, config, source_id, group)["summary"]
         if group
         else None,
-        "season_names": _call(metadata.season_names, config, source_id, order),
+        "season_names": _call(metadata.season_names, config, source_id, effective_order),
         "items": items,
         "mapped_season_keys": mapped,
         "suggested_season": suggestion,
@@ -162,6 +196,10 @@ def episodes(
         "linked_subjects": linked_subjects,
         "episode_renumbering": renumbering,
     }
+    if extra_groups is not None:
+        payload["episode_groups"] = extra_groups
+        payload["preferred_order"] = effective_order
+    return payload
 
 
 def _linked_subjects(root, config, provider, kind, source_id, order, items, activity, library):
@@ -320,7 +358,9 @@ def custom_artwork(request: Request, name: str):
 
 
 @router.get("/spotlight", responses=returns(rs.Spotlight))
-def home_spotlight(request: Request):
+def home_spotlight(request: Request, response: Response):
+    t0 = time.perf_counter()
+    queue = max(0.0, t0 - getattr(request.state, "received", t0))
     root, config = _state(request)
     library = getattr(request.app.state, "library", None)
     page = _call(
@@ -330,16 +370,24 @@ def home_spotlight(request: Request):
         library=library,
         activity=getattr(library, "record_activity", None),
     )
+    t_build = time.perf_counter()
     try:
-        return posters.apply_spotlight(root, config, page)
+        out = posters.apply_spotlight(root, config, page)
     except (CatalogError, sqlite3.Error, KeyError, TypeError, ValueError):
         log.warning("首页换海报语言失败", exc_info=True)
-        return page
+        out = page
+    t_end = time.perf_counter()
+    _set_server_timing(
+        response,
+        [("queue", queue), ("build", t_build - t0), ("posters", t_end - t_build)],
+    )
+    return out
 
 
 @router.get("/discovery", responses=returns(rs.WallPage))
 def catalog(
     request: Request,
+    response: Response,
     year: int | None = Query(None, ge=1850, le=2200),
     months: str | None = None,
     types: str = "TV",
@@ -357,6 +405,8 @@ def catalog(
     bangumi: str = "all",
     favorite: Literal["all", "yes", "no"] = "all",
 ):
+    t0 = time.perf_counter()
+    queue = max(0.0, t0 - getattr(request.state, "received", t0))
     root, config = _state(request)
     today = local_today(getattr(getattr(request.app.state, "library", None), "clock", None))
     if months is None and year is None:
@@ -385,12 +435,20 @@ def catalog(
         activity=getattr(getattr(request.app.state, "library", None), "record_activity", None),
         library=getattr(request.app.state, "library", None),
     )
-    return _with_posters(root, config, found)
+    t_wall = time.perf_counter()
+    out = _with_posters(root, config, found)
+    t_end = time.perf_counter()
+    _set_server_timing(
+        response,
+        [("queue", queue), ("wall", t_wall - t0), ("posters", t_end - t_wall)],
+    )
+    return out
 
 
 @router.get("/discovery/airing", responses=returns(rs.AiringPage))
 def airing(
     request: Request,
+    response: Response,
     types: str = "TV",
     region: str = "JP",
     score_min: float | None = Query(None, ge=0, le=10),
@@ -406,6 +464,8 @@ def airing(
     bangumi: str = "all",
     favorite: Literal["all", "yes", "no"] = "all",
 ):
+    t0 = time.perf_counter()
+    queue = max(0.0, t0 - getattr(request.state, "received", t0))
     root, config = _state(request)
     found = _call(
         discovery.airing,
@@ -428,7 +488,14 @@ def airing(
         activity=getattr(getattr(request.app.state, "library", None), "record_activity", None),
         library=getattr(request.app.state, "library", None),
     )
-    return _with_posters(root, config, found)
+    t_air = time.perf_counter()
+    out = _with_posters(root, config, found)
+    t_end = time.perf_counter()
+    _set_server_timing(
+        response,
+        [("queue", queue), ("airing", t_air - t0), ("posters", t_end - t_air)],
+    )
+    return out
 
 
 @router.get("/discovery/{subject_id}")

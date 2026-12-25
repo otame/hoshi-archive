@@ -6,7 +6,7 @@ from pathlib import Path, PurePosixPath
 
 from ..settings_ui import settings_path
 from . import controls
-from .client import QBittorrent, map_path, pure_path
+from .client import QBittorrent, fetch_torrents, map_path, pure_path
 from .cloud_jobs import cleanup_finished, local_path, manifest_digest, stamp, update
 from .openlist import fail
 from .store import boost_waits, db, dumps, load
@@ -72,6 +72,37 @@ def _eligible(root, cfg, row, stopped, batch=None):
     if task["state"] not in allowed or task["progress"] >= 1:
         fail("qB 未在下载或已完成，已停止加速")
     return qb, task, torrents
+
+
+def check_active(root, cfg, row):
+    """Lightweight tick check for an in-progress boost using targeted hash lookup only."""
+    from .service import _exclusive, client_key
+
+    tid = row["id"]
+    with db(root, "live") as con:
+        held = con.execute(
+            "SELECT 1 FROM season_metadata_holds WHERE transfer_id=?", (tid,)
+        ).fetchone()
+        if not _exclusive(con, tid):
+            fail("多个片单共用的任务暂不支持加速")
+    if row["client"] != client_key(cfg) or row["scope"] != "public":
+        fail("请核对下载器和种子来源")
+    if boost_waits({"review_issue": None, **row, "held": bool(held)}):
+        raise TransferError("CLOUD_WAIT", "等待 qB 确认公开种子和单集文件清单", 503)
+    if held:
+        fail("请先完成文件清单核对")
+    qb = QBittorrent(cfg)
+    remote_hash = row.get("remote_hash") or ""
+    torrents = fetch_torrents(qb, [remote_hash] if remote_hash else None)
+    task, _ = _remote(qb, row, torrents)
+    if task["state"] == "moving":
+        raise TransferError("CLOUD_WAIT", MOVING, 503)
+    allowed = ("downloading", "stalledDL", "forcedDL", "queuedDL")
+    if task["state"] not in allowed or task["progress"] >= 1:
+        fail("qB 未在下载或已完成，已停止加速")
+    if _separate(task):
+        fail("qB 任务仍在独立的未完成目录，可点「重试 115」再次移出")
+    return qb, task
 
 
 def release(root, cfg, row, *, batch=None):
@@ -213,7 +244,7 @@ def install(root, cfg, row, job, files, qb):
     tid, h = row["id"], row["remote_hash"]
     qb.control("stop", h)
     for _ in range(20):
-        if _remote(qb, row)[0]["state"].startswith(("stopped", "paused")):
+        if _remote(qb, row, fetch_torrents(qb, [h]))[0]["state"].startswith(("stopped", "paused")):
             break
         time.sleep(0.25)
     _, selected = inspect(root, cfg, row, stopped=True)

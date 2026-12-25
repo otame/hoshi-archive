@@ -383,9 +383,8 @@ _WRITERS = {"copy": _copy, "mux": _mux, "swap": _swap}
 
 
 def work_size(job):
-    """How many bytes the job reports to `core.watching`: a copy is read once more to verify
-    it, a remux reports the growth of its file."""
-    return job["size"] if job["kind"] == "mux" else 2 * job["size"]
+    """How many bytes the job reports to `core.watching` (single-pass copy or remux)."""
+    return job["size"]
 
 
 # ---- Shown in the collection -------------------------------------------------------

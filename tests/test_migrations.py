@@ -80,8 +80,26 @@ def test_operations_v3_to_v4_migration_and_installed_uniqueness(tmp_path):
         )
 
     with operations_db(tmp_path) as db:
-        # v4 adds the version ledger, v5 the BD replacement record, v6 the staging queue.
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        # v4 adds the version ledger, v5 the BD replacement record, v6 the staging queue, v7 indexes, v8 probe_cache.
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 8
+        tables = {
+            r[0]
+            for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert "probe_cache" in tables
+        indexes = {
+            r[0]
+            for r in db.execute("SELECT name FROM sqlite_master WHERE type='index'")
+        }
+        assert {
+            "ix_published_dest",
+            "ix_ep_ver_dest",
+            "ix_ep_ver_transfer",
+            "ix_writes_source",
+            "ix_replaced_by",
+            "ix_requests_id",
+            "ix_subtitles_path",
+        } <= indexes
         assert db.execute("SELECT count(*) FROM replaced").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM staging_jobs").fetchone()[0] == 0
         pub_cols = [r[1] for r in db.execute("PRAGMA table_info(published)").fetchall()]
@@ -119,7 +137,7 @@ def test_operations_v3_to_v4_migration_and_installed_uniqueness(tmp_path):
         assert ledger.active_version(db, "c1", "S01E01")["tier"] == "bdrip"
 
     with operations_db(tmp_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 8
         assert ledger.active_version(db, "c1", "S01E01")["id"] == "ver:bd01"
 
 
@@ -145,7 +163,20 @@ def test_transfer_upgrade_recovers_missed_media_changes_without_releasing_holds(
             DELETE FROM transfer_events;
         """)
     with transfer_db(tmp_path, "live") as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+        indexes = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
+        }
+        assert {
+            "ix_transfers_active",
+            "ix_obs_action",
+            "ix_obs_review_due",
+            "ix_reviews_task",
+            "ix_identities_hash",
+            "ix_identities_task",
+            "ix_cloud_jobs_active",
+        } <= indexes
         assert not conn.execute("SELECT 1 FROM transfer_reviews WHERE transfer_id='a'").fetchone()
         assert conn.execute("SELECT 1 FROM controlled_stops WHERE transfer_id='e'").fetchone()
         assert conn.execute("SELECT 1 FROM season_metadata_holds WHERE transfer_id='e'").fetchone()
@@ -177,7 +208,7 @@ def test_transfer_v4_upgrade_fills_safe_defaults_and_retention_merge(tmp_path):
         )
 
     with transfer_db(tmp_path, "live") as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
         row = dict(conn.execute("SELECT * FROM transfers WHERE id='t1'").fetchone())
         assert row["tier"] == "unknown"
         assert row["submitted"] == 0
@@ -366,7 +397,12 @@ def test_alembic_0007_dirty_rows_and_half_migrated_recovery(tmp_path):
         conn.exec_driver_sql("ALTER TABLE collections ADD COLUMN owner_key TEXT")
         command.upgrade(cfg, "head")
         ver = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
-        assert ver == "0015"
+        assert ver == "0016"
+        indexes = {
+            r[0]
+            for r in conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='index'").all()
+        }
+        assert "ix_feed_items_verdict_seen" in indexes
     engine2.dispose()
 
 

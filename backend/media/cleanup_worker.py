@@ -47,6 +47,7 @@ class Cleanup(BackgroundService):
         if due > lib.now():
             return min(60, due - lib.now())
         attempts = previous.get("attempts", 0)
+        next_delay = []
         try:
             with command(lib, tid), protect_links(lib, tid):
                 if self.stopped.is_set():
@@ -56,13 +57,13 @@ class Cleanup(BackgroundService):
                     retirement.protect_remaining(lib, tid)
                     return 0
                 try:
-                    result = retirement.retire(lib, tid, active[tid])
+                    result = retirement.retire(lib, tid, active[tid], next_delay=next_delay)
                 except MediaError as exc:
                     if (exc.code not in {"CLEANUP_CHANGED", "CLEANUP_OVERLAP"}
                             or not retirement.protect_remaining(lib, tid)):
                         raise
                     return 0
-            delay, attempts = 60, 0
+            delay, attempts = (next_delay[0] if next_delay else 60), 0
         except (OSError, TransferError, MediaError) as exc:
             result = retirement.failure_result(exc)
             if getattr(exc, "code", "") == "CLEANUP_BUSY":

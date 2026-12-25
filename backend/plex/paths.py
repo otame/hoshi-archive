@@ -1,15 +1,13 @@
 """路径的规范写法与比较：Windows 路径不分大小写，POSIX 路径分；以及按 Plex 那一侧的写法拼路径。"""
 
 import re
+from functools import lru_cache
 
 from ..media.ledger import _is_windows_path
 
 
-def canonical_path(path_str: str) -> str:
-    """Normalize slashes cleanly; fold case ONLY on Windows drive/UNC paths (preserve POSIX case)."""
-    raw = str(path_str or "").strip()
-    if not raw:
-        return ""
+@lru_cache(maxsize=8192)
+def _canonical_path_str(raw: str) -> str:
     norm = raw.replace("\\", "/")
     is_unc = norm.startswith("//")
     if is_unc:
@@ -19,6 +17,12 @@ def canonical_path(path_str: str) -> str:
     if len(norm) > 1 and not (len(norm) == 3 and norm[1:3] == ":/"):
         norm = norm.rstrip("/")
     return norm.casefold() if _is_windows_path(norm) else norm
+
+
+def canonical_path(path_str: str) -> str:
+    """Normalize slashes cleanly; fold case ONLY on Windows drive/UNC paths (preserve POSIX case)."""
+    raw = str(path_str or "").strip()
+    return _canonical_path_str(raw) if raw else ""
 
 
 def path_under_prefix(path_str: str, prefix_str: str) -> bool:

@@ -345,9 +345,12 @@ def _from_group(folder, run):
 
 
 def fill(folder, collection, rows, tried=()):
-    """给 ``rows`` 里缺字幕的集找整季字幕包，导入这张片单的字幕候选。"""
+    """给 ``rows`` 里缺字幕的集找整季字幕包，导入这张片单的字幕候选。
+
+    优先查本地缓存的喵萌索引（<5ms），未补齐时再查限速较严的 VCB 论坛。
+    """
     run = _Run(collection, rows, tried)
-    for source in (_from_forum, _from_group):
+    for source in (_from_group, _from_forum):
         if not run.remaining:
             break
         source(folder, run)
@@ -467,7 +470,18 @@ class SubtitleAutofill(BackgroundService):
         return found
 
     def state(self, cid):
-        return self._states().get(str(cid)) or {}
+        with database(self.library.folder) as db:
+            row = db.execute(
+                "SELECT result FROM requests WHERE collection=? AND id=?",
+                (str(cid), STATE_ID),
+            ).fetchone()
+        if not row:
+            return {}
+        try:
+            value = json.loads(row["result"])
+        except (TypeError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
 
     def _save(self, cid, **fields):
         value = {**self.state(cid), **fields}

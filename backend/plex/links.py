@@ -1,20 +1,39 @@
 """打开 Plex 的链接：同步时存下的服务器标识、网页端地址、指向某个条目的链接。"""
 
 import sqlite3
-from contextlib import closing
+import threading
 
+from ..db import change_stamp, plex_path
 from .client import _server_id
-from .store import _db, _meta_get
+from .store import _meta_get, database
+
+_machine_lock = threading.Lock()
+_machine_cache: dict[tuple[str, str], tuple[object, str]] = {}
 
 
 def machine(root, config) -> str:
     if not config.get("plex_url"):
         return ""
+    server = _server_id(config)
+    db_path = plex_path(root)
+    stamp = change_stamp(db_path)
+    key = (str(root), server)
+    if stamp is not None:
+        with _machine_lock:
+            cached = _machine_cache.get(key)
+            if cached is not None and cached[0] == stamp:
+                return cached[1]
     try:
-        with closing(_db(root)) as conn:
-            return _meta_get(conn, "machine:" + _server_id(config))
+        with database(root) as conn:
+            value = _meta_get(conn, "machine:" + server)
     except sqlite3.Error:
         return ""
+    if stamp is not None:
+        with _machine_lock:
+            _machine_cache[key] = (stamp, value)
+            if len(_machine_cache) > 8:
+                _machine_cache.pop(next(iter(_machine_cache)))
+    return value
 
 
 def web_base(config) -> str:

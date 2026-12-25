@@ -151,7 +151,7 @@ def test_mounts_come_from_files_both_sides_can_see(tmp_path):
 @contextmanager
 def plex_server(locations, listed=None):
     """``listed``：``{(媒体库, Plex 条目类型): [条目]}``，其余的列表都是空的。"""
-    state = {"auth": "scan-token", "refresh_status": 200, "refreshes": [], "order": []}
+    state = {"auth": "scan-token", "refresh_status": 200, "refreshes": [], "order": [], "paths": []}
 
     class Handler(PlexHandler):
         def do_GET(self):
@@ -160,6 +160,7 @@ def plex_server(locations, listed=None):
             if self.headers.get("X-Plex-Token") != state["auth"]:
                 self.send_error(401)
                 return
+            state["paths"].append(url.path)
             if url.path.endswith("/refresh"):
                 state["refreshes"].append((url.path, query.get("path", [None])[0]))
                 state["order"].append("refresh")
@@ -347,3 +348,93 @@ def test_turning_the_setting_off_leaves_plex_alone(tmp_path, monkeypatch):
         publish_one_episode(client)
         time.sleep(0.5)
         assert state["refreshes"] == []
+
+
+def test_burst_scan_requests_coalesce_followup_syncs(tmp_path, monkeypatch):
+    """连续入库多次触发 request_scan 时合并为唯一一组跟进同步，不叠开多线程风暴。"""
+    monkeypatch.setattr(plex.scan, "_scan_debounce", 0.05)
+    monkeypatch.setattr(plex.scan, "_scan_followups", (0.12, 0.12))
+    scans, syncs = [], []
+    monkeypatch.setattr(plex.scan, "known_mounts", lambda root, cfg: [])
+    monkeypatch.setattr(
+        plex.scan,
+        "scan_folders",
+        lambda cfg, folders, mounts=(): (scans.append(tuple(folders)) or True, "ok"),
+    )
+    monkeypatch.setattr(plex.scan, "request_sync", lambda root, cfg, act=None: syncs.append(1))
+    cfg = {**config(), "plex_url": "http://plex.test:32400", "plex_token": "tok"}
+
+    # 第一次扫描完成后，在跟进同步尚未到期前再次入库，旧一轮跟进同步应被重置。
+    plex.request_scan(tmp_path, cfg, ["/data/TV Shows/ShowA"])
+    wait(lambda: len(scans) == 1, timeout=5)
+    plex.request_scan(tmp_path, cfg, ["/data/TV Shows/ShowB"])
+    wait(lambda: len(scans) == 2, timeout=5)
+    wait(lambda: len(syncs) == 2, timeout=5)
+    time.sleep(0.2)
+    assert scans == [("/data/TV Shows/ShowA",), ("/data/TV Shows/ShowB",)]
+    assert len(syncs) == 2
+
+
+@pytest.mark.integration
+def test_section_scoped_sync_reads_only_scanned_section_and_preserves_others(tmp_path):
+    """扫描跟进同步仅拉取被扫描的媒体库并保留其余媒体库的作品和计数。"""
+    listed = {
+        ("1", "2"): [
+            {"ratingKey": "10", "title": "旧剧", "year": 2024, "Guid": [{"id": "tmdb://101"}]}
+        ],
+        ("1", "4"): [
+            {
+                "ratingKey": "1001",
+                "grandparentRatingKey": "10",
+                "parentIndex": 1,
+                "index": 1,
+                "Media": [{"Part": [{"exists": 1, "file": "/data/TV/Show/S01E01.mkv"}]}],
+            }
+        ],
+        ("2", "1"): [
+            {
+                "ratingKey": "20",
+                "title": "旧电影",
+                "year": 2023,
+                "Guid": [{"id": "tmdb://202"}],
+                "Media": [{"Part": [{"exists": 1, "file": "/data/Movies/Film.mkv"}]}],
+            }
+        ],
+    }
+    with plex_server({"tv": "/data/TV", "movie": "/data/Movies"}, listed) as (base, state):
+        cfg = {**config(), "plex_url": base, "plex_token": state["auth"]}
+        plex.sync.snapshot(tmp_path, cfg, force=True)
+        wait(
+            lambda: (s := plex.sync.snapshot(tmp_path, cfg, cached_only=True)[0])["state"] == "ready"
+            and not s["syncing"]
+        )
+        status, works = plex.sync.snapshot(tmp_path, cfg, with_works=True, cached_only=True)
+        assert status["counts"] == {"sections": 2, "works": 2, "episodes": 1}
+        before_updated = status["updated"]
+        before_paths = len(state["paths"])
+
+        # 给电影库新增一部片，仅同步 section "2"；剧集库（section "1"）不应被重读且原作品保留。
+        listed[("2", "1")].append(
+            {
+                "ratingKey": "21",
+                "title": "新电影",
+                "year": 2025,
+                "Guid": [{"id": "tmdb://203"}],
+                "Media": [{"Part": [{"exists": 1, "file": "/data/Movies/NewFilm.mkv"}]}],
+            }
+        )
+        plex.sync.request_sync(tmp_path, cfg, sections={"2"})
+        wait(
+            lambda: (s := plex.sync.snapshot(tmp_path, cfg, cached_only=True)[0])["updated"]
+            > before_updated
+            and not s["syncing"]
+        )
+        after_status, after_works = plex.sync.snapshot(
+            tmp_path, cfg, with_works=True, cached_only=True
+        )
+        assert after_status["counts"] == {"sections": 2, "works": 3, "episodes": 1}
+        assert {w["ids"][0] for w in after_works} == {"tmdb:101", "tmdb:202", "tmdb:203"}
+        # 局部同步仅读电影库（section "2"），绝不重读剧集库（section "1"）。
+        new_paths = state["paths"][before_paths:]
+        assert any(p.startswith("/library/sections/2/") for p in new_paths)
+        assert not any(p.startswith("/library/sections/1/") for p in new_paths)

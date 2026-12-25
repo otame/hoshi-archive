@@ -29,6 +29,11 @@ _scan_lock = threading.Lock()
 _scan_pending: dict[tuple[str, str], dict] = {}
 
 
+_mounts_lock = threading.Lock()
+_mounts_cache: dict[tuple, tuple[float, list[tuple[str, str]]]] = {}
+_MOUNTS_TTL = 300.0
+
+
 def known_mounts(root, config) -> list[tuple[str, str]]:
     """按上一次同步的 Plex 快照对出的路径对照；还没有快照、读不出来时为空。"""
     try:
@@ -36,7 +41,25 @@ def known_mounts(root, config) -> list[tuple[str, str]]:
         status, works = sync.snapshot(root, config, with_works=True, cached_only=True)
     except (sqlite3.Error, OSError, ValueError):
         return []  # 对照只是帮扫描少扫一点，读不出来照旧扫整个媒体库。
-    return library_mounts(config, works) if status.get("state") == "ready" else []
+    if status.get("state") != "ready":
+        return []
+    key = (
+        str(root),
+        _server_id(config),
+        status.get("updated"),
+        sync._config_hash(config),
+    )
+    now = time.monotonic()
+    with _mounts_lock:
+        cached = _mounts_cache.get(key)
+        if cached is not None and now - cached[0] < _MOUNTS_TTL:
+            return cached[1]
+    mounts = library_mounts(config, works)
+    with _mounts_lock:
+        _mounts_cache[key] = (now, mounts)
+        if len(_mounts_cache) > 8:
+            _mounts_cache.pop(next(iter(_mounts_cache)))
+    return mounts
 
 
 def scan_targets(config, folders, sections, mounts=()) -> list[tuple[str, str | None]]:
@@ -108,19 +131,19 @@ def _refresh_section(session, base, section: str, path: str | None):
         raise PlexError(f"无法连接 Plex，请检查网络、服务器状态及{settings_path('plex_url')}中的地址") from None
 
 
-def scan_folders(config, folders, mounts=()) -> tuple[bool, str]:
-    """Ask Plex to scan the given library folders now. Returns (ok, note)."""
+def _scan_folders_detail(config, folders, mounts=()) -> tuple[bool, str, set[str]]:
+    """Ask Plex to scan the given library folders now. Returns (ok, note, scanned_section_keys)."""
     base = config["plex_url"].rstrip("/")
     try:
         with _session(config) as session:
             sections = [_section_summary(sec) for sec in _sections(session, base)]
             targets = scan_targets(config, folders, sections, mounts)
             if not targets:
-                return False, "Plex 中没有可扫描的电影或剧集库"
+                return False, "Plex 中没有可扫描的电影或剧集库", set()
             for section, path in targets:
                 _refresh_section(session, base, section, path)
     except PlexError as exc:
-        return False, f"未能通知 Plex 扫描新文件：{exc}"
+        return False, f"未能通知 Plex 扫描新文件：{exc}", set()
     names = {sec["key"]: sec["title"] for sec in sections}
     whole = sorted({names.get(key, key) for key, path in targets if path is None})
     partial = [path for _, path in targets if path]
@@ -130,7 +153,118 @@ def scan_folders(config, folders, mounts=()) -> tuple[bool, str]:
         parts.append(f"已请 Plex 扫描 {shown}" + (f" 等 {len(partial)} 个目录" if len(partial) > 3 else ""))
     if whole:
         parts.append(f"已请 Plex 扫描整个媒体库「{'」「'.join(whole)}」")
-    return True, "；".join(parts)
+    return True, "；".join(parts), {key for key, _ in targets}
+
+
+def scan_folders(config, folders, mounts=()) -> tuple[bool, str]:
+    """Ask Plex to scan the given library folders now. Returns (ok, note)."""
+    ok, note, _ = _scan_folders_detail(config, folders, mounts)
+    return ok, note
+
+
+class _ScanCoordinator:
+    """每个 (数据目录, Plex 服务器) 仅保留一个防抖与跟进同步协调器。
+
+    连续入库多个目录时合并扫描并重置唯一一组跟进同步定时器，避免每 5 秒新开线程叠加全库重读风暴。
+    """
+
+    def __init__(self, root, key):
+        self.root = root
+        self.key = key
+        self.folders: set[str] = set()
+        self.config: dict = {}
+        self.activity = None
+        self.first_queued: float | None = None
+        self.scan_due: float | None = None
+        self.followup_dues: list[float] = []
+        self.followup_sections: set[str] | None = None
+        self.event = threading.Event()
+        self.running = False
+
+    def enqueue(self, config, folders, activity):
+        now = time.monotonic()
+        debounce = max(0.0, float(_scan_debounce))
+        if self.first_queued is None:
+            self.first_queued = now
+        self.folders.update(folders)
+        self.config = dict(config)
+        self.activity = activity
+        # 滑动合并短时间内的连续入库，最多延后 3 倍防抖窗口，防止持续写入把扫描饿死。
+        cap = self.first_queued + max(debounce * 3.0, debounce)
+        self.scan_due = min(now + debounce, cap)
+        # 新目录将触发新一轮扫描，取消旧一轮尚未执行的跟进同步。
+        self.followup_dues.clear()
+        self.event.set()
+
+    def run(self):
+        while True:
+            with _scan_lock:
+                next_due = None
+                if self.folders and self.scan_due is not None:
+                    next_due = self.scan_due
+                if self.followup_dues:
+                    first_followup = self.followup_dues[0]
+                    next_due = first_followup if next_due is None else min(next_due, first_followup)
+                if next_due is None:
+                    self.running = False
+                    if _scan_coordinators.get(self.key) is self:
+                        _scan_coordinators.pop(self.key, None)
+                    return
+                wait = next_due - time.monotonic()
+                if wait > 0:
+                    self.event.clear()
+            if wait > 0:
+                self.event.wait(timeout=wait)
+                continue
+
+            now = time.monotonic()
+            folders = None
+            followup_sync = False
+            with _scan_lock:
+                if self.folders and self.scan_due is not None and now >= self.scan_due:
+                    folders = sorted(self.folders)
+                    self.folders.clear()
+                    self.scan_due = None
+                    self.first_queued = None
+                    self.followup_dues.clear()
+                    config, activity = self.config, self.activity
+                elif self.followup_dues and now >= self.followup_dues[0]:
+                    self.followup_dues.pop(0)
+                    followup_sync = True
+                    config, activity = self.config, self.activity
+
+            if folders is not None:
+                mounts = known_mounts(self.root, config)
+                if scan_folders is _ORIG_SCAN_FOLDERS:
+                    ok, note, scanned_sections = _scan_folders_detail(config, folders, mounts)
+                else:
+                    ok, note = scan_folders(config, folders, mounts)
+                    scanned_sections = set()
+                if activity:
+                    activity("plex_scan" if ok else "plex_scan_error", note)
+                if ok and _scan_followups:
+                    with _scan_lock:
+                        # 若扫描期间又收到新目录，留待下一轮扫描后再排跟进同步。
+                        if not self.folders:
+                            t = time.monotonic()
+                            dues = []
+                            for delay in _scan_followups:
+                                t += max(0.0, float(delay))
+                                dues.append(t)
+                            self.followup_dues = dues
+                            self.followup_sections = scanned_sections or None
+            elif followup_sync:
+                with _scan_lock:
+                    target_sections = self.followup_sections
+                if target_sections and request_sync is _ORIG_REQUEST_SYNC:
+                    request_sync(self.root, config, activity, sections=target_sections)
+                else:
+                    request_sync(self.root, config, activity)
+
+
+_ORIG_SCAN_FOLDERS = scan_folders
+_ORIG_REQUEST_SYNC = request_sync
+_scan_coordinators: dict[tuple[str, str], _ScanCoordinator] = {}
 
 
 def request_scan(root, config, folders, activity=None):
@@ -141,37 +275,16 @@ def request_scan(root, config, folders, activity=None):
     if not folders:
         return
     key = (str(root), _server_id(config))
+    start_thread = False
     with _scan_lock:
-        entry = _scan_pending.get(key)
-        if entry is not None:
-            entry["folders"].update(folders)
-            entry["config"] = dict(config)
-            entry["activity"] = activity
-            return
-        _scan_pending[key] = {
-            "folders": set(folders),
-            "config": dict(config),
-            "activity": activity,
-        }
-    threading.Thread(
-        target=_scan_worker, args=(root, key), daemon=True, name="plex-scan"
-    ).start()
-
-
-def _scan_worker(root, key):
-    time.sleep(_scan_debounce)
-    with _scan_lock:
-        entry = _scan_pending.pop(key, None)
-    if not entry:
-        return
-    config, activity = entry["config"], entry["activity"]
-    mounts = known_mounts(root, config)
-    ok, note = scan_folders(config, sorted(entry["folders"]), mounts)
-    if activity:
-        activity("plex_scan" if ok else "plex_scan_error", note)
-    if not ok:
-        return
-    for delay in _scan_followups:
-        # Plex scans and matches in the background; read the library once it likely has.
-        time.sleep(delay)
-        request_sync(root, config, activity)
+        coord = _scan_coordinators.get(key)
+        if coord is None or not coord.running:
+            coord = _ScanCoordinator(root, key)
+            coord.running = True
+            _scan_coordinators[key] = coord
+            start_thread = True
+        coord.enqueue(config, folders, activity)
+    if start_thread:
+        threading.Thread(
+            target=coord.run, daemon=True, name="plex-scan"
+        ).start()

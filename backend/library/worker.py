@@ -92,8 +92,8 @@ class Worker:
             staging = bool(result.get("staging"))
             issues.extend(result.get("issues", []))
             if (
-                result.get("published")
-                or result.get("ancillary")
+                result.get("written")
+                or result.get("recorded")
                 or result.get("swapped")
                 or result.get("replaced")
             ):
@@ -103,6 +103,8 @@ class Worker:
                 )
                 if preview_only and approval.finished(plan):
                     approval.withdraw(self.folder, cid)
+            elif preview_only and approval.finished(plan):
+                approval.withdraw(self.folder, cid)
         if proceed():
             stager.settle()
         report, done = self._record(c, batch, plan, issues)
@@ -349,6 +351,12 @@ class Worker:
             self._save_refresh(c, config, lease, report, previous_report, next_lifecycle, next_run, quiet)
             self._end_previews(c, batch, report)
             self.online.wake_event.set()
+            filler = getattr(self, "subtitle_autofill", None)
+            if filler is not None and not quiet and any(
+                row.get("published") and not row.get("subtitle_satisfied") and not row.get("waived")
+                for row in report.get("rows") or ()
+            ):
+                filler.wake.set()
         if batch.get("verify_local"):
             from ..transfers import cloud_jobs
 

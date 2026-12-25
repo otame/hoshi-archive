@@ -1,4 +1,5 @@
 import re
+import threading
 import time
 import unicodedata
 import uuid
@@ -16,6 +17,36 @@ from .store import db, dumps, load
 from .torrents import TransferError
 
 _pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="bd-search")
+_search_events_lock = threading.Lock()
+_search_events: dict[str, list] = {}
+
+
+def _register_search_wait(ident: str, count: int) -> None:
+    if count <= 0:
+        return
+    with _search_events_lock:
+        _search_events[ident] = [threading.Event(), count]
+
+
+def _finish_search_source(ident: str) -> None:
+    with _search_events_lock:
+        entry = _search_events.get(ident)
+        if entry is None:
+            return
+        entry[1] -= 1
+        if entry[1] <= 0:
+            entry[0].set()
+            _search_events.pop(ident, None)
+
+
+def wait(ident: str, timeout: float | None = None) -> bool:
+    """Wait until all background sources of search `ident` finish (True if done)."""
+    with _search_events_lock:
+        entry = _search_events.get(ident)
+        ev = entry[0] if entry is not None else None
+    if ev is None:
+        return True
+    return ev.wait(timeout)
 
 TERM_LIMIT = 195
 # dmhy 的关键词超过 60 个字符就回 HTTP 400（2026-12-17 实测，61 个字符即报错）。
@@ -275,6 +306,39 @@ def _fetch(
     later=(),
     previous_u2="",
 ):
+    try:
+        _fetch_inner(
+            root,
+            config,
+            collection,
+            ident,
+            source,
+            queries,
+            page,
+            target=target,
+            enrich=enrich,
+            season=season,
+            later=later,
+            previous_u2=previous_u2,
+        )
+    finally:
+        _finish_search_source(ident)
+
+
+def _fetch_inner(
+    root,
+    config,
+    collection,
+    ident,
+    source,
+    queries,
+    page,
+    target="bd",
+    enrich=False,
+    season=None,
+    later=(),
+    previous_u2="",
+):
     mode = config.get("mode", "demo")
     if enrich:
         work = collection["work"]
@@ -432,6 +496,8 @@ def start(root, config, collection, body):
             "INSERT INTO results VALUES(?,?,?,'searching','正在搜索',-1,0,?)",
             [(ident, s, "[]", int(time.time())) for s in enabled],
         )
+    if config.get("mode") != "demo":
+        _register_search_wait(ident, len(enabled))
     for s in enabled:
         enrich = (
             s == "nyaa"
@@ -453,19 +519,25 @@ def start(root, config, collection, body):
 
 
 def get(root, config, ident, collection=None):
+    cutoff = int(time.time()) - 180
     with db(root, config.get("mode")) as conn:
-        conn.execute(
-            "UPDATE results SET busy=0,has_more=1,status='interrupted',message='搜索已中断，可重试此来源' WHERE search_id=? AND busy>0 AND busy<?",
-            (ident, int(time.time()) - 180),
-        )
-        # Read per-source queries and completion state in the transaction opened by the update.
-        # Enrichment can replace a legacy title while other sources finish in parallel.
+        # BEGIN 开启只读 WAL 快照，确保 searches 与 results 读自同一提交视图且不获取写锁。
+        conn.execute("BEGIN", ())
         search = conn.execute("SELECT * FROM searches WHERE id=?", (ident,)).fetchone()
         if not search:
             raise TransferError("NOT_FOUND", "搜索记录不存在", 404)
         rows = conn.execute(
             "SELECT * FROM results WHERE search_id=? ORDER BY source", (ident,)
         ).fetchall()
+        if any(r["busy"] > 0 and r["busy"] < cutoff for r in rows):
+            conn.execute(
+                "UPDATE results SET busy=0,has_more=1,status='interrupted',message='搜索已中断，可重试此来源' WHERE search_id=? AND busy>0 AND busy<?",
+                (ident, cutoff),
+            )
+            search = conn.execute("SELECT * FROM searches WHERE id=?", (ident,)).fetchone()
+            rows = conn.execute(
+                "SELECT * FROM results WHERE search_id=? ORDER BY source", (ident,)
+            ).fetchall()
     plans = load(search["queries"])
     is_web = isinstance(plans, dict) and plans.get("_target") == "web"
     found = merge_items([x for r in rows for x in load(r["items"])])
