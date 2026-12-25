@@ -129,6 +129,12 @@ export function resolveCandidate(
   return base ? { ...base, ...entry } : entry;
 }
 
+/** 已经写进媒体库的字幕用文件夹里的实际文件名，不用它在字幕包里的原名。 */
+export function subtitleName(s: SubtitleCandidate): string {
+  const written = s.copies?.find((c) => c.kind === "library");
+  return written?.path.split(/[\\/]/).pop() || s.label || s.name || s.id;
+}
+
 /** 这一集可选的字幕。语言没标明的，选用时可以一起指定是简体还是繁体。 */
 export function SubtitleOptions({
   collectionId, row, sharedCandidates, disabled, pick,
@@ -171,7 +177,7 @@ export function SubtitleOptions({
     {row.subtitle_open && row.subtitle && (
       <Notice>
         {`有几份${languageName(String(row.subtitle.language))}字幕，对应的配音或地区版本不同。`
-          + `现在按默认顺序用「${row.subtitle.label}」，还不是你的选择，请核对后选用。`}
+          + `现在按默认顺序用「${subtitleName(row.subtitle)}」，还不是你的选择，请核对后选用。`}
       </Notice>
     )}
     <p className="muted">
@@ -187,7 +193,7 @@ export function SubtitleOptions({
         return (
           <li key={s.id}>
             <button disabled={disabled || !!s.invalid} onClick={() => pick(s.id)}>
-              {s.label || s.name || s.id} · {row.subtitle?.id === s.id ? "正在使用" : "选用"}
+              {subtitleName(s)} · {row.subtitle?.id === s.id ? "正在使用" : "选用"}
             </button>
             {vague && !s.invalid && (
               <>

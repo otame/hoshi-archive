@@ -98,7 +98,7 @@ test("同名字幕挡住写入时标出来，对比后逐集选择替换或保�
   try {
     await page.goto("/#/collections/" + path.split("/").pop());
     await expect(page.getByText(/字幕已匹配但没有写入/)).toBeVisible({ timeout: 30_000 });
-    const episode = (key: string) => page.getByRole("button", { name: new RegExp("^" + key) });
+    const episode = (key: string) => page.locator("button.ep-row").filter({ hasText: new RegExp("^" + key) });
     await expect(episode("S01E01")).toContainText("字幕冲突");
     await expect(page.getByRole("group", { name: "处理同名字幕" })).toContainText("2 集的字幕还没有写入");
 
@@ -710,6 +710,9 @@ test("逐集列出字幕的语言、配音和所在位置，入库预览里决�
     await expect(options).toContainText("对应普通话配音");
     await expect(options).toContainText("沿用同一份以前确认的");
     await expect(options).toContainText("媒体库 /movies/Orbit.zh.ass");
+    // 写进媒体库的字幕只用文件夹里的名字，不再出现包里的原名。
+    await expect(options.getByRole("button", { name: "Orbit.zh.ass · 选用" })).toBeVisible();
+    await expect(options).not.toContainText("Orbit.sc.ass");
     await expect(page.getByText(/还不是你的选择/)).toBeVisible();
 
     await page.getByRole("button", { name: "入库预览", exact: true }).click();

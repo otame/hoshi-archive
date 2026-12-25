@@ -52,7 +52,7 @@ test("目标冲突时对比两个文件，单集选择或一起处理", async ({
     ]);
     await page.goto("/#/collections/" + path.split("/").pop());
     await expect(page.getByText(/在媒体库里已有其他版本，请选择留下哪个/)).toBeVisible();
-    const episode = (key: string) => page.getByRole("button", { name: new RegExp("^" + key) });
+    const episode = (key: string) => page.locator("button.ep-row").filter({ hasText: new RegExp("^" + key) });
 
     // 没定下留哪个之前不谈字幕，也不能点补字幕的按钮。
     await expect(episode("S01E01")).toContainText("字幕未检查");

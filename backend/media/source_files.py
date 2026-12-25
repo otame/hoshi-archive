@@ -112,13 +112,15 @@ def nearby_subtitles(path, roots, indexed=None, published_db=None, names=()):
     for entry, label in sorted(entries.items()):
         if not entry.is_file():
             continue
+        written = ""
         if published_db:
             record = published_db.execute(
                 "SELECT source FROM writes WHERE dest=? AND phase='done'",
                 (_path_key(entry),),
             ).fetchone()
             if record and Path(record["source"]) != entry:
-                # 片库按内容保存的那份只有校验值当名字，用它原来的名字；查不到就用成品名。
+                written = entry.name
+                # 成品名只写 .zh，简繁、配音和地区要从来源的原名里认；显示仍用成品名。
                 source = Path(record["source"])
                 if recorded := recorded_label(published_db, source):
                     label = recorded
@@ -176,6 +178,7 @@ def nearby_subtitles(path, roots, indexed=None, published_db=None, names=()):
             "path": str(entry),
             "format": ext[1:],
             "trusted": True,
+            **({"written": written} if written else {}),
         }
 
 
