@@ -25,6 +25,27 @@ RELEASE_WAIT = timedelta(days=14)
 _SLOT = re.compile(r"S(\d{1,3})E(\d{1,4})", re.I)
 
 
+def _unscheduled(targets):
+    """Episodes with no air date yet that come after every dated one of their season.
+
+    A season airing in two parts lists the second part without dates until it is
+    scheduled. An undated episode followed by a dated one is just a gap in the metadata,
+    and a season without a single date says nothing either way.
+    """
+    last = {}
+    for target in targets:
+        if air_date(target.get("date")) and isinstance(target.get("episode"), int):
+            season = target.get("season")
+            last[season] = max(last.get(season, 0), target["episode"])
+    return {
+        target.get("key")
+        for target in targets
+        if not air_date(target.get("date"))
+        and isinstance(target.get("episode"), int)
+        and target["episode"] > last.get(target.get("season"), target["episode"])
+    }
+
+
 def _slot(target, row):
     """Where Plex files this episode: the numbers in the name it was organised under."""
     for text in (str(row.get("destination") or "").rsplit("/", 1)[-1], str(target.get("key") or "")):
@@ -191,6 +212,9 @@ def describe(
     # Waiting because it has not aired is nothing to act on; waiting for a download may be.
     waiting = [dates[e["key"]] for e in counted if e["stage"] == "waiting" and dates[e["key"]]]
     unaired = sum(day > today for day in waiting)
+    if tracking:
+        later_part = _unscheduled(collection.get("targets") or [])
+        unaired += sum(e["stage"] == "waiting" and e["key"] in later_part for e in counted)
     unreleased = sum(today - RELEASE_WAIT <= day <= today for day in waiting) if tracking else 0
     own = stages["ready"] + stages["plex"]
     settled = own + stages["library"]

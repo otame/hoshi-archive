@@ -218,7 +218,7 @@ button.back {
   font-size: 13.5px;
 }
 
-input:not([type="checkbox"]):not([type="file"]),
+input:not([type="checkbox"], [type="radio"]):not([type="file"]),
 textarea,
 select {
   background-color: var(--field);
@@ -228,11 +228,11 @@ select {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-input:not([type="checkbox"]):hover,
+input:not([type="checkbox"], [type="radio"]):hover,
 select:hover {
   border-color: var(--line-strong);
 }
-input:not([type="checkbox"]):not([type="file"]):focus,
+input:not([type="checkbox"], [type="radio"]):not([type="file"]):focus,
 textarea:focus,
 select:focus {
   outline: none;

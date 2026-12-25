@@ -1,11 +1,13 @@
 import base64
+import threading
+import time
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend.catalog import artwork, fixtures, metadata, router, showcase
-from backend.catalog.common import CatalogError
+from backend.catalog.common import CatalogError, db_at
 
 pytestmark = pytest.mark.integration
 
@@ -111,6 +113,35 @@ def test_candidates_are_cached_and_a_failing_source_is_not_asked_again_in_bulk(
     # … while opening one work still tries, and reports why nothing came back.
     detail = artwork.resolve(tmp_path, config, "tmdb", "tv", "7", detail=True)
     assert calls[-1] == "/tv/7/images" and "无法连接" in detail["notice"]
+
+
+def test_the_home_page_uses_cached_artwork_and_refreshes_it_behind_the_scenes(tmp_path, monkeypatch):
+    version, release = ["old"], threading.Event()
+
+    def images(config, path, **params):
+        if version[0] == "new":
+            assert release.wait(5)
+        return {"logos": [], "backdrops": [{"file_path": f"/{version[0]}.jpg", "iso_639_1": None}]}
+
+    monkeypatch.setattr(metadata, "tmdb", images)
+    config, ref = live(tmp_path), ("tmdb", "tv", "42")
+
+    def backdrop():
+        found = artwork.resolve_many(tmp_path, config, [ref], nonblocking=True)
+        return found[ref]["backdrop"].rsplit("/", 1)[1]
+
+    # 从没取过的稍等一下，第一次打开首页就有横幅。
+    assert backdrop() == "old.jpg"
+    # 过期的先照旧用着，不等上游；取到新的以后换上。
+    with db_at(tmp_path) as con:
+        con.execute("UPDATE metadata_cache SET updated=updated-?", (2 * 24 * 3600,))
+    version[0] = "new"
+    assert backdrop() == "old.jpg"
+    release.set()
+    deadline = time.monotonic() + 5
+    while (seen := backdrop()) != "new.jpg" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert seen == "new.jpg"
 
 
 def test_tvdb_clear_logos_and_tmdb_fallback(tmp_path, monkeypatch):

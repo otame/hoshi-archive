@@ -17,15 +17,18 @@ season) shows; where the source has none in that language the default poster sta
 import base64
 import binascii
 import hashlib
+import logging
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import fixtures, metadata
 from .common import CatalogError, db_at, namespace, numeric_id
+
+log = logging.getLogger(__name__)
 
 LANGUAGES = ("zh", "ja", "en")
 _TMDB_IMAGE = "https://image.tmdb.org/t/p/"
@@ -209,6 +212,13 @@ def season_posters(config, provider, kind, source_id, *, patient=True):
     )
 
 
+_CANDIDATES_TTL = 24 * 3600
+
+
+def _candidates_key(provider, kind, source_id):
+    return ["work:artwork-v2", provider, kind, numeric_id(source_id)]
+
+
 def candidates(config, provider, kind, source_id, *, patient=True):
     """Every logo and backdrop the metadata source offers for one work."""
     metadata.validate(provider, kind)
@@ -232,7 +242,7 @@ def candidates(config, provider, kind, source_id, *, patient=True):
         return found
 
     return metadata.memo(
-        config, ["work:artwork-v2", provider, kind, source_id], fetch, ttl=24 * 3600
+        config, _candidates_key(provider, kind, source_id), fetch, ttl=_CANDIDATES_TTL
     )
 
 
@@ -362,8 +372,9 @@ def resolve(
         season = None  # A film has no seasons to tell apart.
     notice = ""
     if cached_only and namespace(config) != "demo":
+        # Whatever is kept, however old: ``resolve_many`` refreshes it behind the scenes.
         found = metadata.memo_peek(
-            config, ["work:artwork-v2", provider, kind, numeric_id(source_id)], ttl=24 * 3600
+            config, _candidates_key(provider, kind, source_id), float("inf")
         )
         if found is None:
             key = _work_key(config, provider, kind, source_id)
@@ -587,60 +598,78 @@ def upload_path(root, name):
     return path, media[name.rsplit(".", 1)[1]]
 
 
+# How long a page waits for artwork it has never had before showing the poster instead.
+_FIRST_WAIT_SECONDS = 4
 _warm_lock = threading.Lock()
-_warm_inflight: set[tuple[str, str, str, str]] = set()
+_warming: dict[tuple[str, str, str, str], Future] = {}
 
 
-def _warm_artwork_bg(root, config, missing):
+def _warm(root, config, refs):
+    """Look these works up in the background; one future per work, shared while it runs."""
+    mine, futures = [], {}
+    with _warm_lock:
+        for ref in refs:
+            key = (str(root), *ref)
+            if key not in _warming:
+                _warming[key] = Future()
+                mine.append(ref)
+            futures[ref] = _warming[key]
+
     def one(ref):
         try:
             resolve(root, config, *ref, patient=False)
         except (CatalogError, KeyError, TypeError, ValueError):
-            pass
+            log.debug("首页主视觉更新失败：%s", ref, exc_info=True)
         finally:
             with _warm_lock:
-                _warm_inflight.discard((str(root), *ref))
+                done = _warming.pop((str(root), *ref))
+            done.set_result(None)
 
-    with ThreadPoolExecutor(max_workers=min(4, len(missing)), thread_name_prefix="artwork-warm") as pool:
-        list(pool.map(one, missing))
+    def run():
+        with ThreadPoolExecutor(max_workers=min(6, len(mine)), thread_name_prefix="artwork-warm") as pool:
+            list(pool.map(one, mine))
+
+    if mine:
+        threading.Thread(target=run, daemon=True, name="artwork-warm-coord").start()
+    return futures
+
+
+def _resolve_kept(root, config, refs):
+    """What the page can show at once: kept artwork, however old, and manual picks."""
+    found = {}
+    for ref in refs:
+        try:
+            art = resolve(root, config, *ref, patient=False, cached_only=True)
+        except (CatalogError, KeyError, TypeError, ValueError):
+            log.warning("读取已缓存的主视觉失败：%s", ref, exc_info=True)
+            continue
+        if art is not None:
+            found[ref] = art
+    return found
 
 
 def resolve_many(root, config, refs, *, workers=6, nonblocking=False):
     """Artwork for several works at once; a work whose lookup fails is simply left out.
 
-    When ``nonblocking=True`` in live mode, locally cached/overridden artwork returns
-    immediately and cache misses warm asynchronously in the background.
+    When ``nonblocking=True`` in live mode, kept artwork and manual picks return
+    immediately, with anything out of date refreshed in the background. Only works never
+    looked up before are waited for, and not for long.
     """
     unique = list(dict.fromkeys((p, k, str(i)) for p, k, i in refs))
     if not unique:
         return {}
     if nonblocking and namespace(config) != "demo":
-        found = {}
-        missing = []
-        for ref in unique:
-            try:
-                art = resolve(root, config, *ref, patient=False, cached_only=True)
-            except (CatalogError, KeyError, TypeError, ValueError):
-                art = None
-            if art is not None:
-                found[ref] = art
-            else:
-                missing.append(ref)
+        found = _resolve_kept(root, config, unique)
+        fresh = metadata.memo_peek_many(
+            config, [_candidates_key(*ref) for ref in unique], _CANDIDATES_TTL
+        )
+        warming = _warm(
+            root, dict(config), [ref for index, ref in enumerate(unique) if index not in fresh]
+        )
+        missing = [ref for ref in unique if ref not in found]
         if missing:
-            to_warm = []
-            with _warm_lock:
-                for ref in missing:
-                    key = (str(root), *ref)
-                    if key not in _warm_inflight:
-                        _warm_inflight.add(key)
-                        to_warm.append(ref)
-            if to_warm:
-                threading.Thread(
-                    target=_warm_artwork_bg,
-                    args=(root, dict(config), to_warm),
-                    daemon=True,
-                    name="artwork-warm-coord",
-                ).start()
+            wait([warming[ref] for ref in missing if ref in warming], timeout=_FIRST_WAIT_SECONDS)
+            found.update(_resolve_kept(root, config, missing))
         return found
 
     def one(ref):
