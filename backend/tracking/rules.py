@@ -204,6 +204,10 @@ def evaluate_item(
         return result("skipped_unparsed", "无法从标题唯一解析单集集号")
 
     season = evidence.season if evidence.season is not None else default_season
+    # 元数据站把续作并进同一季、字幕组却写「S2」时，用户指定的季号优先。S00 仍是特别篇。
+    named_season = season
+    if rules.get("season") is not None and season:
+        season = int(rules["season"])
     raw_ep = int(evidence.numbers[0])
     revision = max(1, int(evidence.revision or 1))
     parsed["season"] = season
@@ -234,6 +238,8 @@ def evaluate_item(
     # 7. Installed & in-flight version comparison (never downgrade BD; never duplicate in-flight)
     verdict = "submit"
     reason = f"命中追更规则，映射到 {target_key}"
+    if named_season != season:
+        reason += f"（标题写的是第 {named_season} 季，按指定的第 {season} 季）"
     installed = (installed_versions or {}).get(target_key)
     flight = (in_flight or {}).get(target_key)
     if installed:

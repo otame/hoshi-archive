@@ -28,6 +28,10 @@ export function useSubscribeRules({
   const [skipBatches, setSkipBatches] = useState<boolean>(
     initial?.rules?.skip_batches ?? true,
   );
+  /** 手动指定的季号；null 表示按标题识别。 */
+  const [fixedSeason, setFixedSeason] = useState<number | null>(
+    initial?.rules?.season ?? null,
+  );
   const [episodeOffset, setEpisodeOffset] = useState<number>(
     initial ? Number(initial.episode_offset || 0) : suggestedOffset,
   );
@@ -58,6 +62,7 @@ export function useSubscribeRules({
       resolution,
       release_group: releaseGroup.trim(),
       skip_batches: skipBatches,
+      season: fixedSeason,
     };
   }
 
@@ -72,6 +77,8 @@ export function useSubscribeRules({
     setReleaseGroup,
     skipBatches,
     setSkipBatches,
+    fixedSeason,
+    setFixedSeason,
     episodeOffset,
     setEpisodeOffset,
     startEpisode,

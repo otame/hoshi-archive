@@ -17701,6 +17701,18 @@
             "title": "Resolution",
             "type": "string"
           },
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "手动指定的季号，须是所订的那一季；标题和文件名写的季号不再采用。省略时按标题识别",
+            "title": "Season"
+          },
           "skip_batches": {
             "default": true,
             "title": "Skip Batches",

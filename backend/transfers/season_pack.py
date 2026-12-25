@@ -1339,6 +1339,7 @@ def require_single_episode(
         return videos[0]
 
     offset = int(episode_offset or 0)
+    fixed = bool(collection.get("season_fixed"))
     mapped = _manual_single_key(videos[0], mappings, transfer_id)
     if mapped is not None:
         if isinstance(mapped, tuple):
@@ -1357,7 +1358,7 @@ def require_single_episode(
             videos[0], "", default_season=want_season, work=work, use_release_season=False
         )
         if file_ev.numbers and not episode_matches(
-            file_ev, want_season, want_ep, offset, collection.get("parts")
+            file_ev, want_season, want_ep, offset, collection.get("parts"), season_fixed=fixed
         ):
             actual_season = file_ev.season if file_ev.season is not None else want_season
             mapped_ep = int(file_ev.numbers[0]) + offset
@@ -1382,7 +1383,9 @@ def require_single_episode(
             )
         actual_season = ev.season if ev.season is not None else want_season
         mapped_ep = int(ev.numbers[0]) + offset
-        if not episode_matches(ev, want_season, want_ep, offset, collection.get("parts")):
+        if not episode_matches(
+            ev, want_season, want_ep, offset, collection.get("parts"), season_fixed=fixed
+        ):
             raise TransferError(
                 "NOT_SINGLE_EPISODE",
                 f"单集视频解析为 S{actual_season:02d}E{mapped_ep:02d}，与目标 {target_key} 不符",
@@ -1404,7 +1407,9 @@ def require_single_episode(
             )
     # Unnumbered single video file: require the torrent release title to prove target_key.
     rel_ev = episode_evidence(release, "", default_season=want_season, work=work)
-    if episode_matches(rel_ev, want_season, want_ep, offset, collection.get("parts")):
+    if episode_matches(
+        rel_ev, want_season, want_ep, offset, collection.get("parts"), season_fixed=fixed
+    ):
         return videos[0]
     raise TransferError(
         "NOT_SINGLE_EPISODE",

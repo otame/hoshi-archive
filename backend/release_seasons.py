@@ -8,6 +8,7 @@
 import re
 import time
 import unicodedata
+from dataclasses import replace
 from datetime import date
 
 from .bd_structure import seasons_in
@@ -191,10 +192,14 @@ def part_offset(numbers, part):
     return None
 
 
-def episode_matches(evidence, season, episode, offset, parts):
-    """单集清单和入库共用同一换算。只接受已核实的续作季号。"""
+def episode_matches(evidence, season, episode, offset, parts, *, season_fixed=False):
+    """单集清单和入库共用同一换算。只接受已核实的续作季号。
+
+    ``season_fixed``：订阅里手动指定了季号，发行自己写的季号不作数（S00 仍是特别篇）。"""
     if evidence.is_decimal_or_recap or len(evidence.numbers) != 1:
         return False
+    if season_fixed and evidence.season:
+        evidence = replace(evidence, season=season)
     raw = evidence.numbers[0]
     if evidence.season in (None, season) and raw + offset == episode:
         return True

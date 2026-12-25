@@ -271,7 +271,8 @@ def _linked_episode_keys(asset, rel, collection, continued):
         use_release_season=False,
     )
     parts = asset.get("parts") or collection.get("parts")
-    if episode_matches(ev, want_season, want_ep, ep_offset, parts):
+    fixed = bool(asset.get("season_fixed"))
+    if episode_matches(ev, want_season, want_ep, ep_offset, parts, season_fixed=fixed):
         return [episode_key(want_season, want_ep)], reason
     if ev.is_decimal_or_recap or ev.numbers:
         return [], "MAPPING_CONFLICT"
@@ -281,7 +282,7 @@ def _linked_episode_keys(asset, rel, collection, continued):
         default_season=want_season,
         work=collection["work"],
     )
-    if episode_matches(rel_ev, want_season, want_ep, ep_offset, parts):
+    if episode_matches(rel_ev, want_season, want_ep, ep_offset, parts, season_fixed=fixed):
         return [episode_key(want_season, want_ep)], reason
     if want_season == 0:
         specials = collection["targets"]

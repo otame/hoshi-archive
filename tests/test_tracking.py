@@ -28,6 +28,7 @@ from backend.media.subtitles import database as operations_db
 from backend.settings import library_root_for
 from backend.tracking import feeds, poller
 from backend.tracking import service as tracking_service
+from backend.transfers import service as transfer_service
 
 pytestmark = pytest.mark.integration
 
@@ -117,8 +118,6 @@ def test_full_tracking_loop_demo_ingest_retirement_append_and_completion(tmp_pat
 
     # Per-episode retirement: E01 & E02 single-episode transfers are individually ready to
     #    retire on publish even while S01E03..S01E06 have not aired yet!
-    from backend.transfers import service as transfer_service
-
     vers = ledger.active_versions(data_dir, cid)
     assert set(vers.keys()) == {"S01E01", "S01E02"}
     assert vers["S01E01"]["tier"] == "web"
@@ -479,6 +478,35 @@ def test_same_round_dedup_and_in_flight_v2_gating(tmp_path):
     sub_detail = client.get(f"/api/collections/{cid}/subscription").json()["subscription"]
     v2_item = next(it for it in sub_detail["items"] if "01v2" in it["title"])
     assert v2_item["verdict"] == "skipped_in_flight"
+
+
+def test_fixed_season_subscription_ingests_releases_labelled_s2(tmp_path):
+    app, data_dir = _make_demo_app(tmp_path, clock=ManualClock(1_791_000_000.0))
+    client = TestClient(app)
+    # 只能指定所订的那一季，预览和保存都拦下，也不留下片单。
+    wrong = {**SUBSCRIPTION, "rules": {"season": 2}}
+    for path in ("/api/subscriptions/preview", "/api/subscriptions"):
+        res = client.post(path, json=wrong)
+        assert (res.status_code, res.json()["detail"]) == (422, "季号须是所订的第 1 季，不能填第 2 季")
+    assert client.get("/api/collections").json()["items"] == []
+
+    created = client.post("/api/subscriptions", json={**SUBSCRIPTION, "rules": {"season": 1}}).json()
+    assert created["subscription"]["rules"]["season"] == 1
+    cid = created["collection"]["id"]
+    title = "[喵萌奶茶屋] 潮汐电台 第二季 / Tide Radio S2 - 02 [1080p][WEB-DL]"
+    pushed = client.post(
+        "/api/demo/tracking/advance",
+        json={
+            "collection_id": cid, "action": "set", "run_worker": True,
+            "entries": [{"title": title, "recipe": "rss_ep:2:2:1"}],
+        },
+    ).json()
+    assert pushed["poll"]["submitted"] == 1
+    # 下载完核对文件时还认得这条指定。
+    library = app.state.library
+    (row,) = transfer_service.list_transfers(data_dir, library.config(), cid)
+    assert transfer_service._link_meta(row)["season_fixed"] is True
+    assert set(ledger.active_versions(data_dir, cid)) == {"S01E02"}
 
 
 def test_subscription_token_never_leaked_and_preserved_on_put(tmp_path):

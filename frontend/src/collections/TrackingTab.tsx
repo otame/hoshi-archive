@@ -87,6 +87,7 @@ export function TrackingTab({
           collectionId={collection.id}
           initial={sub}
           suggestedOffset={Number(data.suggested_offset || 0)}
+          targetSeason={collection.targets?.[0]?.season ?? undefined}
           onSaved={() => {
             setSubTick((n) => n + 1);
             onChange();
