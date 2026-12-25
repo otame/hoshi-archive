@@ -1010,6 +1010,9 @@ class Readiness(Shape):
     done: bool
     requested: RequestedEpisodes | None = Field(None, description="整季的进度仍看 ready 和 total")
     unaired: int | None = Field(None, description="stages.waiting 里还没到播出日期的有几集")
+    unreleased: int | None = Field(
+        None, description="追更中，stages.waiting 里播出不超过 14 天、可能还没有发布的有几集"
+    )
     plex: Literal["off", "listed", "unseen"]
     watch: WatchState | None = None
     open_url: str

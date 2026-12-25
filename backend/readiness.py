@@ -8,6 +8,7 @@ it is waiting for. Watch state comes from Plex and is only ever shown, never wri
 
 import re
 from collections import Counter
+from datetime import timedelta
 
 from . import plex
 from .catalog.common import namespace
@@ -18,6 +19,9 @@ from .release_seasons import air_date
 # In the order an episode moves through them.
 # `library`: Plex already has the episode although this collection holds no file for it.
 STAGES = ("waiting", "downloading", "organizing", "subtitle", "plex", "library", "ready")
+# A group may take days to release an episode after it airs. For this long a followed show
+# is simply waiting for it; later than that, the episode was probably missed.
+RELEASE_WAIT = timedelta(days=14)
 _SLOT = re.compile(r"S(\d{1,3})E(\d{1,4})", re.I)
 
 
@@ -142,7 +146,7 @@ def describe(collection, *, activity=None, by_id=None, watch=None, machine="", w
             # H75：下载已完成但后台尚未识别出逐集报告时，不标为「等待下载」，标为等待整理。
             stage = "organizing"
         else:
-            stage = "library" if holder is not None and not tracking else "waiting"
+            stage = "library" if holder is not None else "waiting"
         seen = ((watch or {}).get(holder.get("rating_key") or "") or {}).get(slot) if holder else None
         if holder is not None:
             holds[id(holder)] += 1
@@ -164,10 +168,9 @@ def describe(collection, *, activity=None, by_id=None, watch=None, machine="", w
     today = today or local_today()
     dates = {t.get("key"): air_date(t.get("date")) for t in collection.get("targets") or []}
     # Waiting because it has not aired is nothing to act on; waiting for a download may be.
-    unaired = sum(
-        episode["stage"] == "waiting" and bool(dates[episode["key"]]) and dates[episode["key"]] > today
-        for episode in counted
-    )
+    waiting = [dates[e["key"]] for e in counted if e["stage"] == "waiting" and dates[e["key"]]]
+    unaired = sum(day > today for day in waiting)
+    unreleased = sum(today - RELEASE_WAIT <= day <= today for day in waiting) if tracking else 0
     own = stages["ready"] + stages["plex"]
     settled = own + stages["library"]
     # Once tracking is stopped, episodes that never arrived are no longer expected.
@@ -210,6 +213,7 @@ def describe(collection, *, activity=None, by_id=None, watch=None, machine="", w
         "settled": settled,
         **({"requested": requested} if requested else {}),
         **({"unaired": unaired} if unaired else {}),
+        **({"unreleased": unreleased} if unreleased else {}),
         "stages": {stage: stages[stage] for stage in STAGES if stages[stage]},
         "done": done,
         # off: no Plex library to compare with; unseen: Plex does not list this work yet.
