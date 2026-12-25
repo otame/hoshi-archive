@@ -2156,8 +2156,15 @@ def _settle_replaces(files, rows):
     return replacing
 
 
-def _assign_modes(files, root, config, doomed_file_keys):
-    """How each file gets into the library, and its size."""
+def _assign_modes(files, swaps, assets, root, config, doomed_file_keys):
+    """How each file gets into the library, and its size.
+
+    Only a download that goes on seeding shares its files with the library through hard
+    links. The sources of any other are deleted once the library has them, so it gets a
+    file of its own: a clone where the file system has them, else a copy."""
+    moving = set()
+    if config.get("publish_mode", "auto") == "auto":
+        moving = {str(Path(a["path"]).resolve()) for a in assets if a.get("moves")}
     # Estimate the bytes that would need a copy using the closest existing parent.
     # The actual link operation can still discover a mount boundary (EXDEV).
     ancestor = root
@@ -2173,6 +2180,7 @@ def _assign_modes(files, root, config, doomed_file_keys):
             f["mode"] = "existing"
         elif (
             config.get("publish_mode") == "copy"
+            or f["source"] in moving
             or Path(f["source"]).stat().st_dev != target_device
             and config.get("publish_mode") != "hardlink"
         ):
@@ -2180,6 +2188,9 @@ def _assign_modes(files, root, config, doomed_file_keys):
         else:
             f["mode"] = "hardlink"
         f["size"] = f["stamp"][2]
+    for swap in swaps:
+        if swap["source"] in moving:
+            swap["mode"] = "copy"
 
 
 def _finalize_arc_mappings(arc_plans, rows):
@@ -2420,7 +2431,7 @@ def _build_plan_inner(data_dir, config, collection, assets, decisions=None):
         add_extras(
             ctx, assets, extras, files, issues, swept_extras, extra_doomed, extra_cleanup
         )
-    _assign_modes(files, root, config, doomed_file_keys)
+    _assign_modes(files, swaps, assets, root, config, doomed_file_keys)
     arc_mappings = _finalize_arc_mappings(arc_plans, rows)
     plan = _assemble_plan(
         ctx,

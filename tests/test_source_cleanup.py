@@ -89,11 +89,13 @@ def test_extras_are_published_and_collectibles_removed_from_the_same_download(se
     assert not root.exists() and root.parent.is_dir()
 
 
-def test_unidentified_archive_members_are_protected(setup):  # noqa: F811
+def test_an_archive_with_uncollected_fonts_still_keeps_the_download(setup):  # noqa: F811
+    """只有不明文件的压缩包单独留下（见 test_bd_cleanup），字体还没收齐的不行。"""
     _, root, qb, add, refresh = setup
     path = root / "Bonus.zip"
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("game/data.pak", b"unknown")
+        archive.writestr("Title.ttf", b"")  # 空字体收集不了。
     qb.members.append(
         {
             "name": "Show/Bonus.zip",
@@ -105,8 +107,8 @@ def test_unidentified_archive_members_are_protected(setup):  # noqa: F811
     )
     cid, _ = add()
     cleanup = refresh(cid)["source_cleanup"]
-    assert cleanup["status"] == "protected" and "data.pak" in cleanup["message"]
-    assert path.exists()
+    assert cleanup["status"] == "protected" and "字体尚未全部收集" in cleanup["message"]
+    assert path.exists() and (root / "Show S01E01.mkv").exists() and not qb.commands
 
 
 def font_dir(lib):

@@ -809,7 +809,7 @@ def test_scheduled_release_waits_for_the_manifest_and_remote_confirmation(schedu
             "path": str((tmp_path / "dl" / name).resolve()), "relative": name, "index": index,
             "size": 4, "release": "Show - 02", "transfer_id": tid, "tier": "unknown",
             "link_role": "episode", "link_target_keys": ["S01E02"], "episode_offset": 0,
-            "revision": 1, "release_group": "",
+            "revision": 1, "release_group": "", "moves": True,
         }
         for index, name in enumerate(names)
     ]

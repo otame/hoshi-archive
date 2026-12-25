@@ -761,9 +761,10 @@ def test_list_timeout_allows_verified_media_but_defers_deletion(setup, monkeypat
     try:
         assert entered.wait(10)
         lib.start()
-        assert wait_for(lambda: lib.collection(cid)["progress"]["published"] == 1)
+        # 正片和特典都由暂存线程写好，分两轮入库。
+        assert wait_for(lambda: lib.collection(cid)["report"].get("complete"))
         report = lib.collection(cid)["report"]
-        assert report["complete"] and Path(report["rows"][0]["destination"]).is_file()
+        assert Path(report["rows"][0]["destination"]).is_file()
         assert wait_for(deferred)
     finally:
         release.set()

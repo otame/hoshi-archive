@@ -4,7 +4,6 @@ import hashlib
 import logging
 import re
 import time
-from contextlib import suppress
 from pathlib import Path, PurePosixPath
 
 from ..settings_ui import settings_path
@@ -248,11 +247,30 @@ def local_path(job, name):
     return path
 
 
+def discard_staged(job, items):
+    """Delete the staged files and partial streams of these manifest entries, when they are
+    still what this app wrote. Caller holds the task lock and no stream is open."""
+    from ..media.cleanup import _unlink_recorded
+
+    task = local_path(job, "files").parent
+    for item in items:
+        path = local_path(job, "files/" + item["target"])
+        if item.get("stamp") and path.is_file() and stamp(path) == item["stamp"]:
+            _unlink_recorded(task, path, item["stamp"])
+        sha1 = item.get("sha1", "")
+        if not item.get("stamp") and re.fullmatch("[a-f0-9]{40}", sha1):
+            part = local_path(job, "parts/" + sha1 + ".part")
+            if part.is_file() and part.stat().st_nlink == 1:
+                sig = stamp(part)
+                if sig[2] <= item["size"]:
+                    _unlink_recorded(task, part, sig)
+
+
 def cleanup_finished(root, config, tid):
     """Caller holds the task lock. Only the cloud worker cleans boost files,
     between streams. Direct downloads are unlinked exclusively by retirement.
     """
-    from ..media.cleanup import _unlink_recorded
+    from ..media.cleanup import prune
     from ..media.core import MediaError
 
     with db(root, "live") as con:
@@ -272,28 +290,12 @@ def cleanup_finished(root, config, tid):
         task = files.parent
         if not task.is_dir():
             return
-        folders = {files, local_path(job, "parts"), local_path(job, "backup")}
         if job["kind"] == "boost":
             # qB can finish individual members while 115 is streaming. Only the
             # still missing ones were moved out of staging at handover.
-            for item in load(job["manifest"]):
-                path = local_path(job, "files/" + item["target"])
-                folders.update(p for p in path.parents if p.is_relative_to(files))
-                if item.get("stamp") and path.is_file() and stamp(path) == item["stamp"]:
-                    _unlink_recorded(task, path, item["stamp"])
-                sha1 = item.get("sha1", "")
-                if not item.get("stamp") and re.fullmatch("[a-f0-9]{40}", sha1):
-                    part = local_path(job, "parts/" + sha1 + ".part")
-                    if part.is_file() and part.stat().st_nlink == 1:
-                        sig = stamp(part)
-                        if sig[2] <= item["size"]:
-                            _unlink_recorded(task, part, sig)
-        # rmdir leaves backups, unrecognised files and manually kept sources intact.
-        for path in sorted(folders, key=lambda p: len(p.parts), reverse=True):
-            with suppress(OSError):
-                path.rmdir()
-        with suppress(OSError):
-            task.rmdir()
+            discard_staged(job, load(job["manifest"]))
+        # Backups, unrecognised files and manually kept sources stay with their folders.
+        prune(task)
     except (OSError, TransferError, MediaError, KeyError, ValueError, TypeError, RuntimeError, AttributeError):
         log.warning("115 暂存清理未完成，已保留剩余文件：%s", tid)
 

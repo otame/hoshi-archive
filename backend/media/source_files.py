@@ -503,6 +503,7 @@ def source_entries(
     re-sequencing a pack by hand chooses from.
     """
     found, issues, extras = defaultdict(list), [], []
+    outside = defaultdict(list)
     listing = [] if listing is None else listing
     roots = source_roots(data_dir, config)
     special_keys = {k for k in all_keys if k.startswith("S00")}
@@ -655,6 +656,8 @@ def source_entries(
                         asset_id=asset_id,
                     )
                 )
+            else:
+                outside[a.get("transfer_id")].append((rel, keys[0]))
             continue
         item = {
             "asset": a,
@@ -683,7 +686,27 @@ def source_entries(
                 listing[:] = [kept if v["asset_id"] == ident else v for v in listing]
             else:
                 issues.append(problem)
+    issues.extend(_all_outside(found, outside))
     return found, issues, extras
+
+
+def _all_outside(found, outside):
+    """A download none of whose episodes were selected. Some extra episodes in a pack are
+    normal; when it is all of them, their numbers were probably read wrongly, and the
+    download would otherwise lie there without a word."""
+    used = {item["asset"].get("transfer_id") for items in found.values() for item in items}
+    for transfer, videos in outside.items():
+        if transfer in used:
+            continue
+        keys = sorted({key for _, key in videos})
+        span = keys[0] if len(keys) == 1 else f"{keys[0]}–{keys[-1]}"
+        yield issue(
+            "PACK_OUTSIDE",
+            f"下载里的 {len(videos)} 个视频认成了 {span}，都不在片单里，没有入库。"
+            "请在「修正文件与目标集的对应」里核对",
+            relative=videos[0][0],
+            transfer_id=transfer,
+        )
 
 
 def bundled_subtitles(loaded, assets, collection, videos, *, arc_plans=None):

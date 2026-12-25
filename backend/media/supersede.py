@@ -211,12 +211,13 @@ def _ensure_replaceable(db, dst: Path, from_version) -> None:
         )
 
 
-def write_new_file(src: Path, staged_file: Path, dst: Path, root: Path, config: dict) -> str:
+def write_new_file(
+    src: Path, staged_file: Path, dst: Path, root: Path, config: dict, *, copy=False
+) -> str:
     """Link or copy the new version into the staging folder with O(1) verification."""
     mode = config.get("publish_mode", "auto")
-    linked = mode != "copy" and _link(src, staged_file, mode)
+    linked = not copy and mode != "copy" and _link(src, staged_file, mode)
     if not linked:
-        staging_directory(dst, root, config, src.stat().st_size)
         copy_to_staging(src, staged_file)
     if not same_content(src, staged_file):
         raise MediaError("COPY_VERIFY", "洗集暂存文件校验失败")
@@ -421,7 +422,9 @@ def execute_v2_swap(
         if prepared is not None:
             sha256 = prepared.detail["sha256"]
         else:
-            sha256 = write_new_file(src, staged_file, dst, root, config)
+            sha256 = write_new_file(
+                src, staged_file, dst, root, config, copy=swap_op.get("mode") == "copy"
+            )
         staged_stamp = stamp(staged_file)
         staged = _StagedFile(staged_stamp, token(staged_stamp), sha256)
         to_version = str(swap_op.get("to_version") or ("ver:" + uuid.uuid4().hex))

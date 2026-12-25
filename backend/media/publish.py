@@ -471,6 +471,9 @@ def copy_to_staging(src: Path, tmp: Path) -> None:
         if cloned:
             verified_write = True
         else:
+            # A clone takes no space, so a nearly full volume only matters from here on.
+            if shutil.disk_usage(tmp.parent).free < expected_size:
+                raise MediaError("NO_SPACE", "目标卷空间不足")
             copied = (
                 _copy_file_range_all(source, out, expected_size)
                 if shutil.copyfileobj is _ORIG_COPYFILEOBJ
@@ -510,7 +513,6 @@ def _publish_copy(data_dir, config, root, src, dst, expected):
                 # open here, so subtitle uploads and other writes are not blocked.
                 if not same_content(src, tmp):
                     tmp.unlink(missing_ok=True)
-                    staging_directory(dst, root, config, expected[2])
                     copy_to_staging(src, tmp)
                 if not same_content(src, tmp):
                     raise MediaError("COPY_VERIFY", "复制后校验失败")
@@ -654,7 +656,6 @@ def _replace_owned_subtitle(data_dir, config, root, src, dst, expected, mode, ap
             tmp.unlink(missing_ok=True)
             linked = mode != "copy" and _link(src, tmp, mode)
             if not linked:
-                staging_directory(dst, root, config, expected[2])
                 copy_to_staging(src, tmp)
             if not same_content(src, tmp):
                 raise MediaError("COPY_VERIFY", "复制后校验失败")
@@ -1050,6 +1051,12 @@ def _can_link(run, src, dst):
         probe.unlink(missing_ok=True)
 
 
+def _mode(run, f):
+    """The plan asks for a copy of its own where a link would work too, for a download
+    whose sources go after publication."""
+    return "copy" if f.get("mode") == "copy" else run.mode
+
+
 def _needs_staging(run, f, clearing, mux_owner):
     """Whether publishing `f` takes a long write. `clearing` holds the old files that move
     away first. Anything wrong with the file is left for `_check_group` to report."""
@@ -1062,7 +1069,8 @@ def _needs_staging(run, f, clearing, mux_owner):
         return bool(f["audio"]) and _needs_remux(run, f, clearing, mux_owner)
     if dst.exists() and (_path_key(dst) not in clearing or same_content(src, dst)):
         return False
-    return run.mode == "copy" or run.mode != "hardlink" and not _can_link(run, src, dst)
+    mode = _mode(run, f)
+    return mode == "copy" or mode != "hardlink" and not _can_link(run, src, dst)
 
 
 def _needs_remux(run, f, clearing, mux_owner):
@@ -1114,11 +1122,11 @@ def _publish_files(run, ops, mux_owner, staged):
         elif src != dst:
             if f["kind"] == "subtitle" and f.get("replace_owned") and dst.exists():
                 _replace_owned_subtitle(
-                    run.data_dir, run.config, run.root, src, dst, f["stamp"], run.mode,
+                    run.data_dir, run.config, run.root, src, dst, f["stamp"], _mode(run, f),
                     f.get("replace_identity"),
                 )
             else:
-                _write(run.data_dir, run.config, run.root, src, dst, f["stamp"], run.mode)
+                _write(run.data_dir, run.config, run.root, src, dst, f["stamp"], _mode(run, f))
             if f["kind"] == "subtitle":
                 _drop_unlabelled(run, src, dst)
                 old = f.get("supersedes")

@@ -72,6 +72,7 @@ def test_protected_download_is_removed_on_confirmation_even_while_paused(cleanin
     assert not qb.commands and (root / "Show S01E01.mkv").exists()
 
     lib.control_download(cid, "pause")
+    (tmp_path / "elsewhere.mkv").hardlink_to(root / "Show S01E01.mkv")
     preview = manual_cleanup.preview(lib, [cid])
     item = preview["items"][0]
     assert preview["files"] == item["files"] == 7 and item["ready"] == 1
@@ -85,7 +86,7 @@ def test_protected_download_is_removed_on_confirmation_even_while_paused(cleanin
     assert not qb.commands and (root / "Mystery.mka").exists()
 
     assert item["published"] == {"done": 1, "total": 1} and item["seeding"] == 0  # 已经暂停
-    # 成品是硬链接：删掉下载的那一份，磁盘空间不会变。
+    # 另有硬链接的文件：删掉下载的那一份，磁盘空间不会变。
     linked = sum(p.stat().st_size for p in root.rglob("*") if p.is_file() and p.stat().st_nlink > 1)
     assert linked and preview["free_bytes"] == preview["bytes"] - linked
 

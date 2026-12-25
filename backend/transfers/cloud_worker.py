@@ -7,12 +7,13 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import requests
 
 from ..background import BackgroundService
+from ..media.core import MediaError
 from ..settings_ui import settings_path
 from . import acceleration, cloud_jobs, controls, openlist, service
 from .cloud_jobs import LOCKED, destination, job_for, local_path, stamp, update
@@ -440,6 +441,15 @@ class CloudWorker(BackgroundService):
         )
         if job["kind"] == "direct":
             controls.record_size(self.root, "live", job["transfer_id"], 0, total)
+        elif job["journal"] == "[]":
+            # qB may have finished files since the last attempt. What was staged for them
+            # is in no manifest from here on, so nothing would ever remove it.
+            wanted = {f["target"] for f in files} | {f["sha1"] for f in files if f.get("sha1")}
+            with suppress(OSError, MediaError, KeyError, TypeError):
+                cloud_jobs.discard_staged(job, [
+                    f for f in load(job["manifest"])
+                    if f["target"] not in wanted and f.get("sha1") not in wanted
+                ])
 
     def _sync(self, client, job, cfg, row):
         files = load(job["manifest"])

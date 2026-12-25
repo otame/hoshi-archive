@@ -1427,6 +1427,11 @@ def load_assets(root, config, collection):
                 continue
             try:
                 files, issue = _snapshot_assets(root, config, row, collection)
+                if config["mode"] == "live" and (
+                    row["retention_mode"] or "retire_on_publish"
+                ) == "retire_on_publish":
+                    for file in files:
+                        file["moves"] = True  # 不做种，入库后删源（见 workflow._assign_modes）。
                 assets.extend(files)
                 if issue:
                     issues.append(issue)

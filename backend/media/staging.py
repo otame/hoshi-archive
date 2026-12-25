@@ -88,6 +88,8 @@ class Stager:
                 *((a["path"], a["stamp"]) for a in tracks),
             ]
         ]
+        if kind == "swap" and f.get("mode") == "copy":
+            inputs[0]["copy"] = True
         job = self._job(item, f, root, kind, inputs)
         if job["state"] != "ready" and self.service.thread is None:
             self.service.run(job["id"])
@@ -358,7 +360,6 @@ def _failure(exc):
 
 def _copy(config, root, dst, inputs, file):
     src = Path(inputs[0]["path"])
-    publish.staging_directory(dst, root, config, inputs[0]["stamp"][2])
     publish.copy_to_staging(src, file)
     if not publish.same_content(src, file):
         raise MediaError("COPY_VERIFY", "复制后校验失败")
@@ -376,7 +377,8 @@ def _mux(config, root, dst, inputs, file):
 def _swap(config, root, dst, inputs, file):
     from .supersede import write_new_file
 
-    return {"sha256": write_new_file(Path(inputs[0]["path"]), file, dst, root, config)}
+    copy = bool(inputs[0].get("copy"))
+    return {"sha256": write_new_file(Path(inputs[0]["path"]), file, dst, root, config, copy=copy)}
 
 
 _WRITERS = {"copy": _copy, "mux": _mux, "swap": _swap}

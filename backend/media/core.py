@@ -384,9 +384,11 @@ def season_continuations(paths, collection, release=""):
     if len(reach) == 1 and set(blocks) == {None}:
         if merged := _release_range(blocks[None], reach, release):
             return merged
+        parts = collection.get("parts") or ()
+        if not parts:
+            return _selected_tail(blocks[None], collection["targets"], release)
         return _part_continuations(
-            blocks, next(iter(reach)), collection.get("parts") or (), release,
-            collection.get("pack_part"),
+            blocks, next(iter(reach)), parts, release, collection.get("pack_part")
         )
     if len(reach) == 1 and None in blocks:
         # "Title [01]" beside "Title S2 [01]": the unlabelled files open the season.
@@ -447,6 +449,31 @@ def _release_range(block, reach, release):
     return {label: (season, 0) for label in labels if label != season}
 
 
+def _selected_tail(block, targets, release):
+    """A release title that calls the selected end of a season a season of its own, when
+    nothing is known about the season's parts.
+
+    "Title 第二季" with files "Title II - 13" to "- 25": the files name no season, number
+    on from the episodes before them, and are exactly the regular episodes selected, none
+    more and none less. A second season that restarts at 01 never looks like this.
+    Returns ``{release season: (selected season, 0)}``, or ``{}``.
+    """
+    labels = seasons_in(unicodedata.normalize("NFKC", str(release or "")))
+    wanted = {(int(t["season"]), int(t["episode"])) for t in targets if t.get("season")}
+    (season,) = {s for s, _ in wanted}
+    numbers = [n for evidence in block for n in evidence.numbers]
+    if (
+        len(labels) != 1
+        or min(labels) <= season
+        or any(evidence.running for evidence in block)
+        or len(numbers) != len(set(numbers))
+        or min(numbers) == 1
+        or {(season, n) for n in numbers} != wanted
+    ):
+        return {}
+    return {labels.pop(): (season, 0)}
+
+
 def _part_continuations(blocks, season, parts, release, pinned=None):
     """A release that holds one later part of the selected season on its own
     (``release_seasons.parts``): a sequel the provider merged into the season, or the
@@ -484,11 +511,20 @@ def _part_continuations(blocks, season, parts, release, pinned=None):
     if not part:
         return {}
     offset = part_offset({n for e in blocks[source] for n in e.numbers}, part)
-    # Files of the selected season that already use the part's own numbers need no entry.
-    if offset is None or (source in (None, season) and not offset and not pinned):
+    if offset is None:
         return {}
     agree, _ = _running_drift(blocks[source], offset, 0)
-    return {source or season: (season, offset)} if agree else {}
+    if not agree:
+        return {}
+    if source in (None, season) and not offset and not pinned:
+        # Files that already use the part's own numbers need no entry, except when the
+        # release title would lend them the season it calls this part.
+        label = part.get("label")
+        named = source is None and label in seasons_in(
+            unicodedata.normalize("NFKC", str(release or ""))
+        )
+        return {label: (season, 0)} if named else {}
+    return {source or season: (season, offset)}
 
 
 _plan_local = threading.local()

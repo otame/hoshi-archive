@@ -4,7 +4,7 @@ import json
 import os
 import stat
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .core import MediaError, same_stamp, stamp
 from .subtitles import database
@@ -43,6 +43,19 @@ def prune(pack):
             here.rmdir()
         except OSError:
             pass  # Still holds a file of the user's, a kept file, or a link.
+
+
+def own_folder(base, path, name):
+    """The folder a torrent brought for its only file, as in "Movie/Movie.mkv". The
+    downloader gives the file itself as the content then, so its folder has to be told
+    from the shared download directory: only the name in the torrent says which it is."""
+    parts = PurePosixPath(name.replace("\\", "/")).parts
+    path = Path(path)
+    if len(parts) < 2 or path.parts[-len(parts):] != parts:
+        return None
+    top = path.parents[len(parts) - 2]
+    # A mapping can place the download directory itself inside the torrent's folder.
+    return str(top) if top != Path(base) and top.is_relative_to(base) else None
 
 
 def _unlink_recorded(pack, path, expected):

@@ -141,6 +141,37 @@ def test_movie_audio_is_scoped_to_the_feature_or_named_extra(tmp_path):
     assert [Path(a["path"]) for a in result[film]] == [local]
 
 
+def test_movie_audio_in_extras_follows_the_title_without_group_and_format_labels(tmp_path):
+    collection = {
+        "work": {"kind": "movie", "title": "银魂：吉原大炎上", "aliases": ["Gintama Yoshiwara in Flames"]},
+        "targets": [{"key": "movie"}],
+    }
+    folder = "[ReinForce] Gintama ~Yoshiwara in Flames~ (BDRip 1920x1080 x264 FLAC)"
+    names = [
+        f"{folder}/{folder}.mkv",
+        f"{folder}/Extra/Gintama ~Yoshiwara in Flames_DTS HD-MA_5.1.mka",
+        f"{folder}/Extra/Menu.mkv",
+        # Another title, and a title alone that does not say it is a soundtrack of the film.
+        f"{folder}/Extra/Gintama Theme_DTS HD-MA_5.1.mka",
+        f"{folder}/Extra/Gintama ~Yoshiwara in Flames.mka",
+    ]
+
+    def pair(*more):
+        assets = []
+        for name in (*names, *more):
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"media")
+            assets.append({"path": str(path), "relative": name, "transfer_id": "bd"})
+        film = {"path": tmp_path / names[0], "asset": assets[0], "relative": names[0]}
+        found = indexed_audio(assets, {"movie": [film]}, [tmp_path], collection)
+        return {v: [a["relative"] for a in tracks] for v, tracks in found.items()}
+
+    assert pair() == {tmp_path / names[0]: [names[1]]}
+    # Two cuts of the same title: the soundtrack may belong to either.
+    assert pair(f"{folder}/[ReinForce] Gintama ~Yoshiwara in Flames~ (BDRip 720p).mkv") == {}
+
+
 @pytest.fixture
 def ff(tmp_path):
     try:

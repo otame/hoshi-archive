@@ -322,11 +322,12 @@ def log_changes(log, run, cid, old, new):
     cleanup = new.get("source_cleanup") or {}
     previous_cleanup = old.get("source_cleanup") or {}
     if cleanup.get("status") == "completed" and cleanup != previous_cleanup:
+        kept = str(cleanup.get("message") or "").partition("下载源文件")[2]
         log(
             run,
             cid,
             "source_cleanup",
-            f"已停止做种并清理 {cleanup['files']} 个下载源文件",
+            f"已停止做种并清理 {cleanup['files']} 个下载源文件{kept}",
         )
     previous_subs = {r["key"] for r in old.get("rows", []) if r.get("local_simplified")}
     present_subs = {r["key"] for r in new.get("rows", []) if r.get("local_simplified")}

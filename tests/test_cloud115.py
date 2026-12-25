@@ -462,7 +462,14 @@ def test_worker_reclaims_only_completed_boost_staging(setup):
     backup = cloud_jobs.local_path(job, "backup/0")
     backup.parent.mkdir()
     backup.write_bytes(b"backup")
+    # 群晖在每个目录里放的索引，不能让空目录留下来。
+    done = cloud_jobs.local_path(job, "files/Done/04.mkv")
+    index = done.parent / "@eaDir" / "04.mkv"
+    index.parent.mkdir(parents=True)
+    done.write_bytes(VIDEO)
+    index.write_bytes(b"index")
     manifest = [
+        {"target": "Done/04.mkv", "stamp": cloud_jobs.stamp(done)},
         {"target": "Show/01.mkv", "stamp": cloud_jobs.stamp(staged)},
         {"target": "Show/02.mkv", "stamp": cloud_jobs.stamp(changed)},
         {"target": "Show/03.mkv", "sha1": HASH, "size": len(VIDEO)},
@@ -479,7 +486,7 @@ def test_worker_reclaims_only_completed_boost_staging(setup):
     assert staged.exists() and part.exists()
     cloud_jobs.update(lib.folder, tid, phase="sync")
     worker._cleanup()
-    assert not staged.exists() and not part.exists()
+    assert not staged.exists() and not part.exists() and not done.parent.exists()
     assert changed.read_bytes() == b"edited"
     assert unknown.read_bytes() == b"keep" and backup.read_bytes() == b"backup"
     assert not poll(lib, c)["assets"]
@@ -613,7 +620,19 @@ def test_boost_skips_complete_files_and_rolls_back_failed_recheck(setup, monkeyp
     assert not calls
     remote["private"] = False
     cloud_jobs.action(lib, c["id"], tid, "boost")
+    # 上次加速时回传过、之后 qB 自己下完的文件：新清单里没有它，暂存的那份要一起清掉。
+    job = cloud_jobs.job_for(lib.folder, tid)
+    stale, edited = (cloud_jobs.local_path(job, f"files/Show/{n}.jpg") for n in ("stale", "edited"))
+    stale.parent.mkdir(parents=True)
+    entries = []
+    for path in (stale, edited):
+        path.write_bytes(b"cover")
+        entries.append({"target": "Show/" + path.name, "size": 5, "stamp": cloud_jobs.stamp(path)})
+    edited.write_bytes(b"changed")
+    cloud_jobs.update(lib.folder, tid, manifest=json.dumps(entries))
     assert step(lib, tid)["total"] == len(SUB)
+    assert not stale.exists() and edited.read_bytes() == b"changed"
+    edited.unlink()
     assert step(lib, tid)["done"] == len(SUB)
     assert subtitle.read_bytes() == b"partial"
     assert step(lib, tid)["phase"] == "checking"
