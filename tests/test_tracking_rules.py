@@ -222,6 +222,29 @@ def test_rule_engine_verdicts_offsets_bd_protection_and_v2():
     assert r_same_rev["verdict"] == "skipped_lower_rev"
 
 
+def test_season_or_part_number_before_a_spaced_dash_is_not_an_episode_range():
+    col = {
+        "id": "c1",
+        "work": {"kind": "tv", "title": "潮汐电台", "original_title": "Tide Radio"},
+        "target_mode": "dynamic",
+        "targets": [{"key": f"S02E{n:02d}", "season": 2, "episode": n} for n in range(1, 25)],
+    }
+
+    def decide(label, offset=0):
+        title = f"[LoliHouse] 潮汐电台 第二季 第2部分 / Tide Radio {label} [WebRip 1080p HEVC-10bit AAC]"
+        return rules.evaluate_item({"guid": title, "title": title}, {"rules": {}, "episode_offset": offset}, col)
+
+    # 字幕组按总集数接着编号：第一季 27 集，第 50 集是第二季第 23 集。
+    hit = decide("Season 2 - 50", offset=-27)
+    assert (hit["verdict"], hit["parsed"]["target_key"]) == ("submit", "S02E23")
+    # 前后两个标记的数字也不能连成「2–14」。
+    hit = decide("Season 2 Part 2 - 14")
+    assert (hit["verdict"], hit["parsed"]["target_key"]) == ("submit", "S02E14")
+    # 季号后面真写了范围的仍是合集。
+    for label in ("Season 2 - 01-12", "Season 1-2"):
+        assert decide(label)["verdict"] == "skipped_batch"
+
+
 def test_fixed_season_outranks_the_season_a_fansub_wrote():
     """元数据站只有一季，字幕组标成 S2：按指定的季号匹配和核对文件，特别篇不受影响。"""
     col = {
