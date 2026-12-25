@@ -97,6 +97,18 @@ class CollectionCreate(_Selection):
     """新建片单。"""
 
 
+class AccessTokenCreate(BaseModel):
+    """新建访问令牌。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=40, description="用途，例如「家里的 Claude」")
+    scope: Literal["read", "operate", "full"] = Field(
+        description="read 只读；operate 可操作片单、下载和订阅；full 完全控制"
+    )
+    expires_days: int | None = Field(90, ge=1, le=3650, description="有效天数，null 为不过期")
+
+
 class SubjectFavorite(JsonBody):
     """设置海报墙条目的本地收藏状态。"""
 

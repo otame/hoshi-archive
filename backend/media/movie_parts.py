@@ -14,6 +14,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
+from ..schemas.errors import inactive
 from .core import VIDEO_SUFFIXES, MediaError, probe, stamp, token, whole_parts
 from .library_subtitles import beside, spoken_language
 from .subtitles import (
@@ -357,7 +358,7 @@ def apply(library, cid, choices, *, replace=False):
     with library.guard:
         c = library.collection(cid)
         if c["cancelled"] or c.get("state") != "active":
-            raise HTTPException(409, "请先恢复片单")
+            raise inactive()
         view = inspect_subtitle_only(library, cid)
         found = view["movie_parts"]
         segments = {s["path"]: s for s in (found or {}).get("segments") or ()}

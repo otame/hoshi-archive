@@ -11,6 +11,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
+from ..schemas.errors import CodedError, inactive
 from ..settings import known_media_roots
 from ..storage import dump, fingerprint, json_dict, needs_preview
 from .plan_jobs import Busy
@@ -85,7 +86,7 @@ class Planning:
                 if not row or row["state"] == "deleted":
                     raise HTTPException(404, "找不到片单")
                 if row["cancelled"] or row["state"] != "active":
-                    raise HTTPException(409, "请先恢复片单")
+                    raise inactive()
                 if row["lease_until"] > now:
                     raise Busy("后台正在整理这张片单，请稍后再试")
                 run("UPDATE collections SET lease=?,lease_until=? WHERE id=?",
@@ -424,7 +425,7 @@ class Planning:
         if not record:
             raise HTTPException(404, "计划不存在")
         if version != record["version"]:
-            raise HTTPException(409, "计划或集序已变化，请重新预览")
+            raise CodedError(409, "PLAN_STALE", "计划或集序已变化，请重新预览")
         cid = record["collection_id"]
         try:
             return self.confirm_plan(cid, pid, version, timeout=CONFIRM_WAIT)
@@ -449,7 +450,7 @@ class Planning:
                 or pid != current_id
                 or any(i.get("code") == "ORDER_CONFLICT" for i in issues)
             ):
-                raise HTTPException(409, "计划或集序已变化，请重新预览")
+                raise CodedError(409, "PLAN_STALE", "计划或集序已变化，请重新预览")
             lease.check()
             if plan.get("layout_changes"):
                 from ..media.layout_migration import migrate_layout

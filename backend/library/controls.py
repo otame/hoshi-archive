@@ -2,6 +2,7 @@
 
 from fastapi import HTTPException
 
+from ..schemas.errors import CodedError
 from ..transfers.commands import command, protect_links
 from ..transfers.torrents import TransferError
 
@@ -152,7 +153,7 @@ class Controls:
             self._wake_downloads()
             if exc.field:
                 raise
-            raise HTTPException(exc.status, exc.message) from None
+            raise CodedError(exc.status, exc.code, exc.message) from None
         stamp = self.utcnow()
         with self.guard, self.store.tx() as run:
             updated = run(

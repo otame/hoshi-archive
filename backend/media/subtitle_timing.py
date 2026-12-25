@@ -22,6 +22,7 @@ from statistics import median
 
 from fastapi import HTTPException
 
+from ..schemas.errors import inactive
 from ..storage import dump
 from .core import VIDEO_SUFFIXES, MediaError, confined, media_executable, probe, stamp, token
 from .library_subtitles import beside, spoken_language
@@ -539,7 +540,7 @@ def _unwritable(c, video, item):
 
 def _active(c):
     if c["cancelled"] or c.get("state") != "active":
-        raise HTTPException(409, "请先恢复片单")
+        raise inactive()
 
 
 def _save_asset(data_dir, raw, ext):

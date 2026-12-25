@@ -2,32 +2,12 @@ import { useState } from "react";
 import { Notice } from "../components/ui";
 import { api } from "../api/client";
 import { useAction, useLoad } from "../api/load";
+import { copyText } from "../lib/clipboard";
 import { usePollTick } from "../lib/polling";
 import type { PlexStatus as PlexState } from "../api/types";
 
 // 设置 →「媒体服务器」里依赖 Plex 状态的三张卡：媒体库索引与同步、Webhook、媒体库片源识别。
 // /plex/status 由设置页统一读取（侧栏的异常标记也要用），这里只负责展示和操作。
-
-// 浏览器只在 HTTPS 或 localhost 下提供 navigator.clipboard；局域网里用 http://NAS地址 打开时
-// 它不存在，所以退回到选中输入框再执行复制。
-async function copyText(text: string, field?: HTMLInputElement | null) {
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // 权限被拒时也走下面的老办法。
-  }
-  if (!field) return false;
-  field.focus();
-  field.select();
-  try {
-    return document.execCommand("copy");
-  } catch {
-    return false;
-  }
-}
 
 /** 媒体库索引：上次同步的时间和数量，以及「同步 Plex 媒体库」。blocked 是先要保存的原因。 */
 export function PlexIndex({

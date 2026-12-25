@@ -9,7 +9,7 @@ from .. import release_seasons
 from ..schemas import requests as rq
 from ..schemas import responses as rs
 from ..schemas.base import returns
-from ..schemas.errors import SettingsError
+from ..schemas.errors import SettingsError, inactive
 from ..schemas.u2 import U2Captcha, U2Login, U2Status
 from . import cloud_jobs, controls, manifests, openlist, search, service, u2_auth, web, work_search
 from .commands import command
@@ -314,7 +314,7 @@ def manual_reconcile(
     with command(library, tid) if library else nullcontext():
         c = request.app.state.collection(cid)
         if c.get("state", "active") != "active":
-            raise HTTPException(409, "请先恢复片单")
+            raise inactive()
         message = call(
             service.reconcile,
             *context(request),

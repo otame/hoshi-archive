@@ -11,8 +11,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Activity */
-        get: operations["activity_api_activity_get"];
+        /** 活动日志，新的在前 */
+        get: operations["list_activity"];
         put?: never;
         post?: never;
         delete?: never;
@@ -31,10 +31,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Upload Artwork
+         * 上传自定义图片
          * @description 上传自定义标题 Logo 或横幅图（multipart 的 file 字段）。
          */
-        post: operations["upload_artwork_api_artwork_custom_post"];
+        post: operations["upload_artwork"];
         delete?: never;
         options?: never;
         head?: never;
@@ -48,8 +48,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Custom Artwork */
-        get: operations["custom_artwork_api_artwork_custom__name__get"];
+        /** 读取上传的图片 */
+        get: operations["get_custom_artwork"];
         put?: never;
         post?: never;
         delete?: never;
@@ -67,8 +67,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Login */
-        post: operations["login_api_auth_login_post"];
+        /** 用管理员密码登录，返回会话 Cookie */
+        post: operations["login"];
         delete?: never;
         options?: never;
         head?: never;
@@ -84,8 +84,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Logout */
-        post: operations["logout_api_auth_logout_post"];
+        /** 退出当前会话 */
+        post: operations["logout"];
         delete?: never;
         options?: never;
         head?: never;
@@ -101,8 +101,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Change Password */
-        post: operations["change_password_api_auth_password_post"];
+        /** 修改管理员密码，其他会话全部失效 */
+        post: operations["change_password"];
         delete?: never;
         options?: never;
         head?: never;
@@ -116,11 +116,46 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Session */
-        get: operations["session_api_auth_session_get"];
+        /** 是否需要登录、当前是否已登录 */
+        get: operations["get_session"];
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 访问令牌的名称、权限和最近使用时间 */
+        get: operations["list_tokens"];
+        put?: never;
+        /** 创建访问令牌，明文只返回一次 */
+        post: operations["create_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/tokens/{ident}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 撤销访问令牌，立即失效 */
+        delete: operations["revoke_token"];
         options?: never;
         head?: never;
         patch?: never;
@@ -133,8 +168,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Login Wallpapers */
-        get: operations["login_wallpapers_api_auth_wallpapers_get"];
+        /** 登录页的海报 */
+        get: operations["list_login_wallpapers"];
         put?: never;
         post?: never;
         delete?: never;
@@ -150,13 +185,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Connection */
-        get: operations["connection_api_baidu_connection_get"];
-        /** Connect */
-        put: operations["connect_api_baidu_connection_put"];
+        /** 百度网盘的连接状态 */
+        get: operations["get_baidu_connection"];
+        /** 保存百度网盘连接 */
+        put: operations["save_baidu_connection"];
         post?: never;
-        /** Disconnect */
-        delete: operations["disconnect_api_baidu_connection_delete"];
+        /** 断开百度网盘，清除保存的凭据 */
+        delete: operations["disconnect_baidu"];
         options?: never;
         head?: never;
         patch?: never;
@@ -171,8 +206,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Probe Connection */
-        post: operations["probe_connection_api_baidu_connection_test_post"];
+        /** 测试百度网盘连接，不保存 */
+        post: operations["test_baidu_connection"];
         delete?: never;
         options?: never;
         head?: never;
@@ -186,8 +221,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Current */
-        get: operations["current_api_bangumi_status_get"];
+        /** Bangumi 收藏同步状态 */
+        get: operations["get_bangumi_status"];
         put?: never;
         post?: never;
         delete?: never;
@@ -205,8 +240,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Sync Now */
-        post: operations["sync_now_api_bangumi_sync_post"];
+        /** 立即同步 Bangumi 收藏 */
+        post: operations["sync_bangumi"];
         delete?: never;
         options?: never;
         head?: never;
@@ -220,12 +255,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Status */
-        get: operations["status_api_catalog_refresh_get"];
-        /** Configure */
-        put: operations["configure_api_catalog_refresh_put"];
-        /** Refresh */
-        post: operations["refresh_api_catalog_refresh_post"];
+        /** 海报墙的更新状态 */
+        get: operations["get_catalog_refresh"];
+        /** 设置海报墙的更新间隔 */
+        put: operations["set_catalog_refresh_interval"];
+        /** 立即更新海报墙 */
+        post: operations["refresh_catalog"];
         delete?: never;
         options?: never;
         head?: never;
@@ -241,8 +276,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cloud Boost Many */
-        post: operations["cloud_boost_many_api_cloud_boost_post"];
+        /** 用 115 加速多张片单的下载 */
+        post: operations["boost_collections"];
         delete?: never;
         options?: never;
         head?: never;
@@ -256,11 +291,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Collections */
-        get: operations["collections_api_collections_get"];
+        /** 全部片单，不含逐集明细 */
+        get: operations["list_collections"];
         put?: never;
-        /** Create Collection */
-        post: operations["create_collection_api_collections_post"];
+        /** 按作品和集号创建片单 */
+        post: operations["create_collection"];
         delete?: never;
         options?: never;
         head?: never;
@@ -274,8 +309,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Collection Scopes */
-        get: operations["collection_scopes_api_collections_scopes_get"];
+        /** 某部作品已有的片单和目标集 */
+        get: operations["find_collections_for_work"];
         put?: never;
         post?: never;
         delete?: never;
@@ -291,12 +326,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Detail */
-        get: operations["detail_api_collections__cid__get"];
+        /** 片单详情：逐集状态、问题、下载和历史 */
+        get: operations["get_collection"];
         put?: never;
         post?: never;
-        /** Delete Download */
-        delete: operations["delete_download_api_collections__cid__delete"];
+        /** 删除片单，保留磁盘上的文件 */
+        delete: operations["delete_collection"];
         options?: never;
         head?: never;
         patch?: never;
@@ -309,11 +344,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Archive Options */
-        get: operations["archive_options_api_collections__cid__archive_scope_get"];
+        /** 可以加进片单的其他季和待核对范围 */
+        get: operations["get_archive_scope"];
         put?: never;
-        /** Expand Archive */
-        post: operations["expand_archive_api_collections__cid__archive_scope_post"];
+        /** 扩大片单的收藏范围 */
+        post: operations["expand_archive_scope"];
         delete?: never;
         options?: never;
         head?: never;
@@ -328,10 +363,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Audio Track Languages
+         * 某一集各条音轨的语言
          * @description 这一集每条音轨的语言：文件标签、发布说明、Plex 识别到的值和用户的备注。只读。
          */
-        get: operations["audio_track_languages_api_collections__cid__audio_tracks_get"];
+        get: operations["list_audio_tracks"];
         put?: never;
         post?: never;
         delete?: never;
@@ -348,10 +383,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Audio Track Clip
+         * 音轨里的几秒声音（WAV）
          * @description 一条音轨里的几秒，用来听是什么语言。
          */
-        get: operations["audio_track_clip_api_collections__cid__audio_tracks_clip_get"];
+        get: operations["get_audio_clip"];
         put?: never;
         post?: never;
         delete?: never;
@@ -370,10 +405,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Audio Track Note
+         * 记下音轨语言，只存备注
          * @description 记下听出来的语言和依据。只存备注，不改写视频和播放器设置。
          */
-        post: operations["audio_track_note_api_collections__cid__audio_tracks_note_post"];
+        post: operations["annotate_audio_track"];
         delete?: never;
         options?: never;
         head?: never;
@@ -387,11 +422,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Status */
-        get: operations["status_api_collections__cid__baidu_get"];
+        /** 片单的百度网盘任务 */
+        get: operations["list_baidu_jobs"];
         put?: never;
-        /** Start */
-        post: operations["start_api_collections__cid__baidu_post"];
+        /** 从百度网盘导入文件到片单 */
+        post: operations["create_baidu_job"];
         delete?: never;
         options?: never;
         head?: never;
@@ -405,8 +440,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Browse */
-        get: operations["browse_api_collections__cid__baidu_files_get"];
+        /** 浏览百度网盘目录 */
+        get: operations["list_baidu_files"];
         put?: never;
         post?: never;
         delete?: never;
@@ -425,8 +460,8 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Stop */
-        delete: operations["stop_api_collections__cid__baidu__ident__delete"];
+        /** 停止百度网盘任务，保留已导入的文件 */
+        delete: operations["stop_baidu_job"];
         options?: never;
         head?: never;
         patch?: never;
@@ -441,8 +476,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Preview */
-        post: operations["preview_api_collections__cid__baidu__ident__preview_post"];
+        /** 用导入的字幕包生成整季字幕预览 */
+        post: operations["preview_baidu_subtitles"];
         delete?: never;
         options?: never;
         head?: never;
@@ -458,8 +493,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel */
-        post: operations["cancel_api_collections__cid__cancel_post"];
+        /** 停止跟踪片单，记录和文件都保留 */
+        post: operations["cancel_collection"];
         delete?: never;
         options?: never;
         head?: never;
@@ -476,10 +511,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Compare Order
+         * 对照换来源或集序后集号怎么变，不保存
          * @description Dry run against a new provider/order; prior collection snapshots stay addressable.
          */
-        post: operations["compare_order_api_collections__cid__compare_order_post"];
+        post: operations["compare_episode_order"];
         delete?: never;
         options?: never;
         head?: never;
@@ -494,10 +529,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Conflicts
+         * 媒体库里占着位置的文件和新文件的对比
          * @description 目标冲突的集；给了 key 时只看这一集，也读出新下载的文件的画面和字幕。
          */
-        get: operations["conflicts_api_collections__cid__conflicts_get"];
+        get: operations["list_conflicts"];
         put?: never;
         post?: never;
         delete?: never;
@@ -514,10 +549,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Duplicates
+         * 重复的成品文件
          * @description 跨命名只读查重清单：区分硬链接、重复副本和多版本，不修改或删除任何文件。
          */
-        get: operations["duplicates_api_collections__cid__duplicates_get"];
+        get: operations["list_duplicates"];
         put?: never;
         post?: never;
         delete?: never;
@@ -534,16 +569,16 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Edition Compare Get
+         * 核对库内文件与下载清单是否同一版本
          * @description H48：分开展示文件名标注、容器实际轨道、历史来源与发行清单大小核对（严格只读）。
          */
-        get: operations["edition_compare_get_api_collections__cid__edition_compare_get"];
+        get: operations["compare_edition"];
         put?: never;
         /**
-         * Edition Compare Post
+         * 按提供的文件清单核对库内版本
          * @description H48：按提供的发行清单与跨季偏移核对库内视频与字幕大小（仅提示，绝不自动覆盖或删除）。
          */
-        post: operations["edition_compare_post_api_collections__cid__edition_compare_post"];
+        post: operations["compare_edition_manifest"];
         delete?: never;
         options?: never;
         head?: never;
@@ -558,16 +593,16 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Episode Relink Overview
+         * 某一集换了文件后，可以重新登记的候选
          * @description 按集检查更换容器后的新成品候选，展示原路径、新路径与音视频字幕差异。
          */
-        get: operations["episode_relink_overview_api_collections__cid__episodes__key__relink_get"];
+        get: operations["list_relink_candidates"];
         put?: never;
         /**
-         * Episode Relink Apply
+         * 把某一集的登记改到新的文件，不动文件本身
          * @description 确认同作品同集与内容一致后更新单集成品登记，并可单独确认画面字幕。
          */
-        post: operations["episode_relink_apply_api_collections__cid__episodes__key__relink_post"];
+        post: operations["relink_episode"];
         delete?: never;
         options?: never;
         head?: never;
@@ -581,11 +616,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Other Films */
-        get: operations["other_films_api_collections__cid__films_get"];
+        /** 下载里夹带的其他电影 */
+        get: operations["list_other_films"];
         put?: never;
-        /** Share Film */
-        post: operations["share_film_api_collections__cid__films_post"];
+        /** 把夹带的电影归到它自己的片单 */
+        post: operations["share_film"];
         delete?: never;
         options?: never;
         head?: never;
@@ -599,8 +634,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Issues */
-        get: operations["issues_api_collections__cid__issues_get"];
+        /** 片单待处理的问题 */
+        get: operations["list_issues"];
         put?: never;
         post?: never;
         delete?: never;
@@ -619,10 +654,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Media Check
+         * 检查成品文件是否完好，可指定集
          * @description 媒体健康检查：默认轻量（容器、元数据、字幕时间轴），异常或指定文件才升级抽样解码。
          */
-        post: operations["media_check_api_collections__cid__media_check_post"];
+        post: operations["check_media"];
         delete?: never;
         options?: never;
         head?: never;
@@ -637,10 +672,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Media Review Overview
+         * 合并视频和特别篇的待核对项
          * @description 合并视频按章节预排候选与特别篇待核队列。
          */
-        get: operations["media_review_overview_api_collections__cid__media_review_get"];
+        get: operations["get_media_review"];
         put?: never;
         post?: never;
         delete?: never;
@@ -659,10 +694,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Confirm Merged Volumes
+         * 确认合并视频对应的集号范围
          * @description 批量确认合并视频的连续集号范围。
          */
-        post: operations["confirm_merged_volumes_api_collections__cid__media_review_volumes_post"];
+        post: operations["confirm_merged_volumes"];
         delete?: never;
         options?: never;
         head?: never;
@@ -678,8 +713,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Pause Download */
-        post: operations["pause_download_api_collections__cid__pause_post"];
+        /** 暂停片单和下载 */
+        post: operations["pause_collection"];
         delete?: never;
         options?: never;
         head?: never;
@@ -696,10 +731,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Preview
+         * 生成入库预览，不写媒体库；繁忙时返回 202 和任务号
          * @description 生成入库预览。整理繁忙时返回 202 和任务号，用下面的接口查询；同一张片单不会重复排队。
          */
-        post: operations["preview_api_collections__cid__plans_post"];
+        post: operations["create_plan"];
         delete?: never;
         options?: never;
         head?: never;
@@ -714,10 +749,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Preview Task
+         * 排队中的入库预览或确认进行到哪一步
          * @description 排队中的入库预览走到哪一步；完成后带着预览内容。
          */
-        get: operations["preview_task_api_collections__cid__plans__task__get"];
+        get: operations["get_plan_task"];
         put?: never;
         post?: never;
         delete?: never;
@@ -736,10 +771,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Refresh Collection
+         * 立即检查这张片单并返回详情
          * @description 仅刷新当前这一张片单（不重新认领或建新片单），繁忙时立即返回排队状态，重复提交幂等。
          */
-        post: operations["refresh_collection_api_collections__cid__refresh_post"];
+        post: operations["refresh_collection"];
         delete?: never;
         options?: never;
         head?: never;
@@ -755,8 +790,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Resume Download */
-        post: operations["resume_download_api_collections__cid__resume_post"];
+        /** 继续已暂停或已停止跟踪的片单 */
+        post: operations["resume_collection"];
         delete?: never;
         options?: never;
         head?: never;
@@ -772,8 +807,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Retry */
-        post: operations["retry_api_collections__cid__retry_post"];
+        /** 安排重新检查下载、字幕和入库进度 */
+        post: operations["retry_collection"];
         delete?: never;
         options?: never;
         head?: never;
@@ -789,8 +824,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create Search */
-        post: operations["create_search_api_collections__cid__searches_post"];
+        /** 为片单搜索片源 */
+        post: operations["create_search"];
         delete?: never;
         options?: never;
         head?: never;
@@ -804,13 +839,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Collection Subscription */
-        get: operations["get_collection_subscription_api_collections__cid__subscription_get"];
-        /** Update Collection Subscription */
-        put: operations["update_collection_subscription_api_collections__cid__subscription_put"];
+        /** 片单的订阅规则和抓取记录 */
+        get: operations["get_subscription"];
+        /** 修改片单的订阅规则 */
+        put: operations["update_subscription"];
         post?: never;
-        /** Remove Collection Subscription */
-        delete: operations["remove_collection_subscription_api_collections__cid__subscription_delete"];
+        /** 取消订阅，删掉规则和抓取记录，片单保留 */
+        delete: operations["delete_subscription"];
         options?: never;
         head?: never;
         patch?: never;
@@ -825,8 +860,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Poll One Subscription */
-        post: operations["poll_one_subscription_api_collections__cid__subscription_poll_post"];
+        /** 立即检查订阅源，命中的新集会开始下载 */
+        post: operations["poll_subscription"];
         delete?: never;
         options?: never;
         head?: never;
@@ -843,10 +878,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Subtitles
+         * 给片单上传单份字幕，或搜索字幕论坛
          * @description 上传单份字幕（multipart 的 file 字段），或 JSON 形式的重新授权、论坛搜索。
          */
-        post: operations["subtitles_api_collections__cid__subtitle_inputs_post"];
+        post: operations["add_subtitle"];
         delete?: never;
         options?: never;
         head?: never;
@@ -861,16 +896,16 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Subtitle Only Overview
+         * 媒体库里可以单独补字幕的视频
          * @description 只补字幕入口：列出作品在媒体库里已有的视频与全部集（含 S00 特别篇与未入片单的季）。
          */
-        get: operations["subtitle_only_overview_api_collections__cid__subtitle_only_get"];
+        get: operations["list_subtitle_only_targets"];
         put?: never;
         /**
-         * Subtitle Only Apply
+         * 把一份字幕直接写到媒体库视频旁，可选择覆盖
          * @description 只补单集或特别篇字幕：直接写入媒体库视频旁，不重新下载或改动视频。
          */
-        post: operations["subtitle_only_apply_api_collections__cid__subtitle_only_post"];
+        post: operations["write_subtitle"];
         delete?: never;
         options?: never;
         head?: never;
@@ -887,10 +922,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Subtitle Export
+         * 把内封字幕轨另存到媒体库视频旁
          * @description 把一条没标语言的内封中文轨另存为带语言标记的外挂字幕。
          */
-        post: operations["subtitle_export_api_collections__cid__subtitle_only_export_post"];
+        post: operations["export_embedded_subtitle"];
         delete?: never;
         options?: never;
         head?: never;
@@ -907,10 +942,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Movie Part Subtitles
+         * 给分段电影的各段写字幕，可选择覆盖
          * @description 给分段电影的几段各写一份字幕；任一段有冲突时都不写。
          */
-        post: operations["movie_part_subtitles_api_collections__cid__subtitle_only_parts_post"];
+        post: operations["write_movie_part_subtitles"];
         delete?: never;
         options?: never;
         head?: never;
@@ -927,10 +962,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Subtitle Repair
+         * 原位修复打不开的外挂字幕，原件先备份
          * @description 原位修好一份播放器打不开的外挂字幕，原件先备份。
          */
-        post: operations["subtitle_repair_api_collections__cid__subtitle_only_repair_post"];
+        post: operations["repair_subtitle"];
         delete?: never;
         options?: never;
         head?: never;
@@ -945,10 +980,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Packages
+         * 搜索整季字幕包
          * @description 搜索一个来源的字幕包。``refresh`` 时不用缓存；同一个搜索正在进行时等它的结果。
          */
-        get: operations["packages_api_collections__cid__subtitle_packs_get"];
+        get: operations["search_subtitle_packs"];
         put?: never;
         post?: never;
         delete?: never;
@@ -967,10 +1002,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Find Now
+         * 后台自动找一次整季字幕包
          * @description 马上去 VCB 字幕论坛和喵萌奶茶屋找一次整季字幕包（后台进行）。
          */
-        post: operations["find_now_api_collections__cid__subtitle_packs_auto_post"];
+        post: operations["autofill_subtitles"];
         delete?: never;
         options?: never;
         head?: never;
@@ -986,8 +1021,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Confirm */
-        post: operations["confirm_api_collections__cid__subtitle_packs_confirm_post"];
+        /** 确认整季字幕，入库时写入并可能换掉旧字幕 */
+        post: operations["confirm_subtitle_pack"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1002,10 +1037,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Opening
+         * 对照某一集现有字幕和预览字幕的开头几句
          * @description 这一集现在的开头几句，和预览里一份字幕的开头几句，用来核对是不是同一集。
          */
-        get: operations["opening_api_collections__cid__subtitle_packs_opening_get"];
+        get: operations["compare_subtitle_opening"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1021,16 +1056,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Current Preview */
-        get: operations["current_preview_api_collections__cid__subtitle_packs_preview_get"];
+        /** 当前的整季字幕预览草稿 */
+        get: operations["get_subtitle_pack_preview"];
         put?: never;
         /**
-         * Preview
+         * 解开字幕包并逐集匹配，存成预览草稿
          * @description 整季字幕预览：上传字幕包（multipart 的 file 字段），或 JSON 指定在线字幕包。
          *
          *     加密的字幕包另带 password：multipart 放在表单的 password 字段，JSON 放在请求体里。
          */
-        post: operations["preview_api_collections__cid__subtitle_packs_preview_post"];
+        post: operations["create_subtitle_pack_preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1045,16 +1080,16 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Subtitle Timing Preview
+         * 字幕和画面差多少，以及建议的偏移
          * @description 核对已入库字幕和画面差多少，给出固定偏移和独立片尾的换算建议。不写文件。
          */
-        get: operations["subtitle_timing_preview_api_collections__cid__subtitle_timing_get"];
+        get: operations["preview_subtitle_timing"];
         put?: never;
         /**
-         * Subtitle Timing Apply
+         * 按确认的偏移改写字幕，或另写一份片尾字幕
          * @description 确认预览过的平移或片尾换算。平移交给入库流程写回原来的位置，片尾新建一份字幕。
          */
-        post: operations["subtitle_timing_apply_api_collections__cid__subtitle_timing_post"];
+        post: operations["apply_subtitle_timing"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1069,10 +1104,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Subtitle Timing Frame
+         * 视频某个时间的画面（JPEG）
          * @description 视频在某个时间的画面，用来对照字幕。
          */
-        get: operations["subtitle_timing_frame_api_collections__cid__subtitle_timing_frame_get"];
+        get: operations["get_video_frame"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1089,10 +1124,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Subtitle Candidate Preview
+         * 一份候选字幕的开头几句
          * @description H76：展开单条候选字幕时按需读取预览对白，避免在片单和计划响应中重复传输正文。
          */
-        get: operations["subtitle_candidate_preview_api_collections__cid__subtitles__candidate_id__preview_get"];
+        get: operations["preview_subtitle"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1108,11 +1143,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Show Transfers */
-        get: operations["show_transfers_api_collections__cid__transfers_get"];
+        /** 片单的下载任务 */
+        get: operations["list_transfers"];
         put?: never;
-        /** Create Transfer */
-        post: operations["create_transfer_api_collections__cid__transfers_post"];
+        /** 下载选定的发行包，或导入磁力、种子 */
+        post: operations["create_transfer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1128,8 +1163,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Boost Transfers */
-        post: operations["boost_transfers_api_collections__cid__transfers_boost_post"];
+        /** 用 115 加速这张片单里选定的下载 */
+        post: operations["boost_transfers"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1146,10 +1181,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Inspect Transfer
+         * 下载前核对种子里的文件对应哪些集
          * @description 下载之前核对种子里的文件各是哪一集，不创建任务。
          */
-        post: operations["inspect_transfer_api_collections__cid__transfers_inspect_post"];
+        post: operations["inspect_transfer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1165,8 +1200,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Remove Transfers */
-        post: operations["remove_transfers_api_collections__cid__transfers_remove_post"];
+        /** 批量移除下载任务和下载的文件 */
+        post: operations["remove_transfers"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1184,10 +1219,10 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Remove Transfer
+         * 移除一个下载任务和它下载的文件
          * @description 移除下错的下载：删掉 qB 里的任务和下载的文件，片单里不再有这个下载。
          */
-        delete: operations["remove_transfer_api_collections__cid__transfers__tid__delete"];
+        delete: operations["remove_transfer"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1202,8 +1237,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Confirm Season Manifest */
-        post: operations["confirm_season_manifest_api_collections__cid__transfers__tid__confirm_season_post"];
+        /** 核对文件后确认整季包 */
+        post: operations["confirm_season_pack"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1220,10 +1255,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Fetch Manifest
+         * 磁力取不到文件清单时，从同一发行的种子补上
          * @description 等不到种子元数据时，从同一发行的其他入口取文件清单，交给下载器里原来的任务。
          */
-        post: operations["fetch_manifest_api_collections__cid__transfers__tid__manifest_post"];
+        post: operations["fetch_transfer_manifest"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1239,8 +1274,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cloud Action */
-        post: operations["cloud_action_api_collections__cid__transfers__tid__openlist_post"];
+        /** 开始、重试、取消 115 加速，或换回 qB 下载 */
+        post: operations["control_cloud_transfer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1256,8 +1291,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Manual Reconcile */
-        post: operations["manual_reconcile_api_collections__cid__transfers__tid__reconcile_post"];
+        /** 和下载器核对任务，可确认重新提交 */
+        post: operations["reconcile_transfer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1272,10 +1307,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Preview Transfer Removal
+         * 移除下载会保留、删除哪些文件
          * @description 移除下载前列明云端（115/OpenList）与本地各自保留或移除的文件。
          */
-        get: operations["preview_transfer_removal_api_collections__cid__transfers__tid__removal_preview_get"];
+        get: operations["preview_transfer_removal"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1292,8 +1327,8 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Configure */
-        put: operations["configure_api_collections__cid__upgrade_put"];
+        /** 开关这张片单的自动洗版 */
+        put: operations["set_collection_upgrade"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1310,8 +1345,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Check Now */
-        post: operations["check_now_api_collections__cid__upgrade_check_post"];
+        /** 立即为这张片单找更好的版本，找到会开始下载 */
+        post: operations["check_collection_upgrade"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1327,8 +1362,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Demo Tracking Advance */
-        post: operations["demo_tracking_advance_api_demo_tracking_advance_post"];
+        /** 仅演示模式：推进时钟或放出新集 */
+        post: operations["advance_demo_tracking"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1342,8 +1377,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Catalog */
-        get: operations["catalog_api_discovery_get"];
+        /** 按年份、月份和评分筛选动画条目 */
+        get: operations["list_discovery"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1359,8 +1394,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Airing */
-        get: operations["airing_api_discovery_airing_get"];
+        /** 当季在播的条目 */
+        get: operations["list_airing"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1376,8 +1411,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Detail */
-        get: operations["detail_api_discovery__subject_id__get"];
+        /** 一个 Bangumi 条目的详情 */
+        get: operations["get_subject"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1394,8 +1429,8 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Set Favorite */
-        put: operations["set_favorite_api_discovery__subject_id__favorite_put"];
+        /** 收藏或取消收藏条目 */
+        put: operations["set_favorite"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1410,10 +1445,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Matches */
-        get: operations["matches_api_discovery__subject_id__matches_get"];
-        /** Decision */
-        put: operations["decision_api_discovery__subject_id__matches_put"];
+        /** 条目对应的 TMDB 或 TVDB 作品候选 */
+        get: operations["list_subject_matches"];
+        /** 确认或排除条目与作品的对应关系 */
+        put: operations["decide_subject_match"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1429,8 +1464,8 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Set Source Tier */
-        put: operations["set_source_tier_api_discovery__subject_id__source_tier_put"];
+        /** 手动标注条目的片源 */
+        put: operations["set_source_tier"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1445,8 +1480,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Health */
-        get: operations["health_api_health_get"];
+        /** 服务版本、模式和后台任务状态 */
+        get: operations["get_health"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1464,8 +1499,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Resolve */
-        post: operations["resolve_api_issues__issue_id__resolve_post"];
+        /** 处理片单问题；replace_*、remove_extras 等动作会让旧文件被换掉或移除 */
+        post: operations["resolve_issue"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1479,13 +1514,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Openlist Status */
-        get: operations["openlist_status_api_openlist_get"];
-        /** Save Openlist */
-        put: operations["save_openlist_api_openlist_put"];
+        /** 115 · OpenList 的连接状态 */
+        get: operations["get_openlist"];
+        /** 保存 115 · OpenList 连接 */
+        put: operations["save_openlist"];
         post?: never;
-        /** Disconnect Openlist */
-        delete: operations["disconnect_openlist_api_openlist_delete"];
+        /** 断开 115 · OpenList，清除保存的凭据 */
+        delete: operations["disconnect_openlist"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1500,8 +1535,42 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Test Openlist */
-        post: operations["test_openlist_api_openlist_test_post"];
+        /** 测试 115 · OpenList 连接，不保存 */
+        post: operations["test_openlist"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 接口目录和调用说明 */
+        get: operations["list_operations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/operations/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 单个接口的参数和请求体 */
+        get: operations["get_operation"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1518,10 +1587,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Apply
+         * 按预览的版本确认入库，写入媒体库并替换列出的旧文件
          * @description 确认入库。整理繁忙时按这一版计划排队，``queued`` 给出任务号，用预览任务的接口查询。
          */
-        post: operations["apply_api_plans__pid__apply_post"];
+        post: operations["apply_plan"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1536,13 +1605,13 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Overview
+         * Plex 里可以认领的作品
          * @description Plex 里可以认领的作品清单（按作品分页、优先返回带更新时间的最近快照），以及认领进度。
          */
-        get: operations["overview_api_plex_import_get"];
+        get: operations["list_plex_import"];
         put?: never;
-        /** Start */
-        post: operations["start_api_plex_import_post"];
+        /** 认领选定的作品，为它们建片单 */
+        post: operations["start_plex_import"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1557,10 +1626,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Job
+         * 认领进度
          * @description 只看这一批认领的进度，不重新读清单。
          */
-        get: operations["job_api_plex_import_job_get"];
+        get: operations["get_plex_import_job"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1577,19 +1646,19 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Other Videos Overview
+         * 扫描 Other 目录里没被 Plex 引用的视频
          * @description H69/H70：扫描剧集或电影 Other 目录中未被 Plex 正篇引用的视频与同名字幕。
          *
          *     几秒内读不完时返回 ``state: running`` 和进度，过一会儿用同一个地址再取。
          */
-        get: operations["other_videos_overview_api_plex_import_other_videos_get"];
+        get: operations["scan_other_videos"];
         put?: never;
         post?: never;
         /**
-         * Other Videos Cancel
+         * 取消正在进行的 Other 目录扫描
          * @description 取消这部作品正在进行的附加目录扫描；只读操作，没有要还原的东西。
          */
-        delete: operations["other_videos_cancel_api_plex_import_other_videos_delete"];
+        delete: operations["cancel_other_videos_scan"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1605,10 +1674,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Other Videos Apply
+         * 按预览把视频和字幕移入目标库
          * @description H69/H70：确认预览后将选中视频与外挂字幕移入目标库，原目录其余文件不变，支持撤销。
          */
-        post: operations["other_videos_apply_api_plex_import_other_videos_apply_post"];
+        post: operations["apply_other_videos"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1625,10 +1694,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Other Videos Preview
+         * 预览把 Other 目录里的视频移入目标库
          * @description H69/H70：只读预览将 Other 中的独立电影或独立剧集移入目标库，含字幕后缀规范提示。
          */
-        post: operations["other_videos_preview_api_plex_import_other_videos_preview_post"];
+        post: operations["preview_other_videos"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1643,10 +1712,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Pairing Overview
+         * 库存视频和外挂字幕的集号对照
          * @description H44：分别列出该季/特别篇的视频与外挂字幕及其集号、片长和字幕时间轴摘要。
          */
-        get: operations["pairing_overview_api_plex_import_pairing_get"];
+        get: operations["get_pairing"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1665,10 +1734,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Pairing Apply
+         * 按预览给视频和字幕改名，返回可撤销的批次号
          * @description H44：确认后执行视频与字幕的改名/重新配对，不改字幕正文，返回批次号供撤销。
          */
-        post: operations["pairing_apply_api_plex_import_pairing_apply_post"];
+        post: operations["apply_pairing"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1685,10 +1754,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Pairing Preview
+         * 预览改名或重新配对后的结果
          * @description H44：预览只改名或重新配对后的双时间轴与冲突情况，不改动任何文件。
          */
-        post: operations["pairing_preview_api_plex_import_pairing_preview_post"];
+        post: operations["preview_pairing"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1705,10 +1774,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Pairing Undo
+         * 撤销一批改名，把文件移回原路径
          * @description H44：撤销整组改名/配对变更，还原全部文件到原路径。
          */
-        post: operations["pairing_undo_api_plex_import_pairing_undo_post"];
+        post: operations["undo_pairing"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1725,10 +1794,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Refresh Overview
+         * 后台刷新可认领的作品清单
          * @description 在后台刷新完整认领快照，并单列进度与各阶段耗时。
          */
-        post: operations["refresh_overview_api_plex_import_refresh_post"];
+        post: operations["refresh_plex_import"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1745,10 +1814,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Season Remap Apply
+         * 按预览移动并改名错季的文件
          * @description H43：确认预览后执行错季改号，原季 Other / 附加文件保持不动。
          */
-        post: operations["season_remap_apply_api_plex_import_season_remap_apply_post"];
+        post: operations["apply_season_remap"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1765,10 +1834,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Season Remap Preview
+         * 预览把错季的文件改到另一季
          * @description H43：错季改号只读预览（视频、同名字幕、原季保留的 Other、缺集与原播放记录说明）。
          */
-        post: operations["season_remap_preview_api_plex_import_season_remap_preview_post"];
+        post: operations["preview_season_remap"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1782,8 +1851,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Current */
-        get: operations["current_api_plex_status_get"];
+        /** Plex 连接和同步状态 */
+        get: operations["get_plex_status"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1801,8 +1870,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Resync */
-        post: operations["resync_api_plex_sync_post"];
+        /** 立即重新读取 Plex 媒体库 */
+        post: operations["sync_plex"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1816,8 +1885,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Webhook Info */
-        get: operations["webhook_info_api_plex_webhook_get"];
+        /** Plex 通知地址（含密钥）和最近一次通知 */
+        get: operations["get_plex_webhook"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1835,8 +1904,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Webhook Rotate */
-        post: operations["webhook_rotate_api_plex_webhook_rotate_post"];
+        /** 更换 Plex 通知地址，旧地址立即失效 */
+        post: operations["rotate_plex_webhook"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1852,8 +1921,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Webhook */
-        post: operations["webhook_api_plex_webhook__secret__post"];
+        /** 由 Plex 调用的通知地址 */
+        post: operations["receive_plex_webhook"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1867,8 +1936,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Show Search */
-        get: operations["show_search_api_searches__sid__get"];
+        /** 搜索结果和各来源的状态 */
+        get: operations["get_search"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1886,8 +1955,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** More Results */
-        post: operations["more_results_api_searches__sid__more_post"];
+        /** 载入某个来源的更多结果 */
+        post: operations["load_more_results"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1903,8 +1972,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Download Web */
-        post: operations["download_web_api_searches__sid__web_download_post"];
+        /** 下载搜索结果里的 WEB 发行 */
+        post: operations["download_web_release"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1918,10 +1987,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Settings */
-        get: operations["settings_api_settings_get"];
-        /** Configure */
-        put: operations["configure_api_settings_put"];
+        /** 当前设置，密钥只显示是否已填 */
+        get: operations["get_settings"];
+        /** 保存设置，只改请求里给出的字段 */
+        put: operations["update_settings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1938,8 +2007,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Naming Preview */
-        post: operations["naming_preview_api_settings_naming_preview_post"];
+        /** 按命名模板给出示例文件名 */
+        post: operations["preview_naming"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1955,8 +2024,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Test Config */
-        post: operations["test_config_api_settings_test_post"];
+        /** 测试一项服务能否连通，可带未保存的设置 */
+        post: operations["test_connection"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1972,8 +2041,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Test Sites */
-        post: operations["test_sites_api_settings_test_sites_post"];
+        /** 测试各站点能否连通 */
+        post: operations["test_sites"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1989,8 +2058,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Source Cleanup */
-        post: operations["source_cleanup_api_source_cleanup_post"];
+        /** 停止做种并删除预览过的下载源文件 */
+        post: operations["run_source_cleanup"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2006,8 +2075,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Source Cleanup Preview */
-        post: operations["source_cleanup_preview_api_source_cleanup_preview_post"];
+        /** 清理下载源文件会删除哪些文件 */
+        post: operations["preview_source_cleanup"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2021,8 +2090,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Home Spotlight */
-        get: operations["home_spotlight_api_spotlight_get"];
+        /** 首页精选和片架 */
+        get: operations["get_spotlight"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2040,8 +2109,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create Subscription */
-        post: operations["create_subscription_api_subscriptions_post"];
+        /** 创建追番订阅和片单，之后自动下载新集 */
+        post: operations["create_subscription"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2057,8 +2126,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Subscription Preview */
-        post: operations["subscription_preview_api_subscriptions_preview_post"];
+        /** 按订阅规则预览会下载哪些条目 */
+        post: operations["preview_subscription"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2072,8 +2141,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Tracking Badges */
-        get: operations["tracking_badges_api_tracking_badges_get"];
+        /** 导航栏上的待处理数量 */
+        get: operations["get_badges"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2089,8 +2158,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Tracking Dashboard */
-        get: operations["tracking_dashboard_api_tracking_dashboard_get"];
+        /** 每周放送表和新到的集 */
+        get: operations["get_tracking_dashboard"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2106,8 +2175,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Mikan Search */
-        get: operations["mikan_search_api_tracking_mikan_search_get"];
+        /** 在 Mikan 搜索番组 */
+        get: operations["search_mikan"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2123,8 +2192,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Mikan Subgroups */
-        get: operations["mikan_subgroups_api_tracking_mikan__bangumi_id__subgroups_get"];
+        /** Mikan 番组下的字幕组 */
+        get: operations["list_mikan_subgroups"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2140,8 +2209,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Mikan Subgroup Releases */
-        get: operations["mikan_subgroup_releases_api_tracking_mikan__bangumi_id__subgroups__subgroup_id__get"];
+        /** 字幕组在 Mikan 发布的条目 */
+        get: operations["list_mikan_releases"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2159,8 +2228,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Poll All Subscriptions */
-        post: operations["poll_all_subscriptions_api_tracking_poll_all_post"];
+        /** 立即检查全部订阅源，命中的新集会开始下载 */
+        post: operations["poll_all_subscriptions"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2175,10 +2244,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Tracking Season End
+         * 各部追番的季度完结处理安排
          * @description 设置页用：季度完结处理开没开，每部追番什么时候处理。
          */
-        get: operations["tracking_season_end_api_tracking_season_end_get"];
+        get: operations["get_season_end"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2194,13 +2263,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** U2 Status */
-        get: operations["u2_status_api_u2_get"];
-        /** Connect U2 */
-        put: operations["connect_u2_api_u2_put"];
+        /** U2 登录状态 */
+        get: operations["get_u2"];
+        /** 登录 U2 */
+        put: operations["connect_u2"];
         post?: never;
-        /** Disconnect U2 */
-        delete: operations["disconnect_u2_api_u2_delete"];
+        /** 退出 U2，清除保存的登录信息 */
+        delete: operations["disconnect_u2"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2215,8 +2284,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** U2 Captcha */
-        post: operations["u2_captcha_api_u2_captcha_post"];
+        /** 取 U2 登录验证码 */
+        post: operations["get_u2_captcha"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2232,8 +2301,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Test U2 */
-        post: operations["test_u2_api_u2_test_post"];
+        /** 测试 U2 登录是否有效 */
+        post: operations["test_u2"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2247,8 +2316,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Update Status */
-        get: operations["update_status_api_updates_get"];
+        /** 更新状态和可用版本 */
+        get: operations["get_update_status"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2266,8 +2335,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel Update */
-        post: operations["cancel_update_api_updates_cancel_post"];
+        /** 取消等待中的更新 */
+        post: operations["cancel_update"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2283,8 +2352,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Check Updates */
-        post: operations["check_updates_api_updates_check_post"];
+        /** 立即检查新版本 */
+        post: operations["check_updates"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2301,10 +2370,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Install Update
+         * 安装指定版本，完成时重启服务
          * @description 开始更新。有任务在处理而没有指定 when 时返回 409（UPDATE_BUSY）和任务列表。
          */
-        post: operations["install_update_api_updates_install_post"];
+        post: operations["install_update"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2319,10 +2388,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Overview
+         * 洗版的等待、下载和待处理数量
          * @description 设置页用：洗版开没开，有多少张片单在等、在下。
          */
-        get: operations["overview_api_upgrade_get"];
+        get: operations["get_upgrade_overview"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2340,8 +2409,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Scan All */
-        post: operations["scan_all_api_upgrade_scan_post"];
+        /** 立即为全部片单找更好的版本，找到会开始下载 */
+        post: operations["scan_upgrades"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2357,8 +2426,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Search Before Download */
-        post: operations["search_before_download_api_work_searches_post"];
+        /** 建片单之前先搜索片源 */
+        post: operations["create_work_search"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2374,8 +2443,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Download From Work */
-        post: operations["download_from_work_api_work_searches__sid__download_post"];
+        /** 从作品搜索结果下载，同时创建片单 */
+        post: operations["download_from_work_search"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2391,8 +2460,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Import From Work */
-        post: operations["import_from_work_api_work_transfers_post"];
+        /** 导入磁力或种子，同时创建片单 */
+        post: operations["import_work_transfer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2408,8 +2477,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Inspect From Work */
-        post: operations["inspect_from_work_api_work_transfers_inspect_post"];
+        /** 建片单之前核对种子里的文件 */
+        post: operations["inspect_work_transfer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2423,8 +2492,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Works */
-        get: operations["works_api_works_get"];
+        /** 按名称在 TMDB 或 TVDB 搜索作品 */
+        get: operations["search_works"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2441,16 +2510,16 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Work Artwork
+         * 作品的标题 Logo 和横幅图候选
          * @description 作品的标题 Logo 和横幅。带 season 时是那一季的：多一张这一季自己的海报（poster，
          *     元数据源没有时为 null），Logo 和横幅在为这一季单独选过时用选的，否则跟着整部作品。
          */
-        get: operations["work_artwork_api_works__provider___kind___source_id__artwork_get"];
+        get: operations["get_work_artwork"];
         /**
-         * Choose Artwork
+         * 选定作品的标题 Logo 或横幅图
          * @description 手动选标题 Logo 和横幅。带 season 时只改这一季的，整部作品和其他季不变。
          */
-        put: operations["choose_artwork_api_works__provider___kind___source_id__artwork_put"];
+        put: operations["set_work_artwork"];
         post?: never;
         delete?: never;
         options?: never;
@@ -2466,14 +2535,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Work Episode Groups
+         * 作品可选的剧集组集序
          * @description TMDB 剧集的剧集组（episode group）。每个都能当集序用：episodes 等接口的
          *     order 写作 "group:<id>"。其他来源和电影没有剧集组，items 为空。
          *
          *     preferred_order：作品页没指定集序时默认用的——这部作品最近建的片单是按某个剧集组排的，
          *     就是那个剧集组，否则是 aired。
          */
-        get: operations["work_episode_groups_api_works__provider___kind___source_id__episode_groups_get"];
+        get: operations["list_episode_groups"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2489,8 +2558,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Episodes */
-        get: operations["episodes_api_works__provider___kind___source_id__episodes_get"];
+        /** 作品的分集和集号 */
+        get: operations["list_work_episodes"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2503,6 +2572,78 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AccessToken */
+        AccessToken: {
+            /** Created */
+            created: number;
+            /**
+             * Expires
+             * @description 到期时间，不过期时为空
+             */
+            expires?: number | null;
+            /**
+             * Hint
+             * @description 令牌的最后四个字符，用来辨认
+             */
+            hint: string;
+            /** Id */
+            id: string;
+            /**
+             * Last Used
+             * @description 最近使用的大致时间，误差在一小时内
+             */
+            last_used?: number | null;
+            /** Name */
+            name: string;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "read" | "operate" | "full";
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * AccessTokenCreate
+         * @description 新建访问令牌。
+         */
+        AccessTokenCreate: {
+            /**
+             * Expires Days
+             * @description 有效天数，null 为不过期
+             * @default 90
+             */
+            expires_days?: number | null;
+            /**
+             * Name
+             * @description 用途，例如「家里的 Claude」
+             */
+            name: string;
+            /**
+             * Scope
+             * @description read 只读；operate 可操作片单、下载和订阅；full 完全控制
+             * @enum {string}
+             */
+            scope: "read" | "operate" | "full";
+        };
+        /** AccessTokenCreated */
+        AccessTokenCreated: {
+            item: components["schemas"]["AccessToken"];
+            /**
+             * Token
+             * @description 令牌明文，只返回这一次
+             */
+            token: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** AccessTokenList */
+        AccessTokenList: {
+            /** Items */
+            items: components["schemas"]["AccessToken"][];
+        } & {
+            [key: string]: unknown;
+        };
         /** ActivePlanTaskSummary */
         ActivePlanTaskSummary: {
             /** Created */
@@ -2671,7 +2812,7 @@ export interface components {
         ApiError: {
             /**
              * Code
-             * @description 部分接口附带的错误代码
+             * @description 错误代码，能区分原因时才有，例如 INACTIVE、PLAN_STALE
              */
             code?: string | null;
             /**
@@ -5719,6 +5860,87 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** Operation */
+        Operation: {
+            /**
+             * Access
+             * @description 需要的访问令牌档位；login 只能登录网页操作
+             * @enum {string}
+             */
+            access: "read" | "operate" | "full" | "login";
+            /**
+             * Effect
+             * @description 影响程度，含义见 effects
+             * @enum {string}
+             */
+            effect: "read" | "write" | "destructive";
+            /** Group */
+            group: string;
+            /** Method */
+            method: string;
+            /**
+             * Name
+             * @description 稳定的接口名称，等于 OpenAPI 的 operationId
+             */
+            name: string;
+            /** Path */
+            path: string;
+            /** Summary */
+            summary: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** OperationDetail */
+        OperationDetail: {
+            /** Method */
+            method: string;
+            /** Name */
+            name: string;
+            /**
+             * Operation
+             * @description 这个接口在 OpenAPI 里的定义
+             */
+            operation: {
+                [key: string]: unknown;
+            };
+            /** Path */
+            path: string;
+            /**
+             * Schemas
+             * @description 定义里引用到的模型
+             */
+            schemas: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /** OperationIndex */
+        OperationIndex: {
+            /** Effects */
+            effects: {
+                [key: string]: string;
+            };
+            /** Groups */
+            groups: {
+                [key: string]: string;
+            };
+            /**
+             * Guide
+             * @description 调用说明：认证、常用流程、排队与重试、出错
+             */
+            guide: string;
+            /** Items */
+            items: components["schemas"]["Operation"][];
+            /**
+             * Scope
+             * @description 当前凭据的档位，用密码登录时是 login
+             * @enum {string}
+             */
+            scope: "read" | "operate" | "full" | "login";
+        } & {
+            [key: string]: unknown;
+        };
         /**
          * OrganizeProgress
          * @description H75：分开报告下载、等待整理、识别分集、可选字幕和可入库进度及整理资源占用。
@@ -6612,6 +6834,11 @@ export interface components {
         PlanTask: {
             /** @description 排队的入库确认执行完的结果 */
             applied?: components["schemas"]["PlanApplied"] | null;
+            /**
+             * Code
+             * @description 失败的原因代码，例如 PLAN_STALE
+             */
+            code?: string | null;
             /** Created */
             created: number;
             /**
@@ -11252,7 +11479,7 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    activity_api_activity_get: {
+    list_activity: {
         parameters: {
             query?: {
                 before?: number | null;
@@ -11284,7 +11511,7 @@ export interface operations {
             };
         };
     };
-    upload_artwork_api_artwork_custom_post: {
+    upload_artwork: {
         parameters: {
             query?: never;
             header?: never;
@@ -11324,7 +11551,7 @@ export interface operations {
             };
         };
     };
-    custom_artwork_api_artwork_custom__name__get: {
+    get_custom_artwork: {
         parameters: {
             query?: never;
             header?: never;
@@ -11355,7 +11582,7 @@ export interface operations {
             };
         };
     };
-    login_api_auth_login_post: {
+    login: {
         parameters: {
             query?: never;
             header?: never;
@@ -11384,7 +11611,7 @@ export interface operations {
             };
         };
     };
-    logout_api_auth_logout_post: {
+    logout: {
         parameters: {
             query?: never;
             header?: never;
@@ -11413,7 +11640,7 @@ export interface operations {
             };
         };
     };
-    change_password_api_auth_password_post: {
+    change_password: {
         parameters: {
             query?: never;
             header?: never;
@@ -11442,7 +11669,7 @@ export interface operations {
             };
         };
     };
-    session_api_auth_session_get: {
+    get_session: {
         parameters: {
             query?: never;
             header?: never;
@@ -11471,7 +11698,100 @@ export interface operations {
             };
         };
     };
-    login_wallpapers_api_auth_wallpapers_get: {
+    list_tokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessTokenList"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    create_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccessTokenCreate"];
+            };
+        };
+        responses: {
+            /** @description 令牌明文只在这里返回一次 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessTokenCreated"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    revoke_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ident: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_login_wallpapers: {
         parameters: {
             query?: never;
             header?: never;
@@ -11500,7 +11820,7 @@ export interface operations {
             };
         };
     };
-    connection_api_baidu_connection_get: {
+    get_baidu_connection: {
         parameters: {
             query?: never;
             header?: never;
@@ -11529,7 +11849,7 @@ export interface operations {
             };
         };
     };
-    connect_api_baidu_connection_put: {
+    save_baidu_connection: {
         parameters: {
             query?: never;
             header?: never;
@@ -11562,7 +11882,7 @@ export interface operations {
             };
         };
     };
-    disconnect_api_baidu_connection_delete: {
+    disconnect_baidu: {
         parameters: {
             query?: never;
             header?: never;
@@ -11591,7 +11911,7 @@ export interface operations {
             };
         };
     };
-    probe_connection_api_baidu_connection_test_post: {
+    test_baidu_connection: {
         parameters: {
             query?: never;
             header?: never;
@@ -11624,7 +11944,7 @@ export interface operations {
             };
         };
     };
-    current_api_bangumi_status_get: {
+    get_bangumi_status: {
         parameters: {
             query?: never;
             header?: never;
@@ -11653,7 +11973,7 @@ export interface operations {
             };
         };
     };
-    sync_now_api_bangumi_sync_post: {
+    sync_bangumi: {
         parameters: {
             query?: never;
             header?: never;
@@ -11682,7 +12002,7 @@ export interface operations {
             };
         };
     };
-    status_api_catalog_refresh_get: {
+    get_catalog_refresh: {
         parameters: {
             query?: never;
             header?: never;
@@ -11711,7 +12031,7 @@ export interface operations {
             };
         };
     };
-    configure_api_catalog_refresh_put: {
+    set_catalog_refresh_interval: {
         parameters: {
             query?: never;
             header?: never;
@@ -11744,7 +12064,7 @@ export interface operations {
             };
         };
     };
-    refresh_api_catalog_refresh_post: {
+    refresh_catalog: {
         parameters: {
             query?: never;
             header?: never;
@@ -11773,7 +12093,7 @@ export interface operations {
             };
         };
     };
-    cloud_boost_many_api_cloud_boost_post: {
+    boost_collections: {
         parameters: {
             query?: never;
             header?: never;
@@ -11806,9 +12126,12 @@ export interface operations {
             };
         };
     };
-    collections_api_collections_get: {
+    list_collections: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 只返回这些字段，逗号分隔，用点号取下一层，例如 id,state,report.issues；列表按每一项取。不填返回全部 */
+                fields?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -11835,7 +12158,7 @@ export interface operations {
             };
         };
     };
-    create_collection_api_collections_post: {
+    create_collection: {
         parameters: {
             query?: never;
             header?: never;
@@ -11868,7 +12191,7 @@ export interface operations {
             };
         };
     };
-    collection_scopes_api_collections_scopes_get: {
+    find_collections_for_work: {
         parameters: {
             query: {
                 provider: string;
@@ -11902,9 +12225,12 @@ export interface operations {
             };
         };
     };
-    detail_api_collections__cid__get: {
+    get_collection: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 只返回这些字段，逗号分隔，用点号取下一层，例如 id,state,report.issues；列表按每一项取。不填返回全部 */
+                fields?: string | null;
+            };
             header?: never;
             path: {
                 cid: string;
@@ -11933,7 +12259,7 @@ export interface operations {
             };
         };
     };
-    delete_download_api_collections__cid__delete: {
+    delete_collection: {
         parameters: {
             query?: never;
             header?: never;
@@ -11964,7 +12290,7 @@ export interface operations {
             };
         };
     };
-    archive_options_api_collections__cid__archive_scope_get: {
+    get_archive_scope: {
         parameters: {
             query?: never;
             header?: never;
@@ -11995,7 +12321,7 @@ export interface operations {
             };
         };
     };
-    expand_archive_api_collections__cid__archive_scope_post: {
+    expand_archive_scope: {
         parameters: {
             query?: never;
             header?: never;
@@ -12030,7 +12356,7 @@ export interface operations {
             };
         };
     };
-    audio_track_languages_api_collections__cid__audio_tracks_get: {
+    list_audio_tracks: {
         parameters: {
             query: {
                 key: string;
@@ -12063,7 +12389,7 @@ export interface operations {
             };
         };
     };
-    audio_track_clip_api_collections__cid__audio_tracks_clip_get: {
+    get_audio_clip: {
         parameters: {
             query: {
                 key: string;
@@ -12098,7 +12424,7 @@ export interface operations {
             };
         };
     };
-    audio_track_note_api_collections__cid__audio_tracks_note_post: {
+    annotate_audio_track: {
         parameters: {
             query?: never;
             header?: never;
@@ -12133,7 +12459,7 @@ export interface operations {
             };
         };
     };
-    status_api_collections__cid__baidu_get: {
+    list_baidu_jobs: {
         parameters: {
             query?: never;
             header?: never;
@@ -12164,7 +12490,7 @@ export interface operations {
             };
         };
     };
-    start_api_collections__cid__baidu_post: {
+    create_baidu_job: {
         parameters: {
             query?: never;
             header?: never;
@@ -12199,7 +12525,7 @@ export interface operations {
             };
         };
     };
-    browse_api_collections__cid__baidu_files_get: {
+    list_baidu_files: {
         parameters: {
             query?: {
                 path?: string;
@@ -12232,7 +12558,7 @@ export interface operations {
             };
         };
     };
-    stop_api_collections__cid__baidu__ident__delete: {
+    stop_baidu_job: {
         parameters: {
             query?: never;
             header?: never;
@@ -12264,7 +12590,7 @@ export interface operations {
             };
         };
     };
-    preview_api_collections__cid__baidu__ident__preview_post: {
+    preview_baidu_subtitles: {
         parameters: {
             query?: never;
             header?: never;
@@ -12300,7 +12626,7 @@ export interface operations {
             };
         };
     };
-    cancel_api_collections__cid__cancel_post: {
+    cancel_collection: {
         parameters: {
             query?: never;
             header?: never;
@@ -12331,7 +12657,7 @@ export interface operations {
             };
         };
     };
-    compare_order_api_collections__cid__compare_order_post: {
+    compare_episode_order: {
         parameters: {
             query?: never;
             header?: never;
@@ -12366,7 +12692,7 @@ export interface operations {
             };
         };
     };
-    conflicts_api_collections__cid__conflicts_get: {
+    list_conflicts: {
         parameters: {
             query?: {
                 key?: string | null;
@@ -12399,7 +12725,7 @@ export interface operations {
             };
         };
     };
-    duplicates_api_collections__cid__duplicates_get: {
+    list_duplicates: {
         parameters: {
             query?: never;
             header?: never;
@@ -12430,7 +12756,7 @@ export interface operations {
             };
         };
     };
-    edition_compare_get_api_collections__cid__edition_compare_get: {
+    compare_edition: {
         parameters: {
             query?: {
                 transfer_id?: string | null;
@@ -12464,7 +12790,7 @@ export interface operations {
             };
         };
     };
-    edition_compare_post_api_collections__cid__edition_compare_post: {
+    compare_edition_manifest: {
         parameters: {
             query?: never;
             header?: never;
@@ -12499,7 +12825,7 @@ export interface operations {
             };
         };
     };
-    episode_relink_overview_api_collections__cid__episodes__key__relink_get: {
+    list_relink_candidates: {
         parameters: {
             query?: never;
             header?: never;
@@ -12531,7 +12857,7 @@ export interface operations {
             };
         };
     };
-    episode_relink_apply_api_collections__cid__episodes__key__relink_post: {
+    relink_episode: {
         parameters: {
             query?: never;
             header?: never;
@@ -12567,7 +12893,7 @@ export interface operations {
             };
         };
     };
-    other_films_api_collections__cid__films_get: {
+    list_other_films: {
         parameters: {
             query?: never;
             header?: never;
@@ -12598,7 +12924,7 @@ export interface operations {
             };
         };
     };
-    share_film_api_collections__cid__films_post: {
+    share_film: {
         parameters: {
             query?: never;
             header?: never;
@@ -12633,7 +12959,7 @@ export interface operations {
             };
         };
     };
-    issues_api_collections__cid__issues_get: {
+    list_issues: {
         parameters: {
             query?: never;
             header?: never;
@@ -12664,7 +12990,7 @@ export interface operations {
             };
         };
     };
-    media_check_api_collections__cid__media_check_post: {
+    check_media: {
         parameters: {
             query?: never;
             header?: never;
@@ -12699,7 +13025,7 @@ export interface operations {
             };
         };
     };
-    media_review_overview_api_collections__cid__media_review_get: {
+    get_media_review: {
         parameters: {
             query?: never;
             header?: never;
@@ -12730,7 +13056,7 @@ export interface operations {
             };
         };
     };
-    confirm_merged_volumes_api_collections__cid__media_review_volumes_post: {
+    confirm_merged_volumes: {
         parameters: {
             query?: never;
             header?: never;
@@ -12765,7 +13091,7 @@ export interface operations {
             };
         };
     };
-    pause_download_api_collections__cid__pause_post: {
+    pause_collection: {
         parameters: {
             query?: never;
             header?: never;
@@ -12796,9 +13122,12 @@ export interface operations {
             };
         };
     };
-    preview_api_collections__cid__plans_post: {
+    create_plan: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 只返回这些字段，逗号分隔，用点号取下一层，例如 id,state,report.issues；列表按每一项取。不填返回全部 */
+                fields?: string | null;
+            };
             header?: never;
             path: {
                 cid: string;
@@ -12836,7 +13165,7 @@ export interface operations {
             };
         };
     };
-    preview_task_api_collections__cid__plans__task__get: {
+    get_plan_task: {
         parameters: {
             query?: never;
             header?: never;
@@ -12868,7 +13197,7 @@ export interface operations {
             };
         };
     };
-    refresh_collection_api_collections__cid__refresh_post: {
+    refresh_collection: {
         parameters: {
             query?: never;
             header?: never;
@@ -12899,7 +13228,7 @@ export interface operations {
             };
         };
     };
-    resume_download_api_collections__cid__resume_post: {
+    resume_collection: {
         parameters: {
             query?: never;
             header?: never;
@@ -12930,7 +13259,7 @@ export interface operations {
             };
         };
     };
-    retry_api_collections__cid__retry_post: {
+    retry_collection: {
         parameters: {
             query?: never;
             header?: never;
@@ -12961,7 +13290,7 @@ export interface operations {
             };
         };
     };
-    create_search_api_collections__cid__searches_post: {
+    create_search: {
         parameters: {
             query?: never;
             header?: never;
@@ -12996,7 +13325,7 @@ export interface operations {
             };
         };
     };
-    get_collection_subscription_api_collections__cid__subscription_get: {
+    get_subscription: {
         parameters: {
             query?: never;
             header?: never;
@@ -13027,7 +13356,7 @@ export interface operations {
             };
         };
     };
-    update_collection_subscription_api_collections__cid__subscription_put: {
+    update_subscription: {
         parameters: {
             query?: never;
             header?: never;
@@ -13062,7 +13391,7 @@ export interface operations {
             };
         };
     };
-    remove_collection_subscription_api_collections__cid__subscription_delete: {
+    delete_subscription: {
         parameters: {
             query?: never;
             header?: never;
@@ -13093,7 +13422,7 @@ export interface operations {
             };
         };
     };
-    poll_one_subscription_api_collections__cid__subscription_poll_post: {
+    poll_subscription: {
         parameters: {
             query?: never;
             header?: never;
@@ -13124,7 +13453,7 @@ export interface operations {
             };
         };
     };
-    subtitles_api_collections__cid__subtitle_inputs_post: {
+    add_subtitle: {
         parameters: {
             query?: never;
             header?: never;
@@ -13186,7 +13515,7 @@ export interface operations {
             };
         };
     };
-    subtitle_only_overview_api_collections__cid__subtitle_only_get: {
+    list_subtitle_only_targets: {
         parameters: {
             query?: never;
             header?: never;
@@ -13217,7 +13546,7 @@ export interface operations {
             };
         };
     };
-    subtitle_only_apply_api_collections__cid__subtitle_only_post: {
+    write_subtitle: {
         parameters: {
             query?: never;
             header?: never;
@@ -13301,7 +13630,7 @@ export interface operations {
             };
         };
     };
-    subtitle_export_api_collections__cid__subtitle_only_export_post: {
+    export_embedded_subtitle: {
         parameters: {
             query?: never;
             header?: never;
@@ -13336,7 +13665,7 @@ export interface operations {
             };
         };
     };
-    movie_part_subtitles_api_collections__cid__subtitle_only_parts_post: {
+    write_movie_part_subtitles: {
         parameters: {
             query?: never;
             header?: never;
@@ -13371,7 +13700,7 @@ export interface operations {
             };
         };
     };
-    subtitle_repair_api_collections__cid__subtitle_only_repair_post: {
+    repair_subtitle: {
         parameters: {
             query?: never;
             header?: never;
@@ -13406,7 +13735,7 @@ export interface operations {
             };
         };
     };
-    packages_api_collections__cid__subtitle_packs_get: {
+    search_subtitle_packs: {
         parameters: {
             query?: {
                 source?: string;
@@ -13442,7 +13771,7 @@ export interface operations {
             };
         };
     };
-    find_now_api_collections__cid__subtitle_packs_auto_post: {
+    autofill_subtitles: {
         parameters: {
             query?: never;
             header?: never;
@@ -13473,7 +13802,7 @@ export interface operations {
             };
         };
     };
-    confirm_api_collections__cid__subtitle_packs_confirm_post: {
+    confirm_subtitle_pack: {
         parameters: {
             query?: never;
             header?: never;
@@ -13508,7 +13837,7 @@ export interface operations {
             };
         };
     };
-    opening_api_collections__cid__subtitle_packs_opening_get: {
+    compare_subtitle_opening: {
         parameters: {
             query: {
                 key: string;
@@ -13543,7 +13872,7 @@ export interface operations {
             };
         };
     };
-    current_preview_api_collections__cid__subtitle_packs_preview_get: {
+    get_subtitle_pack_preview: {
         parameters: {
             query?: never;
             header?: never;
@@ -13574,7 +13903,7 @@ export interface operations {
             };
         };
     };
-    preview_api_collections__cid__subtitle_packs_preview_post: {
+    create_subtitle_pack_preview: {
         parameters: {
             query?: never;
             header?: never;
@@ -13646,7 +13975,7 @@ export interface operations {
             };
         };
     };
-    subtitle_timing_preview_api_collections__cid__subtitle_timing_get: {
+    preview_subtitle_timing: {
         parameters: {
             query: {
                 key: string;
@@ -13681,7 +14010,7 @@ export interface operations {
             };
         };
     };
-    subtitle_timing_apply_api_collections__cid__subtitle_timing_post: {
+    apply_subtitle_timing: {
         parameters: {
             query?: never;
             header?: never;
@@ -13716,7 +14045,7 @@ export interface operations {
             };
         };
     };
-    subtitle_timing_frame_api_collections__cid__subtitle_timing_frame_get: {
+    get_video_frame: {
         parameters: {
             query: {
                 key: string;
@@ -13750,7 +14079,7 @@ export interface operations {
             };
         };
     };
-    subtitle_candidate_preview_api_collections__cid__subtitles__candidate_id__preview_get: {
+    preview_subtitle: {
         parameters: {
             query?: never;
             header?: never;
@@ -13782,7 +14111,7 @@ export interface operations {
             };
         };
     };
-    show_transfers_api_collections__cid__transfers_get: {
+    list_transfers: {
         parameters: {
             query?: never;
             header?: never;
@@ -13813,10 +14142,13 @@ export interface operations {
             };
         };
     };
-    create_transfer_api_collections__cid__transfers_post: {
+    create_transfer: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 同一次下载重试时用同一个值，不会重复提交 */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 cid: string;
             };
@@ -13848,7 +14180,7 @@ export interface operations {
             };
         };
     };
-    boost_transfers_api_collections__cid__transfers_boost_post: {
+    boost_transfers: {
         parameters: {
             query?: never;
             header?: never;
@@ -13883,7 +14215,7 @@ export interface operations {
             };
         };
     };
-    inspect_transfer_api_collections__cid__transfers_inspect_post: {
+    inspect_transfer: {
         parameters: {
             query?: never;
             header?: never;
@@ -13918,7 +14250,7 @@ export interface operations {
             };
         };
     };
-    remove_transfers_api_collections__cid__transfers_remove_post: {
+    remove_transfers: {
         parameters: {
             query?: never;
             header?: never;
@@ -13953,7 +14285,7 @@ export interface operations {
             };
         };
     };
-    remove_transfer_api_collections__cid__transfers__tid__delete: {
+    remove_transfer: {
         parameters: {
             query?: never;
             header?: never;
@@ -13985,7 +14317,7 @@ export interface operations {
             };
         };
     };
-    confirm_season_manifest_api_collections__cid__transfers__tid__confirm_season_post: {
+    confirm_season_pack: {
         parameters: {
             query?: never;
             header?: never;
@@ -14021,7 +14353,7 @@ export interface operations {
             };
         };
     };
-    fetch_manifest_api_collections__cid__transfers__tid__manifest_post: {
+    fetch_transfer_manifest: {
         parameters: {
             query?: never;
             header?: never;
@@ -14057,7 +14389,7 @@ export interface operations {
             };
         };
     };
-    cloud_action_api_collections__cid__transfers__tid__openlist_post: {
+    control_cloud_transfer: {
         parameters: {
             query?: never;
             header?: never;
@@ -14093,7 +14425,7 @@ export interface operations {
             };
         };
     };
-    manual_reconcile_api_collections__cid__transfers__tid__reconcile_post: {
+    reconcile_transfer: {
         parameters: {
             query?: never;
             header?: never;
@@ -14129,7 +14461,7 @@ export interface operations {
             };
         };
     };
-    preview_transfer_removal_api_collections__cid__transfers__tid__removal_preview_get: {
+    preview_transfer_removal: {
         parameters: {
             query?: never;
             header?: never;
@@ -14161,7 +14493,7 @@ export interface operations {
             };
         };
     };
-    configure_api_collections__cid__upgrade_put: {
+    set_collection_upgrade: {
         parameters: {
             query?: never;
             header?: never;
@@ -14196,7 +14528,7 @@ export interface operations {
             };
         };
     };
-    check_now_api_collections__cid__upgrade_check_post: {
+    check_collection_upgrade: {
         parameters: {
             query?: never;
             header?: never;
@@ -14227,7 +14559,7 @@ export interface operations {
             };
         };
     };
-    demo_tracking_advance_api_demo_tracking_advance_post: {
+    advance_demo_tracking: {
         parameters: {
             query?: never;
             header?: never;
@@ -14260,7 +14592,7 @@ export interface operations {
             };
         };
     };
-    catalog_api_discovery_get: {
+    list_discovery: {
         parameters: {
             query?: {
                 year?: number | null;
@@ -14306,7 +14638,7 @@ export interface operations {
             };
         };
     };
-    airing_api_discovery_airing_get: {
+    list_airing: {
         parameters: {
             query?: {
                 types?: string;
@@ -14350,7 +14682,7 @@ export interface operations {
             };
         };
     };
-    detail_api_discovery__subject_id__get: {
+    get_subject: {
         parameters: {
             query?: never;
             header?: never;
@@ -14381,7 +14713,7 @@ export interface operations {
             };
         };
     };
-    set_favorite_api_discovery__subject_id__favorite_put: {
+    set_favorite: {
         parameters: {
             query?: never;
             header?: never;
@@ -14416,7 +14748,7 @@ export interface operations {
             };
         };
     };
-    matches_api_discovery__subject_id__matches_get: {
+    list_subject_matches: {
         parameters: {
             query?: {
                 provider?: string;
@@ -14453,7 +14785,7 @@ export interface operations {
             };
         };
     };
-    decision_api_discovery__subject_id__matches_put: {
+    decide_subject_match: {
         parameters: {
             query?: never;
             header?: never;
@@ -14488,7 +14820,7 @@ export interface operations {
             };
         };
     };
-    set_source_tier_api_discovery__subject_id__source_tier_put: {
+    set_source_tier: {
         parameters: {
             query?: never;
             header?: never;
@@ -14523,7 +14855,7 @@ export interface operations {
             };
         };
     };
-    health_api_health_get: {
+    get_health: {
         parameters: {
             query?: never;
             header?: never;
@@ -14552,7 +14884,7 @@ export interface operations {
             };
         };
     };
-    resolve_api_issues__issue_id__resolve_post: {
+    resolve_issue: {
         parameters: {
             query?: never;
             header?: never;
@@ -14587,7 +14919,7 @@ export interface operations {
             };
         };
     };
-    openlist_status_api_openlist_get: {
+    get_openlist: {
         parameters: {
             query?: never;
             header?: never;
@@ -14616,7 +14948,7 @@ export interface operations {
             };
         };
     };
-    save_openlist_api_openlist_put: {
+    save_openlist: {
         parameters: {
             query?: never;
             header?: never;
@@ -14649,7 +14981,7 @@ export interface operations {
             };
         };
     };
-    disconnect_openlist_api_openlist_delete: {
+    disconnect_openlist: {
         parameters: {
             query?: never;
             header?: never;
@@ -14678,7 +15010,7 @@ export interface operations {
             };
         };
     };
-    test_openlist_api_openlist_test_post: {
+    test_openlist: {
         parameters: {
             query?: never;
             header?: never;
@@ -14711,7 +15043,75 @@ export interface operations {
             };
         };
     };
-    apply_api_plans__pid__apply_post: {
+    list_operations: {
+        parameters: {
+            query?: {
+                /** @description 只列出这个分组 */
+                group?: ("system" | "auth" | "settings" | "update" | "catalog" | "collections" | "search" | "transfers" | "library" | "subtitles" | "tracking" | "upgrade" | "plex" | "cloud") | null;
+                /** @description 只列出这种影响程度 */
+                effect?: ("read" | "write" | "destructive") | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationIndex"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_operation: {
+        parameters: {
+            query?: {
+                /** @description 是否带上响应的结构，有些很长 */
+                response?: boolean;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationDetail"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    apply_plan: {
         parameters: {
             query?: never;
             header?: never;
@@ -14746,7 +15146,7 @@ export interface operations {
             };
         };
     };
-    overview_api_plex_import_get: {
+    list_plex_import: {
         parameters: {
             query?: {
                 page?: number;
@@ -14782,7 +15182,7 @@ export interface operations {
             };
         };
     };
-    start_api_plex_import_post: {
+    start_plex_import: {
         parameters: {
             query?: never;
             header?: never;
@@ -14815,7 +15215,7 @@ export interface operations {
             };
         };
     };
-    job_api_plex_import_job_get: {
+    get_plex_import_job: {
         parameters: {
             query?: never;
             header?: never;
@@ -14844,7 +15244,7 @@ export interface operations {
             };
         };
     };
-    other_videos_overview_api_plex_import_other_videos_get: {
+    scan_other_videos: {
         parameters: {
             query: {
                 unit_id: string;
@@ -14875,7 +15275,7 @@ export interface operations {
             };
         };
     };
-    other_videos_cancel_api_plex_import_other_videos_delete: {
+    cancel_other_videos_scan: {
         parameters: {
             query: {
                 unit_id: string;
@@ -14906,7 +15306,7 @@ export interface operations {
             };
         };
     };
-    other_videos_apply_api_plex_import_other_videos_apply_post: {
+    apply_other_videos: {
         parameters: {
             query?: never;
             header?: never;
@@ -14939,7 +15339,7 @@ export interface operations {
             };
         };
     };
-    other_videos_preview_api_plex_import_other_videos_preview_post: {
+    preview_other_videos: {
         parameters: {
             query?: never;
             header?: never;
@@ -14972,7 +15372,7 @@ export interface operations {
             };
         };
     };
-    pairing_overview_api_plex_import_pairing_get: {
+    get_pairing: {
         parameters: {
             query: {
                 unit_id: string;
@@ -15003,7 +15403,7 @@ export interface operations {
             };
         };
     };
-    pairing_apply_api_plex_import_pairing_apply_post: {
+    apply_pairing: {
         parameters: {
             query?: never;
             header?: never;
@@ -15036,7 +15436,7 @@ export interface operations {
             };
         };
     };
-    pairing_preview_api_plex_import_pairing_preview_post: {
+    preview_pairing: {
         parameters: {
             query?: never;
             header?: never;
@@ -15069,7 +15469,7 @@ export interface operations {
             };
         };
     };
-    pairing_undo_api_plex_import_pairing_undo_post: {
+    undo_pairing: {
         parameters: {
             query?: never;
             header?: never;
@@ -15102,7 +15502,7 @@ export interface operations {
             };
         };
     };
-    refresh_overview_api_plex_import_refresh_post: {
+    refresh_plex_import: {
         parameters: {
             query?: never;
             header?: never;
@@ -15131,7 +15531,7 @@ export interface operations {
             };
         };
     };
-    season_remap_apply_api_plex_import_season_remap_apply_post: {
+    apply_season_remap: {
         parameters: {
             query?: never;
             header?: never;
@@ -15164,7 +15564,7 @@ export interface operations {
             };
         };
     };
-    season_remap_preview_api_plex_import_season_remap_preview_post: {
+    preview_season_remap: {
         parameters: {
             query?: never;
             header?: never;
@@ -15197,7 +15597,7 @@ export interface operations {
             };
         };
     };
-    current_api_plex_status_get: {
+    get_plex_status: {
         parameters: {
             query?: never;
             header?: never;
@@ -15226,7 +15626,7 @@ export interface operations {
             };
         };
     };
-    resync_api_plex_sync_post: {
+    sync_plex: {
         parameters: {
             query?: never;
             header?: never;
@@ -15255,7 +15655,7 @@ export interface operations {
             };
         };
     };
-    webhook_info_api_plex_webhook_get: {
+    get_plex_webhook: {
         parameters: {
             query?: never;
             header?: never;
@@ -15284,7 +15684,7 @@ export interface operations {
             };
         };
     };
-    webhook_rotate_api_plex_webhook_rotate_post: {
+    rotate_plex_webhook: {
         parameters: {
             query?: never;
             header?: never;
@@ -15313,7 +15713,7 @@ export interface operations {
             };
         };
     };
-    webhook_api_plex_webhook__secret__post: {
+    receive_plex_webhook: {
         parameters: {
             query?: never;
             header?: never;
@@ -15344,7 +15744,7 @@ export interface operations {
             };
         };
     };
-    show_search_api_searches__sid__get: {
+    get_search: {
         parameters: {
             query?: never;
             header?: never;
@@ -15375,7 +15775,7 @@ export interface operations {
             };
         };
     };
-    more_results_api_searches__sid__more_post: {
+    load_more_results: {
         parameters: {
             query?: never;
             header?: never;
@@ -15410,7 +15810,7 @@ export interface operations {
             };
         };
     };
-    download_web_api_searches__sid__web_download_post: {
+    download_web_release: {
         parameters: {
             query?: never;
             header?: never;
@@ -15445,7 +15845,7 @@ export interface operations {
             };
         };
     };
-    settings_api_settings_get: {
+    get_settings: {
         parameters: {
             query?: never;
             header?: never;
@@ -15474,7 +15874,7 @@ export interface operations {
             };
         };
     };
-    configure_api_settings_put: {
+    update_settings: {
         parameters: {
             query?: never;
             header?: never;
@@ -15507,7 +15907,7 @@ export interface operations {
             };
         };
     };
-    naming_preview_api_settings_naming_preview_post: {
+    preview_naming: {
         parameters: {
             query?: never;
             header?: never;
@@ -15540,7 +15940,7 @@ export interface operations {
             };
         };
     };
-    test_config_api_settings_test_post: {
+    test_connection: {
         parameters: {
             query?: never;
             header?: never;
@@ -15573,7 +15973,7 @@ export interface operations {
             };
         };
     };
-    test_sites_api_settings_test_sites_post: {
+    test_sites: {
         parameters: {
             query?: never;
             header?: never;
@@ -15606,7 +16006,7 @@ export interface operations {
             };
         };
     };
-    source_cleanup_api_source_cleanup_post: {
+    run_source_cleanup: {
         parameters: {
             query?: never;
             header?: never;
@@ -15639,7 +16039,7 @@ export interface operations {
             };
         };
     };
-    source_cleanup_preview_api_source_cleanup_preview_post: {
+    preview_source_cleanup: {
         parameters: {
             query?: never;
             header?: never;
@@ -15672,7 +16072,7 @@ export interface operations {
             };
         };
     };
-    home_spotlight_api_spotlight_get: {
+    get_spotlight: {
         parameters: {
             query?: never;
             header?: never;
@@ -15701,7 +16101,7 @@ export interface operations {
             };
         };
     };
-    create_subscription_api_subscriptions_post: {
+    create_subscription: {
         parameters: {
             query?: never;
             header?: never;
@@ -15734,7 +16134,7 @@ export interface operations {
             };
         };
     };
-    subscription_preview_api_subscriptions_preview_post: {
+    preview_subscription: {
         parameters: {
             query?: never;
             header?: never;
@@ -15767,7 +16167,7 @@ export interface operations {
             };
         };
     };
-    tracking_badges_api_tracking_badges_get: {
+    get_badges: {
         parameters: {
             query?: never;
             header?: never;
@@ -15796,7 +16196,7 @@ export interface operations {
             };
         };
     };
-    tracking_dashboard_api_tracking_dashboard_get: {
+    get_tracking_dashboard: {
         parameters: {
             query?: never;
             header?: never;
@@ -15825,7 +16225,7 @@ export interface operations {
             };
         };
     };
-    mikan_search_api_tracking_mikan_search_get: {
+    search_mikan: {
         parameters: {
             query?: {
                 q?: string;
@@ -15856,7 +16256,7 @@ export interface operations {
             };
         };
     };
-    mikan_subgroups_api_tracking_mikan__bangumi_id__subgroups_get: {
+    list_mikan_subgroups: {
         parameters: {
             query?: never;
             header?: never;
@@ -15887,7 +16287,7 @@ export interface operations {
             };
         };
     };
-    mikan_subgroup_releases_api_tracking_mikan__bangumi_id__subgroups__subgroup_id__get: {
+    list_mikan_releases: {
         parameters: {
             query?: never;
             header?: never;
@@ -15919,7 +16319,7 @@ export interface operations {
             };
         };
     };
-    poll_all_subscriptions_api_tracking_poll_all_post: {
+    poll_all_subscriptions: {
         parameters: {
             query?: never;
             header?: never;
@@ -15948,7 +16348,7 @@ export interface operations {
             };
         };
     };
-    tracking_season_end_api_tracking_season_end_get: {
+    get_season_end: {
         parameters: {
             query?: never;
             header?: never;
@@ -15977,7 +16377,7 @@ export interface operations {
             };
         };
     };
-    u2_status_api_u2_get: {
+    get_u2: {
         parameters: {
             query?: never;
             header?: never;
@@ -16006,7 +16406,7 @@ export interface operations {
             };
         };
     };
-    connect_u2_api_u2_put: {
+    connect_u2: {
         parameters: {
             query?: never;
             header?: never;
@@ -16039,7 +16439,7 @@ export interface operations {
             };
         };
     };
-    disconnect_u2_api_u2_delete: {
+    disconnect_u2: {
         parameters: {
             query?: never;
             header?: never;
@@ -16068,7 +16468,7 @@ export interface operations {
             };
         };
     };
-    u2_captcha_api_u2_captcha_post: {
+    get_u2_captcha: {
         parameters: {
             query?: never;
             header?: never;
@@ -16097,7 +16497,7 @@ export interface operations {
             };
         };
     };
-    test_u2_api_u2_test_post: {
+    test_u2: {
         parameters: {
             query?: never;
             header?: never;
@@ -16126,7 +16526,7 @@ export interface operations {
             };
         };
     };
-    update_status_api_updates_get: {
+    get_update_status: {
         parameters: {
             query?: never;
             header?: never;
@@ -16155,7 +16555,7 @@ export interface operations {
             };
         };
     };
-    cancel_update_api_updates_cancel_post: {
+    cancel_update: {
         parameters: {
             query?: never;
             header?: never;
@@ -16184,7 +16584,7 @@ export interface operations {
             };
         };
     };
-    check_updates_api_updates_check_post: {
+    check_updates: {
         parameters: {
             query?: never;
             header?: never;
@@ -16213,7 +16613,7 @@ export interface operations {
             };
         };
     };
-    install_update_api_updates_install_post: {
+    install_update: {
         parameters: {
             query?: never;
             header?: never;
@@ -16246,7 +16646,7 @@ export interface operations {
             };
         };
     };
-    overview_api_upgrade_get: {
+    get_upgrade_overview: {
         parameters: {
             query?: never;
             header?: never;
@@ -16275,7 +16675,7 @@ export interface operations {
             };
         };
     };
-    scan_all_api_upgrade_scan_post: {
+    scan_upgrades: {
         parameters: {
             query?: never;
             header?: never;
@@ -16304,7 +16704,7 @@ export interface operations {
             };
         };
     };
-    search_before_download_api_work_searches_post: {
+    create_work_search: {
         parameters: {
             query?: never;
             header?: never;
@@ -16337,10 +16737,13 @@ export interface operations {
             };
         };
     };
-    download_from_work_api_work_searches__sid__download_post: {
+    download_from_work_search: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 同一次下载重试时用同一个值，不会重复提交 */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 sid: string;
             };
@@ -16372,7 +16775,7 @@ export interface operations {
             };
         };
     };
-    import_from_work_api_work_transfers_post: {
+    import_work_transfer: {
         parameters: {
             query?: never;
             header?: never;
@@ -16405,7 +16808,7 @@ export interface operations {
             };
         };
     };
-    inspect_from_work_api_work_transfers_inspect_post: {
+    inspect_work_transfer: {
         parameters: {
             query?: never;
             header?: never;
@@ -16438,7 +16841,7 @@ export interface operations {
             };
         };
     };
-    works_api_works_get: {
+    search_works: {
         parameters: {
             query?: {
                 q?: string;
@@ -16473,7 +16876,7 @@ export interface operations {
             };
         };
     };
-    work_artwork_api_works__provider___kind___source_id__artwork_get: {
+    get_work_artwork: {
         parameters: {
             query?: {
                 detail?: boolean;
@@ -16510,7 +16913,7 @@ export interface operations {
             };
         };
     };
-    choose_artwork_api_works__provider___kind___source_id__artwork_put: {
+    set_work_artwork: {
         parameters: {
             query?: {
                 /** @description 只说剧集的这一季（0 是特别篇）；不给就是整部作品 */
@@ -16550,7 +16953,7 @@ export interface operations {
             };
         };
     };
-    work_episode_groups_api_works__provider___kind___source_id__episode_groups_get: {
+    list_episode_groups: {
         parameters: {
             query?: never;
             header?: never;
@@ -16583,7 +16986,7 @@ export interface operations {
             };
         };
     };
-    episodes_api_works__provider___kind___source_id__episodes_get: {
+    list_work_episodes: {
         parameters: {
             query?: {
                 order?: string;

@@ -24,6 +24,7 @@ from ..bd_structure import (
     titles_of,
 )
 from ..orders import follows_broadcast
+from ..schemas.errors import inactive
 from ..storage import dump
 from ..transfers.service import load_assets
 from . import volumes
@@ -603,7 +604,7 @@ def confirm_volumes(library, cid, body):
     with library.guard:
         c = library.collection(cid)
         if c["cancelled"] or c.get("state") != "active":
-            raise HTTPException(409, "请先恢复片单")
+            raise inactive()
         listed = {v["asset_id"] for v in (c.get("report") or {}).get("videos") or ()}
         if not set(chosen) <= listed:
             raise HTTPException(409, "下载文件已变化，请刷新后重新核对")

@@ -5,8 +5,10 @@ detail，这里改成一句指明字段的中文；也不再回显客户端发�
 """
 
 from fastapi import HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..settings_ui import settings_metadata
 
@@ -82,6 +84,29 @@ def summary(errors) -> str:
     """多条错误合成一句，去掉重复，最多列五条。"""
     texts = list(dict.fromkeys(describe(error) for error in errors))
     return "；".join(texts[:5]) or "请求参数有误"
+
+
+class CodedError(HTTPException):
+    """detail 照旧是一句中文，另在响应顶层给出 code，调用方不用靠文字判断原因。"""
+
+    def __init__(self, status_code, code, detail):
+        super().__init__(status_code, detail)
+        self.code = code
+
+
+def inactive(detail="请先恢复片单") -> CodedError:
+    """片单已暂停或停止跟踪，恢复后才能操作。"""
+    return CodedError(409, "INACTIVE", detail)
+
+
+async def http_error(request: Request, exc: StarletteHTTPException):
+    """detail 保持各接口原来的样子；知道原因代码的，统一在顶层再给一份 code。"""
+    response = await http_exception_handler(request, exc)
+    detail = exc.detail
+    code = getattr(exc, "code", None) or (detail.get("code") if isinstance(detail, dict) else None)
+    if not code:
+        return response
+    return JSONResponse({"detail": detail, "code": code}, exc.status_code, headers=exc.headers)
 
 
 class SettingsError(HTTPException):

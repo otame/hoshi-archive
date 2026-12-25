@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from .. import uncounted
+from ..schemas.errors import inactive
 from ..storage import dump
 
 
@@ -189,7 +190,7 @@ class Decisions:
 
         if action in ("leave_out", "restore"):
             if self.collection(cid)["cancelled"]:
-                raise HTTPException(409, "片单已停止跟踪")
+                raise inactive("片单已停止跟踪")
             if action == "leave_out":
                 uncounted.leave_out(self, cid, data.get("key"))
             else:
@@ -198,7 +199,7 @@ class Decisions:
         with self.guard:
             c = self.collection(cid)
             if c["cancelled"]:
-                raise HTTPException(409, "片单已停止跟踪")
+                raise inactive("片单已停止跟踪")
             d = c["decisions"]
             keys = {t["key"] for t in c["targets"]}
             key = data.get("key")

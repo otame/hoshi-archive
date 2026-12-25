@@ -711,3 +711,38 @@ test("整理命名：剧集与电影文件夹格式可选，文件名模板实�
   await page.getByRole("button", { name: "保存设置" }).click();
   await expect(page.getByText("设置已保存")).toBeVisible();
 });
+
+test("账户管理：按档位创建访问令牌，明文只显示一次，撤销前确认", async ({ page }) => {
+  type Item = { id: string; name: string; scope: string; hint: string; created: number; expires: number | null; last_used: null };
+  let items: Item[] = [];
+  await page.route("**/api/auth/session", (route) => route.fulfill({ json: { required: true, authenticated: true } }));
+  await page.route("**/api/auth/tokens", async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { items } });
+    const body = route.request().postDataJSON();
+    expect(body).toEqual({ name: "家里的 Claude", scope: "operate", expires_days: null });
+    const item = { id: "t1", name: body.name, scope: body.scope, hint: "wxyz", created: 1, expires: null, last_used: null };
+    items = [item];
+    await route.fulfill({ json: { token: "hoshi_fictional-wxyz", item } });
+  });
+  await page.route("**/api/auth/tokens/t1", (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    items = [];
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto("/#/settings?section=account&panel=tokens");
+  const card = page.locator("#settings-panel-tokens");
+  await expect(card.getByRole("radio", { name: "只读" })).toBeChecked();
+  await card.getByLabel("令牌名称").fill("家里的 Claude");
+  await card.getByRole("radio", { name: "可操作" }).check();
+  await card.getByLabel("有效期").selectOption({ label: "不过期" });
+  await card.getByRole("button", { name: "创建令牌" }).click();
+  await expect(card.getByLabel("令牌", { exact: true })).toHaveValue("hoshi_fictional-wxyz");
+  await card.getByRole("button", { name: "我已保存" }).click();
+  await expect(card.getByLabel("令牌", { exact: true })).toHaveCount(0);
+  const row = card.getByRole("list", { name: "已有的访问令牌" }).getByRole("listitem");
+  await expect(row).toContainText("家里的 Claude");
+  await expect(row).toContainText("尾号 wxyz · 不过期 · 还没用过");
+  await row.getByRole("button", { name: "撤销 家里的 Claude" }).click();
+  await row.getByRole("button", { name: "确认撤销" }).click();
+  await expect(row).toHaveCount(0);
+});

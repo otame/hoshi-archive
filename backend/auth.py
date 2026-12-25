@@ -15,7 +15,10 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from .access_tokens import AccessTokens, presented
+from .access_tokens import router as token_router
 from .db import change_stamp
+from .operations import required_access
 from .settings_ui import settings_metadata
 
 COOKIE = "hoshi_session"
@@ -313,13 +316,24 @@ async def _plex_webhook(request: Request, path: str) -> bool:
 
 def install_auth(app, store, password, published_bind):
     sessions = AdminSessions(store, password)
-    required = bool(password) or sessions.credential() is not None
+    tokens = app.state.access_tokens = AccessTokens(store)
+    required = app.state.login_required = bool(password) or sessions.credential() is not None
     if published_bind and published_bind not in LOCAL_HOSTS and not required:
         raise ValueError("局域网监听需要设置 ANIMEBD_ADMIN_PASSWORD")
 
     @app.exception_handler(AttemptLimit)
     async def limited(_, exc):
         return exc.response()
+
+    async def token_refused(request, secret):
+        """带了访问令牌就只按令牌判断，不再看 Cookie：令牌的权限可能更小。"""
+        token = await run_in_threadpool(tokens.check, secret)
+        if token is None:
+            return _json({"detail": "访问令牌无效、已过期或已撤销", "code": "TOKEN_INVALID"}, 401)
+        request.state.access_token = token
+        # 和路由用同一个 scope["path"]，两边不会对同一个地址有不同的理解。
+        refusal = tokens.refusal(token, required_access(request.method, request.scope["path"]))
+        return _json(refusal, 403) if refusal else None
 
     @app.middleware("http")
     async def local_access(request: Request, next_handler):
@@ -359,18 +373,21 @@ def install_auth(app, store, password, published_bind):
                 )
             )
             or path in {"/api/auth/session", "/api/auth/login", "/api/auth/logout"}
-            or await run_in_threadpool(sessions.active, request)
         ):
-            try:
-                basic = await run_in_threadpool(sessions.basic, request)
-            except AttemptLimit as exc:
-                return exc.response()
-            if not basic:
-                return _json(
-                    {"detail": "请先登录星轨片库"},
-                    401,
-                    {"X-Hoshi-Auth": "required"},
-                )
+            if secret := presented(request):
+                if refused := await token_refused(request, secret):
+                    return refused
+            elif not await run_in_threadpool(sessions.active, request):
+                try:
+                    basic = await run_in_threadpool(sessions.basic, request)
+                except AttemptLimit as exc:
+                    return exc.response()
+                if not basic:
+                    return _json(
+                        {"detail": "请先登录星轨片库"},
+                        401,
+                        {"X-Hoshi-Auth": "required"},
+                    )
         response = await next_handler(request)
         if required and path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
@@ -378,6 +395,12 @@ def install_auth(app, store, password, published_bind):
 
     @app.get("/api/auth/session")
     def session(request: Request):
+        if required and (secret := presented(request)):
+            token = tokens.check(secret)
+            return _json(
+                {"required": True, "authenticated": token is not None}
+                | ({"scope": token["scope"]} if token else {})
+            )
         return _json(
             {
                 "required": required,
@@ -465,3 +488,5 @@ def install_auth(app, store, password, published_bind):
             samesite="strict",
         )
         return response
+
+    app.include_router(token_router, prefix="/api")

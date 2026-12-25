@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import types
@@ -333,6 +334,83 @@ def test_handlers_keep_their_own_messages(seeded):
     assert page.status_code == 422 and page.json() == {"detail": "页码格式无效"}
     # 没有请求体时照旧按空对象处理。
     assert client.post(f"/api/collections/{cid}/searches").status_code == 200
+
+
+# ---- 供脚本和 agent 调用 ----
+
+
+def test_every_operation_is_catalogued_and_self_contained(seeded):
+    client = seeded.client
+    paths = seeded.app.openapi()["paths"]
+    documented = {
+        f"{method.upper()} {path}": operation["operationId"]
+        for path, methods in paths.items() if path.startswith("/api/")
+        for method, operation in methods.items()
+    }
+    index = client.get("/api/operations").json()
+    check_shape(rs.OperationIndex, index)
+    listed = {f"{item['method']} {item['path']}": item["name"] for item in index["items"]}
+    assert listed == documented, "接口和 backend/operations.py 对不上"
+    # 名称直接用作 agent 的工具名：不能重复，字符和长度也有限制。
+    assert len(set(listed.values())) == len(listed)
+    assert all(re.fullmatch(r"[a-z0-9_]{1,64}", name) for name in listed.values())
+    # 删除接口默认按破坏性处理；例外只有停止任务，它们不删文件和记录。
+    harmless = {i["name"] for i in index["items"] if i["method"] == "DELETE" and i["effect"] != "destructive"}
+    assert harmless == {"cancel_other_videos_scan", "stop_baidu_job"}
+    # 说明里提到的接口都要真实存在。
+    mentioned = set(re.findall(r"\b(?:search|list|get|create|apply|resume|download)_[a-z_]+", index["guide"]))
+    assert mentioned and mentioned <= set(listed.values())
+
+    chosen = client.get("/api/operations", params={"group": "library", "effect": "destructive"}).json()
+    assert {item["name"] for item in chosen["items"]} == {"apply_plan", "resolve_issue"}
+
+    transfer = client.get("/api/operations/create_transfer").json()
+    check_shape(rs.OperationDetail, transfer)
+    assert "TransferSubmit" in transfer["schemas"] and "responses" not in transfer["operation"]
+    assert "Idempotency-Key" in {p["name"] for p in transfer["operation"]["parameters"]}
+    full = client.get("/api/operations/get_collection", params={"response": True}).json()
+    referenced = set(re.findall(r'#/components/schemas/(\w+)', json.dumps(full)))
+    assert "ReportRow" in referenced and referenced == set(full["schemas"])
+    assert client.get("/api/operations/nope").status_code == 404
+
+
+def test_fields_keep_only_what_was_asked_for(seeded):
+    client, address = seeded.client, f"/api/collections/{seeded.archive}"
+    whole = client.get(address).json()
+    assert client.get(address, params={"fields": "id, progress, report.rows.key"}).json() == {
+        "id": whole["id"],
+        "progress": whole["progress"],
+        "report": {"rows": [{"key": row["key"]} for row in whole["report"]["rows"]]},
+    }
+    listed = client.get("/api/collections", params={"fields": "id,state"}).json()
+    assert {tuple(item) for item in listed["items"]} == {("id", "state")}
+    # 只取几项的请求不能顶掉完整列表的缓存。
+    assert "readiness" in client.get("/api/collections").json()["items"][0]
+    plan = client.post(address + "/plans", params={"fields": "id,plan_version"})
+    assert plan.status_code == 200 and set(plan.json()) == {"id", "plan_version"}
+    wrong = client.get(address, params={"fields": "id,staet"})
+    assert wrong.status_code == 422 and wrong.json()["detail"].startswith("没有字段 staet，可用的有")
+    # 问题清单这类深层字段有时没有，省略而不报错。
+    assert client.get(address, params={"fields": "report.nope"}).json() == {"report": {}}
+
+
+def test_conflicts_carry_a_code_next_to_the_message(seeded):
+    client, address = seeded.client, f"/api/collections/{seeded.archive}"
+    plan = client.post(address + "/plans", params={"fields": "id"}).json()
+    stale = client.post(f"/api/plans/{plan['id']}/apply", json={"plan_version": "old"})
+    assert stale.status_code == 409
+    assert stale.json() == {"detail": "计划或集序已变化，请重新预览", "code": "PLAN_STALE"}
+    # 原来就把 code 放在 detail 里的接口保持不变，顶层另给一份。
+    search = client.get("/api/searches/nope")
+    assert search.status_code == 404 and search.json() == {
+        "detail": {"code": "NOT_FOUND", "message": "搜索记录不存在"}, "code": "NOT_FOUND",
+    }
+    assert client.post(address + "/pause").status_code == 200
+    try:
+        paused = client.post(address + "/retry")
+        assert paused.status_code == 409 and paused.json()["code"] == "INACTIVE"
+    finally:
+        assert client.post(address + "/resume").status_code == 200
 
 
 # ---- 422 的中文说明 ----

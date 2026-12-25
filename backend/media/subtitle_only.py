@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from .. import catalog, plex
 from ..catalog.plex_matches import _build_or_get_index
 from ..readiness import _identities
+from ..schemas.errors import inactive
 from ..storage import dump
 from . import movie_parts, pack_review
 from .core import (
@@ -561,7 +562,7 @@ def apply_subtitle_only(
     with library.guard:
         c = library.collection(cid)
         if c["cancelled"] or c.get("state") != "active":
-            raise HTTPException(409, "请先恢复片单")
+            raise inactive()
         config = library._config_for(c)
         root = library_root(config, c)
         overview = inspect_subtitle_only(library, cid)
@@ -667,7 +668,7 @@ def export_track(library, cid, key, candidate_id):
     """内封轨没写语言时，在视频旁边写一份带中文标记的同一字幕，Plex 就能认出来。"""
     c = library.collection(cid)
     if c["cancelled"] or c.get("state") != "active":
-        raise HTTPException(409, "请先恢复片单")
+        raise inactive()
     row = next((r for r in c["report"].get("rows") or () if r["key"] == key), {})
     item = next((o for o in row.get("candidates") or () if o["id"] == candidate_id), None)
     if item is None:
@@ -707,7 +708,7 @@ def repair_sidecar(library, cid, *, video_path, name):
     with library.guard:
         c = library.collection(cid)
         if c["cancelled"] or c.get("state") != "active":
-            raise HTTPException(409, "请先恢复片单")
+            raise inactive()
         config = library._config_for(c)
         root = library_root(config, c)
         overview = inspect_subtitle_only(library, cid)

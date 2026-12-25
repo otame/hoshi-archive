@@ -77,9 +77,9 @@ export const SECTIONS: Record<
   },
   account: {
     name: "账户管理",
-    about: "管理员登录密码",
+    about: "管理员登录密码，以及给脚本和 AI agent 用的访问令牌",
     icon: "user",
-    panels: ["password"],
+    panels: ["password", "tokens"],
   },
 };
 

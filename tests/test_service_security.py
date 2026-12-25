@@ -135,10 +135,14 @@ def test_forgotten_web_password_can_be_reset(tmp_path, monkeypatch):
             "confirm_password": "forgotten-one",
         }
         assert client.post("/api/auth/password", json=change).status_code == 200
+        token = client.post("/api/auth/tokens", json={"name": "agent", "scope": "full"}).json()["token"]
+        bearer = {"Authorization": "Bearer " + token}
         client.post("/api/auth/logout")
+        assert client.get("/api/health", headers=bearer).status_code == 200
         assert client.post("/api/auth/login", json=login).status_code == 401
     assert reset_password.reset(tmp_path / "live")
     with TestClient(create_app(tmp_path, "live", start_worker=False)) as client:
+        assert client.get("/api/health", headers=bearer).status_code == 401
         assert client.post("/api/auth/login", json=login).status_code == 200
 
     # 数据已由应用内更新的版本升级过：镜像自带的命令要转给那个版本执行。

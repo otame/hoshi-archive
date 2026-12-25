@@ -28,6 +28,7 @@ class Busy(HTTPException):
     """片库正在整理，稍后再试就能成功；和片单本身的问题分开。"""
 
     RETRY_AFTER = 5
+    code = "BUSY"
 
     def __init__(self, detail):
         detail = detail.replace("稍后再试", f"{self.RETRY_AFTER} 秒后再试")
@@ -127,6 +128,8 @@ class PlanJobs:
             found["position"] = ahead + 1
         elif job.error is not None:
             found.update(state="failed", status=job.error.status_code, message=job.error.detail)
+            if code := getattr(job.error, "code", None):
+                found["code"] = code
         elif state == "done":
             found["applied" if job.confirmed else "plan"] = job.plan
         return found
