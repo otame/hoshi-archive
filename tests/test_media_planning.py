@@ -11,8 +11,9 @@ from media_fixtures import _file as media_file
 from media_fixtures import _run as run_media
 
 from backend.media import publish, retirement, source_files, workflow
-from backend.media.core import MediaError
+from backend.media.core import MediaError, transfer_continuations
 from backend.media.plan_summary import summarize
+from backend.media.release_assets import association
 
 SHOW = {"kind": "tv", "title": "Show"}
 
@@ -98,6 +99,24 @@ def test_episode_links_resolve_a_missing_number_but_never_override_a_conflict(do
         ("pack:Show.mkv", "MAPPING_REQUIRED", []),
         ("pack:Show - 05.mkv", "MAPPING_CONFLICT", []),
     ]
+
+
+def test_fixed_season_link_takes_the_s2_video_and_its_subtitle(downloads):
+    link = {"link_role": "episode", "link_target_keys": ["S01E03"], "release": "Show S2 - 01"}
+    c = _collection(1, 2, 3)
+    names = ("Show S2 - 01.mkv", "subs/Show S2 - 01 chs.ass")
+    plain = [downloads(name, **link, episode_offset=2) for name in names]
+    found, issues, _ = _entries(downloads, c, plain)
+    assert found == {} and [i["code"] for i in issues] == ["MAPPING_CONFLICT"]
+
+    fixed = [{**asset, "season_fixed": True} for asset in plain]
+    found, issues, _ = _entries(downloads, c, fixed)
+    assert found == {"S01E03": [(names[0], ["S01E03"], "episode_offset")]} and issues == []
+    video = Path(fixed[0]["path"])
+    assert association(
+        names[1], [(video, "S01E03", names[0])], c, release=link["release"],
+        continuations=transfer_continuations(fixed, c)["pack"],
+    ) == video
 
 
 def test_dvd_order_needs_a_dvd_marked_release(downloads):

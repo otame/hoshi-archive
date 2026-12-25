@@ -502,6 +502,15 @@ def transfer_continuations(assets, collection):
                 # 用户定的集号偏移也用在包里的字幕上。
                 season = next(iter(seasons))
                 shifted[transfer] = {season: (season, scope["offset"])}
+        elif asset.get("season_fixed") and len(keys := asset.get("link_target_keys") or ()) == 1:
+            # 订阅指定了季号：同包的字幕、音轨写的季号也算作这一季。
+            own = int(keys[0][1:].partition("E")[0])
+            named = f"{asset.get('relative') or Path(asset['path']).name}/{asset.get('release') or ''}"
+            shifted.setdefault(transfer, {}).update({
+                label: (own, int(asset.get("episode_offset") or 0))
+                for part in unicodedata.normalize("NFKC", named).split("/")
+                for label in seasons_in(part) - {0, own}
+            })
         manifests.setdefault(transfer, []).append(
             asset.get("relative") or Path(asset["path"]).name
         )

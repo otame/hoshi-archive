@@ -238,7 +238,17 @@ def _normalize_rules(raw_rules) -> dict:
     if not isinstance(skip_batches, bool):
         raise HTTPException(422, "skip_batches 需要布尔值")
     out["skip_batches"] = skip_batches
+    out["season"] = _int_field(rules, "season", None, 0, 999)
     return out
+
+
+def require_target_season(rules: dict, targets: list[dict]) -> None:
+    """手动指定的季号只能是所订的那一季，否则下载的集入不了这张片单。"""
+    season = rules.get("season")
+    seasons = sorted({int(t["season"]) for t in targets or [] if t.get("season") is not None})
+    if season is not None and season not in seasons:
+        own = "、".join(f"第 {n} 季" for n in seasons)
+        raise HTTPException(422, f"季号须是所订的{own}，不能填第 {season} 季")
 
 
 def _int_field(body: dict, key: str, default: int | None, low: int, high: int) -> int | None:
@@ -825,6 +835,7 @@ def upsert_subscription(library, body: dict, *, collection_id: str | None = None
     target = _resolve_upsert_target(library, body, config, collection_id)
     settings = _subscription_settings(body, target.existing_sub, config, mode)
     collection = target.collection
+    require_target_season(settings.rules, (collection or target.resolved)["targets"])
     if collection_id is None:
         collection = library.create(
             **target.resolved,

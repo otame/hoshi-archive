@@ -9996,6 +9996,11 @@ export interface components {
              */
             resolution?: "" | "2160p" | "1080p" | "720p";
             /**
+             * Season
+             * @description 手动指定的季号，须是所订的那一季；标题和文件名写的季号不再采用。省略时按标题识别
+             */
+            season?: number | null;
+            /**
              * Skip Batches
              * @default true
              */

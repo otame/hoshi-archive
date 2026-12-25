@@ -250,6 +250,7 @@ class RssPoller(BackgroundService):
             "revision": int(parsed.get("revision") or 1),
             "release_group": str(parsed.get("group") or ""),
             "title": item["title"],
+            "season_fixed": (sub.get("rules") or {}).get("season") is not None,
         }
         if self.mode == "demo":
             body["magnet"] = download_url

@@ -348,6 +348,8 @@ def submit(root, config, c, body, search_scope=None, prepared=None, *, episode_b
     role = _role(body)
     mode = config.get("mode", "demo")
     context = season_pack.requested(search_scope or c, body)
+    if role == "episode" and body.get("season_fixed") is True:
+        context = {**context, "season_fixed": True}
     request = _Request(
         cid=c["id"],
         role=role,
@@ -796,7 +798,8 @@ def _link_transfer(conn, request, ident, client, hashes, options):
         ),
     )
     if request.wants_pack_link() or (
-        request.role == "episode" and (request.context.get("parts") or "selected" in request.context)
+        request.role == "episode"
+        and any(request.context.get(k) for k in ("parts", "selected", "season_fixed"))
     ):
         _save_pack_link(conn, request.cid, ident, request.context, request.confirmed)
     if request.movie_files:
@@ -829,6 +832,8 @@ def _save_pack_link(conn, cid, tid, collection, confirmed, *, replace=False):
     # 下载完对集时用的就是提交时认定的那几段，不随元数据站之后的改动变化。
     if collection.get("parts"):
         scope["parts"] = collection["parts"]
+    if collection.get("season_fixed"):
+        scope["season_fixed"] = True
     if collection.get("pack_part"):
         scope["pack_part"] = collection["pack_part"]
         saved = conn.execute(
@@ -1087,8 +1092,11 @@ def _link_meta(row):
         scope = load(row.get("pack_selection") or "{}")
         parts = scope.get("parts")
         selected = scope.get("selected")
+        season_fixed = scope.get("season_fixed")
     except (ValueError, TypeError, AttributeError):
-        parts = selected = None
+        parts = selected = season_fixed = None
+    if season_fixed:
+        meta["season_fixed"] = True
     if selected:
         meta["selected"] = selected
     if parts:

@@ -103,6 +103,18 @@ test("改地址、规则或集号后清掉试匹配，晚到的结果也不再�
   await page.getByLabel("包含正则").fill("CHS");
   await expect(result).toHaveCount(0);
 
+  // 默认按标题识别季号；固定后随规则一起发出去。
+  const season = page.getByLabel("季号", { exact: true });
+  await expect(season).toHaveValue("");
+  await preview.click();
+  await expect(result).toBeVisible();
+  await season.selectOption({ label: "固定为第 1 季" });
+  await expect(result).toHaveCount(0);
+  const fixed = page.waitForRequest(path);
+  await preview.click();
+  expect((await fixed).postDataJSON().rules.season).toBe(1);
+  await expect(result).toBeVisible();
+
   let release = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
   await page.route(path, async (route) => {

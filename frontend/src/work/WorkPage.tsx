@@ -319,6 +319,7 @@ function SeasonSourcePage({
           work={work}
           selection={selection}
           suggestedOffset={suggestedOffset}
+          targetSeason={season[0]?.season}
           onSaved={(cid) => go("/collections/" + cid)}
         />
       )}

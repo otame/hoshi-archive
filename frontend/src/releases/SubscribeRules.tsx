@@ -5,9 +5,11 @@ import type { SubscribeRulesState } from "./useSubscribeRules";
 export function SubscribeRules({
   rules,
   suggestedOffset,
+  targetSeason,
 }: {
   rules: SubscribeRulesState;
   suggestedOffset: number;
+  targetSeason?: number;
 }) {
   const {
     includeRegex,
@@ -20,6 +22,8 @@ export function SubscribeRules({
     setReleaseGroup,
     skipBatches,
     setSkipBatches,
+    fixedSeason,
+    setFixedSeason,
     episodeOffset,
     setEpisodeOffset,
     startEpisode,
@@ -32,12 +36,15 @@ export function SubscribeRules({
     setSkipSpecials,
   } = rules;
 
+  const season = targetSeason ?? fixedSeason ?? undefined;
+
   // 折叠起来的「过滤与集号规则」在标题旁用一行字说明当前生效的规则，不用展开也知道。
   const rulesSummary = [
     resolution || "不限分辨率",
     releaseGroup.trim() && "限定 " + releaseGroup.trim(),
     includeRegex.trim() && "包含规则",
     excludeRegex.trim() && "排除规则",
+    fixedSeason !== null && "固定第 " + fixedSeason + " 季",
     episodeOffset !== 0 && "集号偏移 " + (episodeOffset > 0 ? "+" : "") + episodeOffset,
     startEpisode > 1 && "从第 " + startEpisode + " 集起",
     skipBatches && "跳过合集",
@@ -96,8 +103,26 @@ export function SubscribeRules({
           </div>
         </fieldset>
         <fieldset>
-          <legend>集号</legend>
+          <legend>季号与集号</legend>
           <div className="subscribe-rules-grid">
+            {season !== undefined && (
+              <label>
+                季号
+                <select
+                  aria-label="季号"
+                  value={fixedSeason ?? ""}
+                  onChange={(e) =>
+                    setFixedSeason(e.target.value === "" ? null : Number(e.target.value))
+                  }
+                >
+                  <option value="">按标题识别</option>
+                  <option value={season}>固定为第 {season} 季</option>
+                </select>
+                <small className="muted">
+                  标题标的季号和所订的季对不上时（如 TMDB 没有分季），选固定
+                </small>
+              </label>
+            )}
             <label>
               集号偏移
               <input

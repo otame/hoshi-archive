@@ -120,6 +120,7 @@ def subscription_preview(request: Request, payload: rq.SubscriptionPreviewReques
     merged_feeds = service._merge_preserved_feed_secrets(feed_specs, existing_feeds)
     validated_feeds = service._normalize_feeds(merged_feeds, config, mode=mode)
     validated_rules = service._normalize_rules(body.get("rules"))
+    service.require_target_season(validated_rules, collection["targets"])
     if cid:
         # 按草稿里的主字幕组判断哪些已下的集会被换掉（例如刚换了主字幕组还没保存）。
         drafted = {"feeds": validated_feeds, "rules": validated_rules}

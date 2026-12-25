@@ -20,6 +20,8 @@ type SubscribePanelProps = {
   collectionId?: string;
   initial?: Data | null;
   suggestedOffset?: number;
+  /** 所订的那一季。 */
+  targetSeason?: number;
   onSaved: (collectionId: string) => void;
   onDeleted?: () => void;
 };
@@ -31,6 +33,7 @@ export default function SubscribePanel({
   collectionId,
   initial,
   suggestedOffset = 0,
+  targetSeason,
   onSaved,
   onDeleted,
 }: SubscribePanelProps) {
@@ -84,7 +87,11 @@ export default function SubscribePanel({
 
       <SubscribeSource mode={mode} source={source} busy={busy} />
 
-      <SubscribeRules rules={rules} suggestedOffset={suggestedOffset} />
+      <SubscribeRules
+        rules={rules}
+        suggestedOffset={suggestedOffset}
+        targetSeason={targetSeason}
+      />
 
       <Notice tone={errorText ? "error" : "ok"}>{errorText || statusMsg}</Notice>
 
