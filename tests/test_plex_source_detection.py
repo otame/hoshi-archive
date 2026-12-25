@@ -585,7 +585,9 @@ def test_catalog_v2_to_v3_migration_and_unowned_override_does_not_fabricate_libr
         assert "source_overrides" in tables
         assert "artwork_overrides" in tables
         assert "artwork_season_overrides" in tables
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert "subjects" in tables
+        assert "community_targets" in tables
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
 
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
         # Setting an override on an item NOT in Plex/library must NOT fabricate in_library=True

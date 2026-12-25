@@ -1,7 +1,9 @@
 """Shared collection reads, episode scopes and local/Plex source reconciliation."""
 
 import re
+import threading
 from collections import defaultdict
+from contextlib import contextmanager
 from pathlib import Path
 
 from ..db import readonly_library
@@ -295,6 +297,46 @@ def ledger_entries_for_plex_files(
     return found
 
 
+_stat_local = threading.local()
+
+
+@contextmanager
+def stat_batch():
+    """在单次卡片列表计算内缓存目录/文件存在性检查，避免跨集重复 stat。"""
+    before = getattr(_stat_local, "cache", None)
+    _stat_local.cache = ({}, {})
+    try:
+        yield
+    finally:
+        _stat_local.cache = before
+
+
+def _is_dir_cached(path_str: str) -> bool:
+    cache = getattr(_stat_local, "cache", None)
+    if cache is not None:
+        dirs = cache[0]
+        hit = dirs.get(path_str)
+        if hit is not None:
+            return hit
+        val = Path(path_str).is_dir()
+        dirs[path_str] = val
+        return val
+    return Path(path_str).is_dir()
+
+
+def _is_file_cached(path_str: str) -> bool:
+    cache = getattr(_stat_local, "cache", None)
+    if cache is not None:
+        files = cache[1]
+        hit = files.get(path_str)
+        if hit is not None:
+            return hit
+        val = Path(path_str).is_file()
+        files[path_str] = val
+        return val
+    return Path(path_str).is_file()
+
+
 def _local_dest_missing_on_disk(dest_str: str, lib_root: str, existing_roots: list[str]) -> bool:
     if not dest_str:
         return False
@@ -303,13 +345,13 @@ def _local_dest_missing_on_disk(dest_str: str, lib_root: str, existing_roots: li
     cdest = plex_mod.canonical_path(dest_str)
     if not cdest:
         return False
-    roots_to_check = list(existing_roots)
+    roots_to_check = existing_roots
     if lib_root:
         cl = plex_mod.canonical_path(lib_root)
-        if cl and cl not in roots_to_check and Path(lib_root).is_dir():
-            roots_to_check.append(cl)
+        if cl and cl not in existing_roots and _is_dir_cached(lib_root):
+            roots_to_check = [*existing_roots, cl]
     if any(plex_mod.path_under_prefix(cdest, r) for r in roots_to_check):
-        return not Path(dest_str).is_file()
+        return not _is_file_cached(dest_str)
     return False
 
 

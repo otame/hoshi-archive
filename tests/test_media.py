@@ -1519,3 +1519,32 @@ def test_a17_quota_and_auth_are_distinct(library, monkeypatch):
     with pytest.raises(MediaError) as auth:
         network._os_json("GET", "subtitles", cfg)
     assert auth.value.code == "SUBTITLE_AUTH"
+
+
+def test_persistent_probe_cache_reuses_across_memory_clear_and_hardlinks(library, monkeypatch):
+    from backend.media import core as media_core
+
+    data, cfg, _, video = library
+    a = video(1)
+    src = Path(a["path"])
+    linked = src.with_name("hardlink_ep01" + src.suffix)
+    os.link(src, linked)
+
+    calls = []
+    real_run = media_core.subprocess.run
+
+    def counting_run(*args, **kwargs):
+        calls.append(args[0])
+        return real_run(*args, **kwargs)
+
+    media_core._cached_probe.cache_clear()
+    monkeypatch.setattr(media_core.subprocess, "run", counting_run)
+    with media_core.persistent_probe_cache(data):
+        first = media_core.probe(src, cfg)
+        # Hardlink shares the exact same inode -> hits memory LRU with zero extra ffprobe.
+        second = media_core.probe(linked, cfg)
+        assert second == first and len(calls) == 1
+        # Clearing memory LRU falls back to operations.sqlite3 probe_cache -> still 0 extra ffprobe.
+        media_core._cached_probe.cache_clear()
+        third = media_core.probe(src, cfg)
+        assert third == first and len(calls) == 1

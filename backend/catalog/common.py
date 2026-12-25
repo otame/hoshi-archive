@@ -349,6 +349,14 @@ _CATALOG_BASE_SCHEMA = """
             logo_url TEXT NOT NULL DEFAULT '', backdrop_url TEXT NOT NULL DEFAULT '',
             updated REAL NOT NULL,
             PRIMARY KEY(namespace, provider, kind, work_id, season));
+        CREATE TABLE IF NOT EXISTS subjects(
+            namespace TEXT NOT NULL, subject_id INTEGER NOT NULL,
+            year INTEGER NOT NULL, updated REAL NOT NULL, card TEXT NOT NULL,
+            PRIMARY KEY(namespace, subject_id));
+        CREATE INDEX IF NOT EXISTS ix_subjects_ns_year ON subjects(namespace, year);
+        CREATE TABLE IF NOT EXISTS community_targets(
+            kind TEXT NOT NULL, target_id TEXT NOT NULL, subject INTEGER NOT NULL,
+            PRIMARY KEY(kind, target_id, subject));
 """
 
 
@@ -385,6 +393,85 @@ def _migrate_catalog_v5(conn):
     )
 
 
+def index_year_cards(conn, ns, year, updated, cards):
+    """Maintain the O(log N) subject lookup table for one namespace/year snapshot."""
+    conn.execute("DELETE FROM subjects WHERE namespace=? AND year=?", (ns, int(year)))
+    rows = []
+    for card in cards:
+        if isinstance(card, dict) and card.get("subject_id") is not None:
+            try:
+                sid = int(card["subject_id"])
+            except (TypeError, ValueError):
+                continue
+            rows.append((ns, sid, int(year), float(updated or 0), compact(card)))
+    if rows:
+        conn.executemany(
+            """INSERT INTO subjects(namespace, subject_id, year, updated, card)
+               VALUES(?,?,?,?,?)
+               ON CONFLICT(namespace, subject_id) DO UPDATE SET
+                   year=excluded.year,
+                   updated=excluded.updated,
+                   card=excluded.card
+               WHERE excluded.updated >= subjects.updated""",
+            rows,
+        )
+
+
+def index_community_targets(conn, buckets):
+    """Maintain the reverse index (kind, target_id) -> Bangumi subject."""
+    conn.execute("DELETE FROM community_targets")
+    rows = []
+    for sid, val in buckets.items():
+        if not isinstance(val, dict):
+            continue
+        for target in val.get("targets") or ():
+            if (
+                isinstance(target, dict)
+                and target.get("type") in ("tv", "movie")
+                and target.get("id") is not None
+            ):
+                rows.append((str(target["type"]), str(target["id"]), int(sid)))
+    if rows:
+        conn.executemany(
+            "INSERT OR IGNORE INTO community_targets(kind, target_id, subject) VALUES(?,?,?)",
+            rows,
+        )
+
+
+def _migrate_catalog_v6(conn):
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS subjects(
+               namespace TEXT NOT NULL, subject_id INTEGER NOT NULL,
+               year INTEGER NOT NULL, updated REAL NOT NULL, card TEXT NOT NULL,
+               PRIMARY KEY(namespace, subject_id))"""
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_subjects_ns_year ON subjects(namespace, year)"
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS community_targets(
+               kind TEXT NOT NULL, target_id TEXT NOT NULL, subject INTEGER NOT NULL,
+               PRIMARY KEY(kind, target_id, subject))"""
+    )
+    for row in conn.execute("SELECT namespace, year, updated, cards FROM years").fetchall():
+        try:
+            cards = json.loads(row["cards"] or "[]")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(cards, list):
+            index_year_cards(conn, row["namespace"], row["year"], row["updated"], cards)
+    buckets = {}
+    for row in conn.execute("SELECT subject, payload FROM community").fetchall():
+        try:
+            doc = json.loads(row["payload"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(doc, dict):
+            buckets[int(row["subject"])] = doc
+    if buckets:
+        index_community_targets(conn, buckets)
+
+
 def db_at(root):
     """catalog.sqlite3 上的一次事务（见 backend.db.transaction）。"""
     root = Path(root)
@@ -392,7 +479,12 @@ def db_at(root):
     return transaction(
         catalog_path(root),
         _CATALOG_BASE_SCHEMA,
-        migrations={3: _migrate_catalog_v3, 4: _migrate_catalog_v4, 5: _migrate_catalog_v5},
+        migrations={
+            3: _migrate_catalog_v3,
+            4: _migrate_catalog_v4,
+            5: _migrate_catalog_v5,
+            6: _migrate_catalog_v6,
+        },
         base_version=2,
         timeout=10,
     )

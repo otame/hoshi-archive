@@ -3,10 +3,12 @@
 
 import base64
 import binascii
+import hashlib
 import json
 import logging
 import re
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Annotated
@@ -18,6 +20,15 @@ from .. import catalog, listing, media, readiness
 from ..activity import description
 from ..catalog import metadata, posters
 from ..catalog.common import CatalogError
+from ..clock import local_today
+from ..db import (
+    catalog_path,
+    change_stamp,
+    library_path,
+    operations_path,
+    plex_path,
+    transfer_path,
+)
 from ..schemas import requests as rq
 from ..schemas import responses as rs
 from ..schemas import uploads
@@ -54,13 +65,66 @@ class Timing:
         self.parts += [(name, seconds), (rest, max(0.0, now - self.last - seconds))]
         self.last = now
 
+    def header(self):
+        return ", ".join(f"{n};dur={s * 1000:.1f}" for n, s in self.parts)
+
     def json(self, body, status=200):
         response = JSONResponse(body, status)
         self.mark("json")
-        response.headers["Server-Timing"] = ", ".join(f"{n};dur={s * 1000:.1f}" for n, s in self.parts)
+        response.headers["Server-Timing"] = self.header()
         if sum(seconds for _, seconds in self.parts) > self.SLOW:
             log.warning("%s 响应较慢：%s", self.path, response.headers["Server-Timing"])
         return response
+
+
+def _db_stamp(path):
+    st = change_stamp(path)
+    if st is not None:
+        return (True, st)
+    return (False, None) if not path.exists() else None
+
+
+def _collections_stamp(request, library, cfg):
+    mode = request.app.state.mode
+    data_dir = request.app.state.data_dir
+    stamps = (
+        _db_stamp(library_path(library.folder)),
+        _db_stamp(transfer_path(library.folder, mode)),
+        _db_stamp(operations_path(library.folder)),
+        _db_stamp(plex_path(library.folder)),
+        _db_stamp(catalog_path(data_dir)),
+    )
+    if any(s is None for s in stamps):
+        return None
+    return (
+        stamps,
+        mode,
+        local_today(getattr(library, "clock", None)).isoformat(),
+        cfg.get("poster_language"),
+        cfg.get("plex_url"),
+        cfg.get("plex_web_url"),
+        tuple(sorted((cfg.get("plex_section_tiers") or {}).items())),
+    )
+
+
+def _etag_matches(header_value: str | None, etag: str) -> bool:
+    if not header_value:
+        return False
+    target = etag.removeprefix("W/").strip()
+    for part in header_value.split(","):
+        token = part.strip()
+        if token == "*" or token.removeprefix("W/").strip() == target:
+            return True
+    return False
+
+
+def _collections_cache(app_state):
+    lock = getattr(app_state, "_collections_cache_lock", None)
+    if lock is None:
+        lock = threading.Lock()
+        app_state._collections_cache_lock = lock
+        app_state._collections_cache = None
+    return lock
 
 
 @router.get("/collections", responses=returns(rs.CollectionList))
@@ -68,21 +132,72 @@ def collections(request: Request):
     timing = Timing(request)
     library = request.app.state.library
     collected = library.utcnow()
+    cfg = library.config()
+    stamp_before = _collections_stamp(request, library, cfg)
+    cache_lock = _collections_cache(request.app.state)
+    cached = None
+    if stamp_before is not None:
+        with cache_lock:
+            entry = request.app.state._collections_cache
+            if entry is not None and entry[0] == stamp_before:
+                cached = entry
+    if cached is not None:
+        _, etag, items_bytes = cached
+        timing.parts.extend([("read", 0.0), ("entries", 0.0), ("posters", 0.0), ("json", 0.0)])
+        headers = {
+            "ETag": etag,
+            "Cache-Control": "no-cache",
+            "Server-Timing": timing.header(),
+        }
+        if _etag_matches(request.headers.get("if-none-match"), etag):
+            return Response(status_code=304, headers=headers)
+        body = (
+            b'{"collected_at":'
+            + json.dumps(collected, ensure_ascii=False).encode("utf-8")
+            + b',"items":'
+            + items_bytes
+            + b"}"
+        )
+        return Response(content=body, media_type="application/json", headers=headers)
     cols = library.listed()
     timing.mark("read")
-    items = listing.entries(library, request.app.state.mode, cols)
+    items = listing.entries(library, request.app.state.mode, cols, config=cfg)
     timing.mark("entries")
     try:
         # 片库的海报按「设置 → 元数据 → 海报语言」换；还没查到的在后台查，下一次轮询就换上。
         items = posters.apply_collections(
-            {**library.config(), "data_dir": request.app.state.data_dir}, items
+            {**cfg, "data_dir": request.app.state.data_dir}, items
         )
     except (CatalogError, sqlite3.Error, KeyError, TypeError, ValueError):
         log.warning("片库换海报语言失败", exc_info=True)
     timing.mark("posters")
-    # 直接给 JSONResponse：返回 dict 时 FastAPI 会用 jsonable_encoder 逐个字段递归一遍，
-    # 片单一多，这一步比查库和组装加起来还慢。这里的值本来就都是 JSON 原生类型。
-    return timing.json({"collected_at": collected, "items": items})
+    # 直接给 JSON 字节响应并缓存 items 序列化结果与 ETag：跳过 FastAPI jsonable_encoder 与重复序列化。
+    items_bytes = json.dumps(
+        items, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    etag = f'W/"{hashlib.blake2b(items_bytes, digest_size=12).hexdigest()}"'
+    stamp_after = _collections_stamp(request, library, cfg)
+    if stamp_before is not None and stamp_after == stamp_before:
+        with cache_lock:
+            request.app.state._collections_cache = (stamp_before, etag, items_bytes)
+    timing.mark("json")
+    headers = {
+        "ETag": etag,
+        "Cache-Control": "no-cache",
+        "Server-Timing": timing.header(),
+    }
+    if sum(seconds for _, seconds in timing.parts) > timing.SLOW:
+        log.warning("%s 响应较慢：%s", timing.path, headers["Server-Timing"])
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    body = (
+        b'{"collected_at":'
+        + json.dumps(collected, ensure_ascii=False).encode("utf-8")
+        + b',"items":'
+        + items_bytes
+        + b"}"
+    )
+    return Response(content=body, media_type="application/json", headers=headers)
 
 
 def _origin(request):

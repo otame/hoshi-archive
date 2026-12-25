@@ -340,7 +340,18 @@ def _season_override(root, key, season):
     return dict(row) if row else dict(_SEASON_DEFAULT)
 
 
-def resolve(root, config, provider, kind, source_id, *, detail=False, patient=True, season=None):
+def resolve(
+    root,
+    config,
+    provider,
+    kind,
+    source_id,
+    *,
+    detail=False,
+    patient=True,
+    season=None,
+    cached_only=False,
+):
     """The artwork to show for one work: the override if there is one, else the best match.
 
     With ``season``, the artwork for that season of a series: its own poster, and its own
@@ -350,10 +361,26 @@ def resolve(root, config, provider, kind, source_id, *, detail=False, patient=Tr
     if kind != "tv":
         season = None  # A film has no seasons to tell apart.
     notice = ""
-    try:
-        found = candidates(config, provider, kind, source_id, patient=patient)
-    except CatalogError as exc:
-        found, notice = dict(logos=[], backdrops=[]), str(exc)
+    if cached_only and namespace(config) != "demo":
+        found = metadata.memo_peek(
+            config, ["work:artwork-v2", provider, kind, numeric_id(source_id)], ttl=24 * 3600
+        )
+        if found is None:
+            key = _work_key(config, provider, kind, source_id)
+            chosen = _override(root, key)
+            own = _season_override(root, key, season) if season is not None else _SEASON_DEFAULT
+            if own["logo_mode"] != "inherit":
+                chosen.update(logo_mode=own["logo_mode"], logo_url=own["logo_url"])
+            if own["backdrop_url"]:
+                chosen["backdrop_url"] = own["backdrop_url"]
+            if not (chosen["logo_mode"] == "image" and chosen["logo_url"]) and not chosen["backdrop_url"]:
+                return None
+            found = dict(logos=[], backdrops=[])
+    else:
+        try:
+            found = candidates(config, provider, kind, source_id, patient=patient)
+        except CatalogError as exc:
+            found, notice = dict(logos=[], backdrops=[]), str(exc)
     preferred = preference(config)
     logos = _ranked_logos(found.get("logos") or [], "zh" if preferred == "off" else preferred)
     backdrops = _ranked_backdrops(found.get("backdrops") or [])
@@ -560,9 +587,61 @@ def upload_path(root, name):
     return path, media[name.rsplit(".", 1)[1]]
 
 
-def resolve_many(root, config, refs, *, workers=6):
-    """Artwork for several works at once; a work whose lookup fails is simply left out."""
+_warm_lock = threading.Lock()
+_warm_inflight: set[tuple[str, str, str, str]] = set()
+
+
+def _warm_artwork_bg(root, config, missing):
+    def one(ref):
+        try:
+            resolve(root, config, *ref, patient=False)
+        except (CatalogError, KeyError, TypeError, ValueError):
+            pass
+        finally:
+            with _warm_lock:
+                _warm_inflight.discard((str(root), *ref))
+
+    with ThreadPoolExecutor(max_workers=min(4, len(missing)), thread_name_prefix="artwork-warm") as pool:
+        list(pool.map(one, missing))
+
+
+def resolve_many(root, config, refs, *, workers=6, nonblocking=False):
+    """Artwork for several works at once; a work whose lookup fails is simply left out.
+
+    When ``nonblocking=True`` in live mode, locally cached/overridden artwork returns
+    immediately and cache misses warm asynchronously in the background.
+    """
     unique = list(dict.fromkeys((p, k, str(i)) for p, k, i in refs))
+    if not unique:
+        return {}
+    if nonblocking and namespace(config) != "demo":
+        found = {}
+        missing = []
+        for ref in unique:
+            try:
+                art = resolve(root, config, *ref, patient=False, cached_only=True)
+            except (CatalogError, KeyError, TypeError, ValueError):
+                art = None
+            if art is not None:
+                found[ref] = art
+            else:
+                missing.append(ref)
+        if missing:
+            to_warm = []
+            with _warm_lock:
+                for ref in missing:
+                    key = (str(root), *ref)
+                    if key not in _warm_inflight:
+                        _warm_inflight.add(key)
+                        to_warm.append(ref)
+            if to_warm:
+                threading.Thread(
+                    target=_warm_artwork_bg,
+                    args=(root, dict(config), to_warm),
+                    daemon=True,
+                    name="artwork-warm-coord",
+                ).start()
+        return found
 
     def one(ref):
         try:
@@ -570,7 +649,5 @@ def resolve_many(root, config, refs, *, workers=6):
         except (CatalogError, KeyError, TypeError, ValueError):
             return ref, None
 
-    if not unique:
-        return {}
     with ThreadPoolExecutor(max_workers=min(workers, len(unique)), thread_name_prefix="artwork") as pool:
         return {ref: art for ref, art in pool.map(one, unique) if art}

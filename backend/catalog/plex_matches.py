@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 
 _index_lock = threading.Lock()
 _index_cache: dict[tuple[int, float], tuple[dict, dict, dict]] = {}
+_s0_index_cache: dict[tuple[int, float], dict[str, list[tuple[dict, int, str]]]] = {}
 
 # A show Plex numbers by TheTVDB is matched through each episode's own tmdb:// GUID, which
 # needs TMDB's episode list. A page only reads the cached list; a missing or day-old one is
@@ -295,6 +296,7 @@ def _cross_kind_story_match(
     season_sets: dict,
     rejections: list,
     section_tiers: dict,
+    s0_by_title: dict | None = None,
 ):
     """H66：电影条目与 TV 特别篇（S00）关联同一故事时，互查两库已有文件并提示已收录。"""
     is_movie = card.get("type") == "Movie"
@@ -311,31 +313,45 @@ def _cross_kind_story_match(
     episode_keys: list[str] = []
     rep = None
     if is_movie:
-        for work in plex_works:
-            if work.get("kind") != "tv" or _fallback_rejected(work, rejections):
+        if s0_by_title is not None:
+            candidates = []
+            seen_hits: set[tuple[int, int]] = set()
+            for name in names:
+                for work, ep, ep_year in s0_by_title.get(name, ()):
+                    hit = (id(work), ep)
+                    if hit in seen_hits:
+                        continue
+                    seen_hits.add(hit)
+                    candidates.append((work, ep, ep_year))
+        else:
+            candidates = []
+            for work in plex_works:
+                if work.get("kind") != "tv":
+                    continue
+                s0_meta = (work.get("season_ep_meta") or {}).get("0") or {}
+                s0_eps = set((work.get("seasons") or {}).get("0", ()))
+                for ep in sorted(s0_eps):
+                    meta = s0_meta.get(str(ep)) or {}
+                    ep_title = fold(meta.get("title") or "")
+                    if ep_title and ep_title in names:
+                        candidates.append((work, int(ep), str(meta.get("date") or "")[:4]))
+        for work, ep, ep_year in candidates:
+            if _fallback_rejected(work, rejections):
                 continue
-            s0_meta = (work.get("season_ep_meta") or {}).get("0") or {}
-            s0_eps = set((work.get("seasons") or {}).get("0", ()))
-            for ep in sorted(s0_eps):
-                meta = s0_meta.get(str(ep)) or {}
-                ep_title = fold(meta.get("title") or "")
-                ep_year = str(meta.get("date") or "")[:4]
-                if not ep_title or ep_title not in names:
-                    continue
-                if year and ep_year and ep_year != year:
-                    continue
-                slot = (0, int(ep))
-                obs = _work_slot_observations(work, slot, section_tiers)
-                if not obs:
-                    continue
-                matched_slots[slot].extend(obs)
-                key = f"S00E{int(ep):02d}"
-                if key not in episode_keys:
-                    episode_keys.append(key)
-                for o in obs:
-                    if o["canon_file"] and o["canon_file"] not in existing_files:
-                        existing_files.append(o["canon_file"])
-                rep = rep or work
+            if year and ep_year and ep_year != year:
+                continue
+            slot = (0, int(ep))
+            obs = _work_slot_observations(work, slot, section_tiers)
+            if not obs:
+                continue
+            matched_slots[slot].extend(obs)
+            key = f"S00E{int(ep):02d}"
+            if key not in episode_keys:
+                episode_keys.append(key)
+            for o in obs:
+                if o["canon_file"] and o["canon_file"] not in existing_files:
+                    existing_files.append(o["canon_file"])
+            rep = rep or work
     else:
         special_targets = [
             t
@@ -763,6 +779,40 @@ def _confirmed_matches(row, by_id, season_sets=None, section_tiers=None, slot_ob
     return slot_obs
 
 
+def _s0_title_index(status: dict, works: list[dict]) -> dict[str, list[tuple[dict, int, str]]]:
+    """Folded S00 episode title -> [(work, episode, year)] index for O(1) movie-to-special lookup."""
+    updated = float(status.get("updated") or 0)
+    if updated > 0:
+        cache_key = (id(works), updated)
+        with _index_lock:
+            cached = _s0_index_cache.get(cache_key)
+        if cached is not None:
+            return cached
+    s0_by_title: dict[str, list[tuple[dict, int, str]]] = {}
+    for work in works:
+        if work.get("kind") != "tv":
+            continue
+        s0_meta = (work.get("season_ep_meta") or {}).get("0")
+        if not s0_meta:
+            continue
+        s0_eps = set((work.get("seasons") or {}).get("0", ()))
+        for ep in sorted(s0_eps):
+            meta = s0_meta.get(str(ep))
+            if not isinstance(meta, dict):
+                continue
+            ep_title = fold(meta.get("title") or "")
+            if len(ep_title) >= 2:
+                s0_by_title.setdefault(ep_title, []).append(
+                    (work, int(ep), str(meta.get("date") or "")[:4])
+                )
+    if updated > 0:
+        with _index_lock:
+            _s0_index_cache[cache_key] = s0_by_title
+            while len(_s0_index_cache) > 8:
+                _s0_index_cache.pop(next(iter(_s0_index_cache)))
+    return s0_by_title
+
+
 def _build_or_get_index(status: dict, works: list[dict]):
     updated = float(status.get("updated") or 0)
     if updated > 0:
@@ -919,6 +969,7 @@ def annotate(root, config, cards, activity=None):
         config.get("plex_section_tiers") if isinstance(config, dict) else None
     ) or {}
     by_id, by_name, season_sets = _build_or_get_index(status, works)
+    s0_by_title = _s0_title_index(status, works)
     watch = plex.watch_index(root, config)
     machine = plex.machine(root, config)
     web = plex.web_base(config)
@@ -1151,6 +1202,7 @@ def annotate(root, config, cards, activity=None):
                         season_sets,
                         matches.rejections.get(sid, ()),
                         section_tiers,
+                        s0_by_title=s0_by_title,
                     )
                     if cross_kind is not None:
                         for ck_slot, ck_obs in cross_kind["slot_obs"].items():
@@ -1214,6 +1266,7 @@ def annotate(root, config, cards, activity=None):
                         season_sets,
                         matches.rejections.get(sid, ()),
                         section_tiers,
+                        s0_by_title=s0_by_title,
                     )
                     if cross_kind is not None:
                         for ck_slot, ck_obs in cross_kind["slot_obs"].items():

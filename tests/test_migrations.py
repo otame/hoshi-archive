@@ -80,8 +80,13 @@ def test_operations_v3_to_v4_migration_and_installed_uniqueness(tmp_path):
         )
 
     with operations_db(tmp_path) as db:
-        # v4 adds the version ledger, v5 the BD replacement record, v6 the staging queue, v7 indexes.
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
+        # v4 adds the version ledger, v5 the BD replacement record, v6 the staging queue, v7 indexes, v8 probe_cache.
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 8
+        tables = {
+            r[0]
+            for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert "probe_cache" in tables
         indexes = {
             r[0]
             for r in db.execute("SELECT name FROM sqlite_master WHERE type='index'")
@@ -132,7 +137,7 @@ def test_operations_v3_to_v4_migration_and_installed_uniqueness(tmp_path):
         assert ledger.active_version(db, "c1", "S01E01")["tier"] == "bdrip"
 
     with operations_db(tmp_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 8
         assert ledger.active_version(db, "c1", "S01E01")["id"] == "ver:bd01"
 
 

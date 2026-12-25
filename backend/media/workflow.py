@@ -26,6 +26,8 @@ from .core import (
     infer_keys,
     issue,
     legacy_stamp,
+    persistent_probe_cache,
+    plan_caches,
     plex_path,
     probe,
     runtime_matches,
@@ -726,6 +728,51 @@ class _PlanContext:
     ignored_extras: dict = field(default_factory=dict)
     # Subtitles of videos with no episode here yet. They wait instead of going to Other.
     held_subtitles: list = field(default_factory=list)
+    _plex_slot_cache: object = None
+
+    def plex_slot_occupants(self):
+        """Lazy once-per-plan map: (season, episode) -> [(provider_episode_id, plex_file), ...]."""
+        if self._plex_slot_cache is not None:
+            return self._plex_slot_cache
+        work = self.collection.get("work") or {}
+        provider = str(work.get("provider") or "tmdb")
+        if work.get("kind") == "movie" or not self.config.get("plex_url") or provider not in ("tmdb", "tvdb"):
+            self._plex_slot_cache = {}
+            return self._plex_slot_cache
+        from .. import plex
+        from ..catalog.plex_matches import _build_or_get_index
+        from ..readiness import _identities
+
+        try:
+            status, works = plex.snapshot(
+                self.data_dir, {**self.config, "data_dir": self.data_dir}, with_works=True, cached_only=True
+            )
+        except Exception:
+            self._plex_slot_cache = {}
+            return self._plex_slot_cache
+        if status.get("state") != "ready" or not works:
+            self._plex_slot_cache = {}
+            return self._plex_slot_cache
+        by_id = _build_or_get_index(status, works)[0]
+        plex_works = {
+            id(pw): pw
+            for ident in _identities(work)
+            for pw in by_id.get(("tv", ident), ())
+        }
+        prefix = provider + ":"
+        by_slot: dict[tuple[int, int], list[tuple[str, str]]] = {}
+        for pw in plex_works.values():
+            ep_parts_root = pw.get("season_ep_parts") or {}
+            for guid, pos in (pw.get("episode_ids") or {}).items():
+                if not str(guid).startswith(prefix) or not isinstance(pos, (list, tuple)) or len(pos) < 2:
+                    continue
+                s_num, e_num = int(pos[0]), int(pos[1])
+                plex_ep_id = str(guid).split(":", 1)[1]
+                ep_parts = (ep_parts_root.get(str(s_num)) or {}).get(str(e_num)) or []
+                plex_file = str(ep_parts[0][0]) if ep_parts and ep_parts[0] else ""
+                by_slot.setdefault((s_num, e_num), []).append((plex_ep_id, plex_file))
+        self._plex_slot_cache = by_slot
+        return self._plex_slot_cache
 
     def replaced_by(self, key, path, dest):
         """Older versions of the episode a BD at ``path`` clears: in this and sibling
@@ -1093,51 +1140,22 @@ def _episode_destination(ctx, ep, audio):
 def _plex_renumbered_occupant(ctx, ep):
     """H58：若当前目标集号在 Plex 中对应的已有文件属于另一个单集 ID（改号导致旧号被新内容占用），
     返回冲突说明，禁止仅按旧集号覆盖视频或静默改名。"""
-    work = ctx.collection.get("work") or {}
-    if work.get("kind") == "movie" or not ctx.config.get("plex_url"):
-        return None
     target = ctx.targets.get(ep.key) or {}
     target_ep_id = str(target.get("provider_episode_id") or "")
     season, episode = target.get("season"), target.get("episode")
-    provider = str(work.get("provider") or "tmdb")
-    if not target_ep_id or season is None or episode is None or provider not in ("tmdb", "tvdb"):
+    if not target_ep_id or season is None or episode is None:
         return None
-    from .. import plex
-    from ..catalog.plex_matches import _build_or_get_index
-    from ..readiness import _identities
-
-    try:
-        status, works = plex.snapshot(
-            ctx.data_dir, {**ctx.config, "data_dir": ctx.data_dir}, with_works=True, cached_only=True
-        )
-    except Exception:
+    occupants = ctx.plex_slot_occupants().get((int(season), int(episode)))
+    if not occupants:
         return None
-    if status.get("state") != "ready" or not works:
-        return None
-    by_id = _build_or_get_index(status, works)[0]
-    plex_works = {
-        id(pw): pw
-        for ident in _identities(work)
-        for pw in by_id.get(("tv", ident), ())
-    }
-    wanted_slot = (int(season), int(episode))
-    prefix = provider + ":"
-    for pw in plex_works.values():
-        for guid, pos in (pw.get("episode_ids") or {}).items():
-            if not str(guid).startswith(prefix) or not isinstance(pos, (list, tuple)) or len(pos) < 2:
-                continue
-            if (int(pos[0]), int(pos[1])) != wanted_slot:
-                continue
-            plex_ep_id = str(guid).split(":", 1)[1]
-            if plex_ep_id != target_ep_id:
-                ep_parts = ((pw.get("season_ep_parts") or {}).get(str(season)) or {}).get(str(episode)) or []
-                plex_file = str(ep_parts[0][0]) if ep_parts and ep_parts[0] else ""
-                return {
-                    "plex_key": ep.key,
-                    "plex_episode_id": plex_ep_id,
-                    "target_episode_id": target_ep_id,
-                    "plex_file": plex_file,
-                }
+    for plex_ep_id, plex_file in occupants:
+        if plex_ep_id != target_ep_id:
+            return {
+                "plex_key": ep.key,
+                "plex_episode_id": plex_ep_id,
+                "target_episode_id": target_ep_id,
+                "plex_file": plex_file,
+            }
     return None
 
 
@@ -2234,6 +2252,11 @@ def _assemble_plan(
 
 
 def build_plan(data_dir, config, collection, assets, decisions=None):
+    with persistent_probe_cache(data_dir), plan_caches():
+        return _build_plan_inner(data_dir, config, collection, assets, decisions)
+
+
+def _build_plan_inner(data_dir, config, collection, assets, decisions=None):
     decisions = decisions or {}
     cid = str(collection["id"])
     if any(a.get("specials_as_episodes") for a in assets):

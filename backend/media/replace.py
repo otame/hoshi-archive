@@ -109,18 +109,24 @@ def sibling_collections(data_dir, collection):
     """Collections (this one included) holding the same work in the same episode order."""
     own = str(collection["id"])
     found = {own}
+    wanted = _work_ref(collection["work"])
+    order = str(collection.get("order") or "aired")
     with readonly_library(data_dir, timeout=30, row_factory=None) as db:
         if db is None:
             return found
-        rows = db.execute("SELECT id, work, ordering FROM collections").fetchall()
-    wanted = _work_ref(collection["work"])
-    order = str(collection.get("order") or "aired")
-    for cid, work, ordering in rows:
+        rows = db.execute(
+            """SELECT id, work FROM collections
+               WHERE COALESCE(NULLIF(ordering, ''), 'aired') = ?
+                 AND json_extract(work, '$.provider') = ?
+                 AND CAST(json_extract(work, '$.source_id') AS TEXT) = ?""",
+            (order, wanted[0], wanted[2]),
+        ).fetchall()
+    for cid, work in rows:
         try:
             parsed = json.loads(work or "{}")
         except (TypeError, ValueError):
             continue
-        if _work_ref(parsed) == wanted and str(ordering or "aired") == order:
+        if _work_ref(parsed) == wanted:
             found.add(str(cid))
     return found
 

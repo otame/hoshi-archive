@@ -312,7 +312,9 @@ def build(root, config, *, library=None, activity=None):
         (c["work"]["provider"], c["work"]["kind"], str(c["work"]["source_id"]))
         for c in [c for c in collections if _watchable(c)][:_SHELF]
     ]
-    art = artwork.resolve_many(root, config, refs)
+    art = artwork.resolve_many(
+        root, config, refs, nonblocking=namespace(config) == "live"
+    )
 
     def subject_item(card):
         ref = works.get(card["subject_id"])

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ..release_groups import credited_groups
 from .adoption import adopt
-from .core import MediaError, probe, source_matches, stamp, token
+from .core import MediaError, persistent_probe_cache, probe, source_matches, stamp, token
 from .decisions import record_mappings, record_subtitle_choices
 from .ledger import classify_source_text
 from .plan_summary import describe_tracks
@@ -158,24 +158,25 @@ def _entry(data_dir, config, collection, rows):
 
 def compare(data_dir, config, collection, key=None):
     """这张片单的冲突。给了 ``key`` 时只看这一集，也读出新下载的文件的画面和字幕。"""
-    items = []
-    roots = [*source_roots(data_dir, config), library_root(config, collection)]
-    for rows in _entries(collection):
-        if key is not None and key not in {r["key"] for r in rows}:
-            continue
-        try:
-            item = _entry(data_dir, config, collection, rows)
-        except OSError:
-            item = None  # 目录暂时读不到：下一次再看。
-        if item is None:
-            continue
-        # 保留一个坏文件，这一集就两头落空：下载已经忽略，现有的又通不过核验。
-        if not _inspect(item["existing"], config, roots) and not item["keep_blocked"]:
-            item["keep_blocked"] = "现有文件读不出视频内容，可能已经损坏"
-        if key is not None:
-            _inspect(item["incoming"], config, roots)
-        items.append(item)
-    return items
+    with persistent_probe_cache(data_dir):
+        items = []
+        roots = [*source_roots(data_dir, config), library_root(config, collection)]
+        for rows in _entries(collection):
+            if key is not None and key not in {r["key"] for r in rows}:
+                continue
+            try:
+                item = _entry(data_dir, config, collection, rows)
+            except OSError:
+                item = None  # 目录暂时读不到：下一次再看。
+            if item is None:
+                continue
+            # 保留一个坏文件，这一集就两头落空：下载已经忽略，现有的又通不过核验。
+            if not _inspect(item["existing"], config, roots) and not item["keep_blocked"]:
+                item["keep_blocked"] = "现有文件读不出视频内容，可能已经损坏"
+            if key is not None:
+                _inspect(item["incoming"], config, roots)
+            items.append(item)
+        return items
 
 
 def settle(data_dir, config, collection, decisions, action, picks):

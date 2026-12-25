@@ -86,7 +86,17 @@ def _requested(collection, activity, episodes):
     }
 
 
-def describe(collection, *, activity=None, by_id=None, watch=None, machine="", web="", today=None):
+def describe(
+    collection,
+    *,
+    activity=None,
+    by_id=None,
+    season_sets=None,
+    watch=None,
+    machine="",
+    web="",
+    today=None,
+):
     """`by_id` is the Plex index, or None while no Plex library has been read.
     `activity` says which episodes the downloads are for (`controls.Activity`)."""
     work = collection.get("work") or {}
@@ -99,6 +109,19 @@ def describe(collection, *, activity=None, by_id=None, watch=None, machine="", w
             for item in by_id.get(("movie" if movie else "tv", identity), ()):
                 found[id(item)] = item
     found = list(found.values())
+    found_sets = None
+    if not movie and found:
+        if season_sets is not None:
+            found_sets = {
+                id(item): season_sets.get(id(item))
+                or {str(s): set(eps) for s, eps in (item.get("seasons") or {}).items()}
+                for item in found
+            }
+        else:
+            found_sets = {
+                id(item): {str(s): set(eps) for s, eps in (item.get("seasons") or {}).items()}
+                for item in found
+            }
     report = collection.get("report") or {}
     rows = {
         row["key"]: row
@@ -118,18 +141,16 @@ def describe(collection, *, activity=None, by_id=None, watch=None, machine="", w
     for target in collection.get("targets") or []:
         row = rows.get(target.get("key")) or {}
         slot = "movie" if movie else _slot(target, row)
-        holder = next(
-            (
-                item
-                for item in found
-                if movie
-                or (
-                    slot
-                    and slot[1] in (item.get("seasons") or {}).get(str(slot[0]), ())
-                )
-            ),
-            None,
-        )
+        if movie:
+            holder = found[0] if found else None
+        elif slot and found:
+            s_key, e_num = str(slot[0]), slot[1]
+            holder = next(
+                (item for item in found if e_num in found_sets[id(item)].get(s_key, ())),
+                None,
+            )
+        else:
+            holder = None
         if row.get("published") and (row.get("subtitle_satisfied") or row.get("waived")):
             if row.get("subtitle_published") is False and not row.get("waived"):
                 # A subtitle was matched but is not in the library yet, or cannot be written.
@@ -239,12 +260,19 @@ def describe(collection, *, activity=None, by_id=None, watch=None, machine="", w
     }
 
 
-def plex_index(root, config, *, activity=None, cached_only=False):
-    """`describe` 要的 `by_id`；没连 Plex 或还没读到媒体库时是 None。"""
+def _plex_index_with_sets(root, config, *, activity=None, cached_only=False):
     status, works = plex.snapshot(
         root, config, with_works=True, activity=activity, cached_only=cached_only
     )
-    return _build_or_get_index(status, works)[0] if status.get("state") == "ready" else None
+    if status.get("state") != "ready":
+        return None, None
+    by_id, _, season_sets = _build_or_get_index(status, works)
+    return by_id, season_sets
+
+
+def plex_index(root, config, *, activity=None, cached_only=False):
+    """`describe` 要的 `by_id`；没连 Plex 或还没读到媒体库时是 None。"""
+    return _plex_index_with_sets(root, config, activity=activity, cached_only=cached_only)[0]
 
 
 def annotate(root, config, collections, *, mode=None, activity=None):
@@ -256,7 +284,7 @@ def annotate(root, config, collections, *, mode=None, activity=None):
     sizes = controls.summaries(root, mode or namespace(config), cid, activity=transfers)
     idle = controls.Activity()
     empty = controls.summary([])
-    by_id = plex_index(root, config, activity=activity)
+    by_id, season_sets = _plex_index_with_sets(root, config, activity=activity)
     watch = None
     machine = ""
     web = plex.web_base(config)
@@ -272,19 +300,20 @@ def annotate(root, config, collections, *, mode=None, activity=None):
         if _tracking(collection) and report.get("later"):
             collection["report"] = {**report, "later": [], "complete": False}
         collection["readiness"] = describe(
-            collection, activity=transfers.get(cid, idle),
-            by_id=by_id, watch=watch, machine=machine, web=web,
+            collection,
+            activity=transfers.get(cid, idle),
+            by_id=by_id,
+            season_sets=season_sets,
+            watch=watch,
+            machine=machine,
+            web=web,
         )
     return collections
 
 
 def collections(library, *, limit=200, activity=None):
     """The library's collections, newest first, each with its readiness."""
-    rows = library.store.all(
-        "SELECT * FROM collections WHERE state<>'deleted' ORDER BY updated DESC LIMIT ?",
-        (limit,),
-    )
-    found = [library.from_row(row) for row in rows]
+    found = library.listed("updated")[:limit]
     return annotate(library.folder, library.config(), found, activity=activity)
 
 

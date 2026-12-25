@@ -448,6 +448,9 @@ def push(root, config, activity=None):
         ]
         if not pending:
             continue
+        starts = card.get("_plex_starts") or {}
+        if any(s != "movie" for s in pending) and len(starts) != 1:
+            continue
         episodes = _episodes(config, subject)
         mark, settled = plan_marks(card, episodes, done.get(subject, set()))
         if not settled:

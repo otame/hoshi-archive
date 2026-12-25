@@ -7,7 +7,9 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import unicodedata
+from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import lru_cache
@@ -488,8 +490,37 @@ def _part_continuations(blocks, season, parts, release, pinned=None):
     return {source or season: (season, offset)} if agree else {}
 
 
+_plan_local = threading.local()
+
+
+@contextmanager
+def plan_caches():
+    """在单次 build_plan 内复用 transfer_continuations 与同目录字幕扫描结果。"""
+    before = getattr(_plan_local, "caches", None)
+    _plan_local.caches = {
+        "continuations": {},
+        "roots": {},
+        "sidecar_dirs": {},
+    }
+    try:
+        yield _plan_local.caches
+    finally:
+        _plan_local.caches = before
+
+
+def active_plan_caches():
+    return getattr(_plan_local, "caches", None)
+
+
 def transfer_continuations(assets, collection):
     """``season_continuations`` of each download's files, keyed by transfer ID."""
+    caches = active_plan_caches()
+    cache_key = None
+    if caches is not None:
+        cache_key = (id(assets), len(assets), id(collection))
+        cached = caches["continuations"].get(cache_key)
+        if cached is not None:
+            return cached
     manifests, releases, parts, pinned = {}, {}, {}, {}
     shifted = {}
     for asset in assets:
@@ -521,7 +552,7 @@ def transfer_continuations(assets, collection):
             parts.setdefault(transfer, asset["parts"])
         if asset.get("pack_part"):
             pinned.setdefault(transfer, asset["pack_part"])
-    return {
+    result = {
         transfer: continued
         for transfer, paths in manifests.items()
         if (
@@ -535,6 +566,9 @@ def transfer_continuations(assets, collection):
             )
         )
     }
+    if caches is not None and cache_key is not None:
+        caches["continuations"][cache_key] = result
+    return result
 
 
 _FILE_DATE = re.compile(
@@ -854,6 +888,12 @@ def media_executable(name, config):
 
 
 _probed = threading.local()
+_probe_store = threading.local()
+_PROBE_LRU_MAX = 8192
+_PROBE_DB_MAX = 20000
+_probe_lru_lock = threading.Lock()
+_probe_lru: OrderedDict = OrderedDict()
+_probe_writes = 0
 
 
 @contextmanager
@@ -867,13 +907,97 @@ def watching_probes(callback):
         _probed.callback = before
 
 
+@contextmanager
+def persistent_probe_cache(data_dir):
+    """在本线程内启用 operations.sqlite3 的 probe_cache 持久化缓存，重启与硬链接复用探测结果。"""
+    before = getattr(_probe_store, "data_dir", None)
+    _probe_store.data_dir = data_dir
+    try:
+        yield
+    finally:
+        _probe_store.data_dir = before
+
+
+def _probe_db_read(data_dir, cache_key):
+    try:
+        from .subtitles import database
+
+        with database(data_dir) as db:
+            row = db.execute(
+                "SELECT payload FROM probe_cache WHERE cache_key=?", (cache_key,)
+            ).fetchone()
+        if not row:
+            return None
+        value = json.loads(row["payload"])
+        if isinstance(value, dict) and value.get("streams"):
+            return value
+    except Exception:
+        pass
+    return None
+
+
+def _probe_db_write(data_dir, cache_key, value):
+    global _probe_writes
+    try:
+        from .subtitles import database
+
+        raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        with database(data_dir) as db:
+            db.execute(
+                "INSERT OR REPLACE INTO probe_cache(cache_key, payload, updated) VALUES(?,?,?)",
+                (cache_key, raw, time.time()),
+            )
+            _probe_writes += 1
+            if _probe_writes % 500 == 0:
+                db.execute(
+                    """DELETE FROM probe_cache WHERE cache_key IN (
+                           SELECT cache_key FROM probe_cache
+                           ORDER BY updated DESC LIMIT -1 OFFSET ?
+                       )""",
+                    (_PROBE_DB_MAX,),
+                )
+    except Exception:
+        pass
+
+
 def probe(path, config, *, require_video=True, include_data_hash=False):
-    value = _cached_probe(
-        str(path),
-        tuple(stamp(path)),
-        media_executable("ffprobe", config),
-        bool(include_data_hash),
-    )
+    st = Path(path).stat()
+    signature = (0, st.st_ino, st.st_size, st.st_mtime_ns)
+    exe = media_executable("ffprobe", config)
+    data_hash = bool(include_data_hash)
+    if st.st_ino:
+        mem_key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, exe, data_hash)
+    else:
+        mem_key = (str(Path(path).resolve()), st.st_size, st.st_mtime_ns, exe, data_hash)
+    with _probe_lru_lock:
+        value = _probe_lru.get(mem_key)
+        if value is not None:
+            _probe_lru.move_to_end(mem_key)
+    if value is None:
+        data_dir = getattr(_probe_store, "data_dir", None)
+        db_key = None
+        if data_dir is not None:
+            db_key = token(
+                [
+                    "ffprobe-v1",
+                    st.st_ino if st.st_ino else str(Path(path).resolve()),
+                    st.st_size,
+                    st.st_mtime_ns,
+                    Path(path).suffix.lower(),
+                    exe,
+                    data_hash,
+                ]
+            )
+            value = _probe_db_read(data_dir, db_key)
+        if value is None:
+            value = _cached_probe(str(path), signature, exe, data_hash)
+            if data_dir is not None and db_key is not None:
+                _probe_db_write(data_dir, db_key, value)
+        with _probe_lru_lock:
+            _probe_lru[mem_key] = value
+            _probe_lru.move_to_end(mem_key)
+            while len(_probe_lru) > _PROBE_LRU_MAX:
+                _probe_lru.popitem(last=False)
     if callback := getattr(_probed, "callback", None):
         callback(str(path))
     if require_video and not any(
@@ -883,7 +1007,6 @@ def probe(path, config, *, require_video=True, include_data_hash=False):
     return value
 
 
-@lru_cache(maxsize=512)
 def _cached_probe(path, signature, exe, include_data_hash=False):
     cmd = [
         exe,
@@ -917,3 +1040,11 @@ def _cached_probe(path, signature, exe, include_data_hash=False):
     if tuple(stamp(path)) != signature:
         raise MediaError("SOURCE_CHANGED", "探测期间源文件已变化")
     return value
+
+
+def _clear_probe_cache():
+    with _probe_lru_lock:
+        _probe_lru.clear()
+
+
+_cached_probe.cache_clear = _clear_probe_cache

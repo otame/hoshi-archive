@@ -18,6 +18,7 @@ from .common import (
     db_at,
     fold,
     http_json,
+    index_community_targets,
     namespace,
     numeric_id,
     read_url,
@@ -63,6 +64,7 @@ def import_release(root, manifest, read_asset):
             "INSERT INTO community VALUES(?,?)",
             ((sid, compact(val)) for sid, val in buckets.items()),
         )
+        index_community_targets(con, buckets)
         con.execute(
             "INSERT OR REPLACE INTO mapping_version VALUES(1,?,?)",
             (version, time.time()),

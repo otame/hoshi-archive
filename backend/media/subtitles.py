@@ -63,6 +63,10 @@ _OPERATIONS_BASE_SCHEMA = """
       audio TEXT NOT NULL, summary TEXT NOT NULL, PRIMARY KEY(dest,output));
   CREATE TABLE IF NOT EXISTS library_roots (root TEXT PRIMARY KEY, ident TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS fonts (sha256 TEXT PRIMARY KEY, path TEXT NOT NULL, name TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS probe_cache (
+      cache_key TEXT PRIMARY KEY, payload TEXT NOT NULL, updated REAL NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS ix_probe_cache_updated ON probe_cache(updated);
 """
 
 
@@ -234,6 +238,19 @@ def _migrate_operations_v7(conn):
     )
 
 
+def _migrate_operations_v8(conn):
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS probe_cache(
+               cache_key TEXT PRIMARY KEY,
+               payload TEXT NOT NULL,
+               updated REAL NOT NULL
+           )"""
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_probe_cache_updated ON probe_cache(updated)"
+    )
+
+
 def database(data_dir):
     """media/operations.sqlite3 上的一次事务（见 backend.db.transaction）。"""
     path = operations_path(data_dir)
@@ -246,6 +263,7 @@ def database(data_dir):
             5: _migrate_operations_v5,
             6: _migrate_operations_v6,
             7: _migrate_operations_v7,
+            8: _migrate_operations_v8,
         },
         base_version=3,
         timeout=30,

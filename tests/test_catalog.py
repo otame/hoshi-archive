@@ -533,6 +533,57 @@ def test_crosswalk_checksums_are_atomic(tmp_path):
             )["targets"][0]["id"]
             == 99
         )
+        assert [
+            r[0]
+            for r in con.execute(
+                "SELECT subject FROM community_targets WHERE kind='movie' AND target_id='99'"
+            ).fetchall()
+        ] == [123]
+
+
+@pytest.mark.integration
+def test_catalog_v6_subjects_index_sync_and_reverse_lookup(tmp_path, monkeypatch):
+    card = {
+        "subject_id": 778899,
+        "title": "星轨索引测试",
+        "original_title": "Hoshi Index",
+        "date": "2026-04-01",
+        "type": "TV",
+        "regions": ["JP"],
+        "poster": None,
+        "score": 8.5,
+        "votes": 200,
+        "url": "https://bgm.tv/subject/778899",
+        "aliases": [],
+        "summary": "",
+        "episode_count": 12,
+    }
+    monkeypatch.setattr(discovery, "year_page", lambda config, year, offset: ([card], 1, 1))
+    cfg = {"mode": "live"}
+    discovery.sync_year(tmp_path, cfg, 2026)
+    with db_at(tmp_path) as con:
+        assert con.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert con.execute(
+            "SELECT year FROM subjects WHERE namespace='live' AND subject_id=778899"
+        ).fetchone()[0] == 2026
+    assert discovery.subject(tmp_path, cfg, 778899)["title"] == "星轨索引测试"
+
+    subjects_raw = json.dumps(
+        {
+            "schemaVersion": 1,
+            "subjects": [
+                {"bangumiId": 778899, "targets": [{"type": "tv", "id": 556677, "season": 1, "episode": 1, "episodeEnd": 12}]}
+            ],
+        }
+    ).encode()
+    manifest = {
+        "schemaVersion": 1,
+        "sourceCommit": "c" * 40,
+        "files": {"subjects.json": {"sha256": hashlib.sha256(subjects_raw).hexdigest()}},
+    }
+    matching.import_release(tmp_path, manifest, lambda _, name: subjects_raw)
+    linked = discovery.linked_subjects_for_work(tmp_path, cfg, "tmdb", "tv", "556677")
+    assert len(linked) == 1 and linked[0]["subject_id"] == 778899
 
 
 @pytest.mark.integration

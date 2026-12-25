@@ -11,7 +11,7 @@ import subprocess
 from pathlib import Path
 
 from . import container_check, durations
-from .core import MediaError, confined, media_executable, probe
+from .core import MediaError, confined, media_executable, persistent_probe_cache, probe
 from .library_subtitles import (
     MIN_LINES,
     beside,
@@ -534,6 +534,13 @@ def check_collection(data_dir, config, collection, *, level="light", keys=None, 
     """
     if level not in VALID_LEVELS:
         raise MediaError("INVALID_LEVEL", "检查强度仅支持 light 或 sampled")
+    with persistent_probe_cache(data_dir):
+        return _check_collection_inner(
+            data_dir, config, collection, level=level, keys=keys, plex=plex
+        )
+
+
+def _check_collection_inner(data_dir, config, collection, *, level="light", keys=None, plex=None):
     roots = [r for r in (*source_roots(data_dir, config), library_root(config, collection)) if r]
     wanted = set(keys) if keys else None
     rows = (collection.get("report") or {}).get("rows") or ()
