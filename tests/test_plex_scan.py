@@ -355,14 +355,20 @@ def test_burst_scan_requests_coalesce_followup_syncs(tmp_path, monkeypatch):
     monkeypatch.setattr(plex.scan, "_scan_debounce", 0.05)
     monkeypatch.setattr(plex.scan, "_scan_followups", (0.12, 0.12))
     scans, syncs = [], []
+    cfg = {**config(), "plex_url": "http://burst.test:32400", "plex_token": "tok"}
+    # 前面的用例入库后，后台线程可能到这时才扫描；只记这条用例自己发起的。
     monkeypatch.setattr(plex.scan, "known_mounts", lambda root, cfg: [])
     monkeypatch.setattr(
         plex.scan,
         "scan_folders",
-        lambda cfg, folders, mounts=(): (scans.append(tuple(folders)) or True, "ok"),
+        lambda used, folders, mounts=(): (
+            used["plex_url"] != cfg["plex_url"] or scans.append(tuple(folders)) or True, "ok"
+        ),
     )
-    monkeypatch.setattr(plex.scan, "request_sync", lambda root, cfg, act=None: syncs.append(1))
-    cfg = {**config(), "plex_url": "http://plex.test:32400", "plex_token": "tok"}
+    monkeypatch.setattr(
+        plex.scan, "request_sync",
+        lambda root, used, act=None: syncs.append(1) if root == tmp_path else None,
+    )
 
     # 第一次扫描完成后，在跟进同步尚未到期前再次入库，旧一轮跟进同步应被重置。
     plex.request_scan(tmp_path, cfg, ["/data/TV Shows/ShowA"])
