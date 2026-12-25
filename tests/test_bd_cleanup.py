@@ -476,6 +476,75 @@ def test_cleanup_resumes_interrupted_unlinks_without_reissuing_delete(setup, mon
         restarted.close()
 
 
+@pytest.mark.parametrize("retention", ["retire_on_publish", "keep_seeding"])
+def test_only_a_seeding_download_shares_its_files_with_the_library(setup, tmp_path, retention):
+    """做种的任务用硬链接，不另占空间；不做种的入库后就是独立文件，下载目录不留东西。"""
+    lib, root, qb, add, refresh = setup
+    (root / "keep.txt").unlink()
+    cid, tid = add()
+    with db(lib.folder, "live") as conn:
+        conn.execute("UPDATE transfers SET retention_mode=? WHERE id=?", (retention, tid))
+    assert refresh(cid, cleanup=False)["complete"]
+    seeding = retention == "keep_seeding"
+    published = [p for p in (tmp_path / "tv").rglob("*") if p.suffix in {".mkv", ".srt"}]
+    assert len(published) == 3 and {p.stat().st_nlink for p in published} == {1 + seeding}
+    assert refresh(cid)["source_cleanup"]["status"] == ("seeding" if seeding else "completed")
+    assert root.exists() == bool(qb.jobs) == seeding
+    assert all(p.stat().st_nlink == 1 + seeding for p in published)
+
+
+def test_files_the_library_did_not_take_stay_behind_alone(setup):
+    """说不准能不能丢的文件单独留下，其余照常清理；移除任务后重试也认得同一份清单。"""
+    import zipfile
+
+    lib, root, qb, add, refresh = setup
+    with zipfile.ZipFile(root / "OP.zip", "w") as archive:
+        archive.writestr("OP/01 Opening.flac", b"music")
+        archive.writestr("game/data.pak", b"unknown")
+    (root / "Extras").mkdir()
+    (root / "Extras" / "project.xyz").write_bytes(b"unknown")
+    for name in ("OP.zip", "Extras/project.xyz"):
+        qb.members.append({"name": "Show/" + name, "size": (root / name).stat().st_size,
+                           "priority": 1, "index": len(qb.members), "progress": 1})
+    cid, tid = add()
+    qb.ack = False
+    assert refresh(cid)["source_cleanup"]["status"] == "pending"
+    assert (root / "Show S01E01.mkv").exists()
+    qb.ack = True
+    lib.clock.advance(60)
+    cleanup = refresh(cid)["source_cleanup"]
+    assert (cleanup["status"], cleanup["files"]) == ("completed", 4), cleanup
+    assert "OP.zip 等 2 个文件没有入库" in cleanup["message"]
+    assert sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()) == [
+        "Extras/project.xyz", "OP.zip", "keep.txt",
+    ]
+    assert service.list_transfers(lib.folder, lib.config(), cid)[0]["status"] == "retired"
+    assert any("OP.zip" in r["detail"] for r in lib.store.all(
+        "SELECT detail FROM audit WHERE action='source_cleanup' AND collection_id=?", (cid,)))
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_single_file_torrent_takes_its_own_folder_along(setup, shared):
+    """只有一个文件的种子，下载器给出的内容路径是文件本身；种子自带的外层文件夹也要清掉。"""
+    _lib, pack, qb, add, refresh = setup
+    base, own = pack.parent, pack.parent / "category" / "[Group] Show"
+    clip = own / "BD" / "Show S01E01.mkv"
+    clip.parent.mkdir(parents=True)
+    shutil.copyfile(SAMPLE, clip)
+    (clip.parent / "@eaDir").mkdir()
+    (clip.parent / "@eaDir" / "thumb.jpg").write_bytes(b"thumbnail")
+    if shared:
+        (own / "mine.txt").write_text("user file")
+    cid, _ = add()
+    qb.jobs[0].update(save_path=str(base / "category"), content_path=str(clip))
+    qb.members = [{**qb.members[0], "name": "[Group] Show/BD/" + clip.name}]
+    result = refresh(cid)
+    assert result["source_cleanup"]["status"] == "completed", result
+    # 保存目录是大家共用的，空了也不删；文件夹里有别的文件时只删自己的那一层。
+    assert (base / "category").is_dir() and not clip.parent.exists()
+    assert own.exists() == shared and (pack / "Show S01E01.mkv").exists()
+
+
 def test_single_file_torrent_removes_only_that_file(setup):
     _lib, pack, qb, add, refresh = setup
     cid, _ = add()

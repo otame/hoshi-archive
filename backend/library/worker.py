@@ -175,6 +175,8 @@ class Worker:
         if (
             not missing
             or needs_preview(c)
+            # Downloaded files whose episodes were not recognised may be these very ones.
+            or any(i.get("code") == "PACK_OUTSIDE" for i in report.get("issues") or ())
             or any(
                 t.get("status") not in {"ready", "retiring", "retired"}
                 for t in batch.get("transfers") or ()

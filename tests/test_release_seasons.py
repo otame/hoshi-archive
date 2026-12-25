@@ -238,10 +238,12 @@ def test_files_already_on_the_merged_numbers_are_left_alone():
     assert source_keys(
         labelled[0], collection, release="Show S2", continuations={2: (1, 0)}
     )[0] == ["S01E29"]
-    # 没标季、集号就是这一段自己的：不用换算。
-    assert season_continuations(
-        [f"[{n:02d}].mkv" for n in range(29, 39)], collection, "Show S2"
-    ) == {}
+    # 没标季、集号就是这一段自己的：集号不变，但标题里的第二季要说明是哪一季，不然会认成 S02E29。
+    bare = [f"[{n:02d}].mkv" for n in range(29, 39)]
+    continued = season_continuations(bare, collection, "Show S2")
+    assert continued == {2: (1, 0)}
+    assert source_keys(bare[0], collection, release="Show S2", continuations=continued)[0] == ["S01E29"]
+    assert season_continuations(bare, collection, "Show Part 2") == {}
     # 带累计集号的，要和换算结果一致。
     running = [f"Show S2 [{n:02d}({n + 28})].mkv" for n in range(1, 11)]
     assert season_continuations(running, collection, "Show S2") == {2: (1, 28)}

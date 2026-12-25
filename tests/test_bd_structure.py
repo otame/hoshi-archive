@@ -436,6 +436,38 @@ def test_release_title_range_numbers_one_provider_season_straight_through():
     assert source_keys(yabai_pack()[0], c, release=single)[0] == ["S01E01"]
 
 
+def test_release_title_calls_the_end_of_the_season_a_season_of_its_own():
+    # TMDB lists both broadcast seasons as one season of 25 episodes; 13–25 were selected.
+    c = order(1, range(13, 26))
+    c["work"] = {
+        "kind": "tv",
+        "title": "婚戒物语",
+        "original_title": "結婚指輪物語",
+        "aliases": ["Kekkon Yubiwa Monogatari II", "Kekkon Yubiwa Monogatari"],
+    }
+    folder = "[H-Enc] Kekkon Yubiwa Monogatari II (BDRip 1080p HEVC FLAC)"
+    release = "[H-Enc] 婚戒物语 第二季 / Kekkon Yubiwa Monogatari II (BDRip 1080p HEVC FLAC)"
+
+    def pack(numbers):
+        return [f"{folder}/Kekkon Yubiwa Monogatari II - {n:02d}.mkv" for n in numbers]
+
+    part = {"season": 1, "index": 2, "label": 2, "first": 13, "last": 25}
+    paths = pack(range(13, 26))
+    # With the part saved with the download, and for downloads that have none.
+    for scope in ({**c, "parts": [part]}, c):
+        continued = season_continuations(paths, scope, release)
+        assert continued == {2: (1, 0)}
+        assert [
+            source_keys(p, scope, release=release, continuations=continued)[0] for p in paths
+        ] == [[t["key"]] for t in c["targets"]]
+    # A second season of its own: it restarts, holds other episodes than those selected,
+    # or the provider has a season two, whose number no part carries.
+    assert season_continuations(pack(range(1, 14)), c, release) == {}
+    assert season_continuations(pack(range(13, 25)), c, release) == {}
+    assert season_continuations(paths, order(1, range(1, 26)) | {"work": c["work"]}, release) == {}
+    assert season_continuations(paths, {**c, "parts": [{**part, "label": None}]}, release) == {}
+
+
 def test_specials_beside_a_season_need_a_label_or_their_exact_title():
     c = yabai_order(specials=(1, 2))
     folder = f"{YABAI} [Ma10p_1080p]"

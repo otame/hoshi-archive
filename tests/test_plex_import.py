@@ -820,6 +820,9 @@ def test_a_collection_registers_the_episodes_plex_already_has(tmp_path):
         running = {"transfers": [{"status": "ready"}, {"status": "downloading"}]}
         missing = {"rows": [{"key": k} for k in keys]}
         assert library._fill_from_plex(library.collection(cid), running, missing) is False
+        # 下好了但集号全认到片单外的也一样：先等核对，不拿 Plex 里的旧文件充数。
+        unread = {**missing, "issues": [{"code": "PACK_OUTSIDE"}]}
+        assert library._fill_from_plex(library.collection(cid), {}, unread) is False
         assert ledger.active_versions(library.folder, cid) == {}
         before = _tree(tv, movies)
         _drain(library, rounds=6)

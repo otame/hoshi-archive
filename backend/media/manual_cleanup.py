@@ -1,7 +1,7 @@
 """Remove the source files of finished downloads when the user asks, for one or many orders.
 
-Automatic retirement keeps a whole download as soon as one member lacks a verified copy in
-the library, so a BD pack with a menu clip or an unknown file stays on disk. Here the user
+Automatic retirement keeps a whole download as soon as a video, soundtrack or subtitle in it
+lacks a verified copy in the library, so a BD pack with a menu clip stays on disk. Here the user
 has looked at a preview and decided: the downloader task is removed and every file listed
 in the torrent is deleted. Fonts are collected first. Anything that cannot be attributed to
 one of this app's own finished downloads is still left alone.
@@ -23,7 +23,7 @@ from ..transfers.store import db as transfer_db
 from ..transfers.store import load
 from ..transfers.torrents import TransferError
 from . import rar
-from .cleanup import _receipt, _unlink_recorded, prune
+from .cleanup import _receipt, _unlink_recorded, own_folder, prune
 from .core import FONT_SUFFIXES, VIDEO_SUFFIXES, MediaError, classify, same_stamp, stamp, token
 from .retirement import (
     ARCHIVES,
@@ -126,7 +126,7 @@ def _members(config, remote, files, torrents):
     content = pure_path(str(remote.get("content_path") or ""))
     base, pack = _check_scope(config, content, remote["hash"], torrents)
     save = pure_path(str(remote.get("save_path") or ""))
-    records, kept = {}, []
+    records, kept, folder = {}, [], None
     for item in files:
         try:
             name, path = _member_path(
@@ -134,6 +134,8 @@ def _members(config, remote, files, torrents):
             )
         except MediaError as exc:
             raise Skip(exc.message + "，已保留源文件") from exc
+        if path == pack:
+            folder = own_folder(base, path, name)
         if path.is_symlink() or (path.exists() and not path.is_file()):
             kept.append({"name": name, "reason": "不是普通文件"})
             continue
@@ -143,7 +145,7 @@ def _members(config, remote, files, torrents):
             kept.append({"name": name, "reason": "路径经过链接重定向"})
             continue
         records[str(path)] = stamp(path)
-    return base, pack, records, kept
+    return base, pack, records, kept, folder
 
 
 def _check_library(pack, roots):
@@ -191,7 +193,8 @@ def _stopped_job(config, journal, torrents, roots):
             kept.append({"name": path.name, "reason": "文件在入库后有变化"})
             continue
         records[name] = sig
-    return {"base": base, "pack": pack, "records": records, "kept": kept, "hash": ""}
+    return {"base": base, "pack": pack, "folder": journal.get("folder"), "records": records,
+            "kept": kept, "hash": ""}
 
 
 def _job(library, config, qb, c, row, roots):
@@ -234,6 +237,7 @@ def _job(library, config, qb, c, row, roots):
             return {
                 "base": Path(journal["base"]),
                 "pack": pack,
+                "folder": journal.get("folder"),
                 "records": records,
                 "kept": [],
                 "hash": "",
@@ -251,11 +255,12 @@ def _job(library, config, qb, c, row, roots):
         raise Skip("下载器报告文件缺失，请先在下载器中处理")
     if state in UNSETTLED or state.startswith("checking"):
         raise Skip("下载器正在校验或移动文件，请稍后再试")
-    base, pack, records, kept = _members(
+    base, pack, records, kept, own = _members(
         config, remote, client.files(remote["hash"]), torrents
     )
     _check_library(pack, roots)
-    return {"base": base, "pack": pack, "records": records, "kept": kept, "hash": remote["hash"],
+    return {"base": base, "pack": pack, "folder": own, "records": records, "kept": kept,
+            "hash": remote["hash"],
             "seeding": not state.startswith(("stopped", "paused"))}
 
 
@@ -509,7 +514,7 @@ def _delete_files(job):
             kept.append({"name": label, "reason": "确认后文件有变化，已保留"})
         except OSError:
             kept.append({"name": label, "reason": "无法删除，请检查下载目录的写入权限"})
-    prune(pack)
+    prune(job.get("folder") or pack)
     return deleted, kept
 
 
@@ -633,6 +638,7 @@ def run(library, raw_ids, expected, keep=None):
                     {
                         "pack": str(job["pack"]),
                         "base": str(job["base"]),
+                        "folder": job.get("folder"),
                         "records": job["delete"],
                     },
                     "pending",

@@ -85,6 +85,33 @@ _AUDIO_LABEL = re.compile(
 )
 
 
+_GROUP = re.compile(r"^\s*[\[【][^\]】]*[\]】]\s*")
+_TECHNICAL = re.compile(r"\s*(?:\([^()]*\)|\[[^\[\]]*\]|【[^】]*】)\s*$")
+
+
+def _bare_title(stem):
+    """A file name without its leading "[Group]" and trailing "(BDRip 1080p)" labels."""
+    stem = _GROUP.sub("", stem, count=1)
+    while (shorter := _TECHNICAL.sub("", stem)) != stem:
+        stem = shorter
+    return re.sub(r"[\W_]+", " ", stem.casefold()).strip()
+
+
+def _same_title(name, candidates):
+    """The one video a soundtrack is named after, less the group and the format labels:
+    "Extra/Title_DTS HD-MA_5.1.mka" beside "[Group] Title (BDRip 1080p FLAC).mkv". The
+    soundtrack must say that it is one, and no second video may bear the same title."""
+    title = _AUDIO_LABEL.sub("", name.stem)
+    if title == name.stem or name.suffix.lower() not in _SOUNDTRACKS:
+        return None
+    wanted = _bare_title(title)
+    same = {
+        path for path, _, video in candidates
+        if wanted and _bare_title(PurePosixPath(video).stem) == wanted
+    }
+    return same.pop() if len(same) == 1 else None
+
+
 def _audio_destination(relative, candidates, folders, selected, collection, release, continuations):
     # A film title or a bonus label alone can also describe a song or another cut.
     # Prefer the longest complete video stem followed only by audio labels.
@@ -123,7 +150,8 @@ def _audio_destination(relative, candidates, folders, selected, collection, rele
     if not named and (
         movie or classify_in(collection, label.with_suffix(".mkv")) == "extra"
     ):
-        return None
+        video = _same_title(name, candidates)
+        return video if video in selected else None
     dest = association(
         str(label), candidates, collection, release=release, continuations=continuations
     )

@@ -175,6 +175,10 @@ def test_keys_outside_the_collection(downloads):
         {"mappings": {"Show NCOP.mkv": ["S01E09"]}},
     )
     assert found == {}
+    # Nothing of this download is in the collection, which has to be said.
+    silent = issues.pop()
+    assert (silent["code"], silent["relative"]) == ("PACK_OUTSIDE", "Show - 05.mkv")
+    assert "1 个视频认成了 S01E05" in silent["message"]
     assert issues == [
         {
             "code": "TARGET_OUTSIDE",
@@ -184,6 +188,9 @@ def test_keys_outside_the_collection(downloads):
         }
         for rel in ("Show S01E01-E02.mkv", "Show NCOP.mkv")
     ]
+    # A pack usually holds more episodes than were selected.
+    found, issues, _ = _entries(downloads, _collection(1), [single, downloads("Show - 01.mkv")])
+    assert list(found) == ["S01E01"] and issues == []
 
 
 def test_non_video_members_become_extras_with_their_issues(downloads):
