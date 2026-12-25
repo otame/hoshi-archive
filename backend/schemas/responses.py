@@ -1265,7 +1265,7 @@ class PlanTask(Shape):
 
 
 class CollectionList(Shape):
-    collected_at: str = Field(description="这份列表读出来的时间；响应迟到时页面用它说明看到的是什么时候的状态")
+    collected_at: str = Field(description="这份列表读出来的时间。内容没有变化时接口答 304，不带新的时间")
     items: list[CollectionSummary]
 
 

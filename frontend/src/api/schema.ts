@@ -3532,7 +3532,7 @@ export interface components {
         CollectionList: {
             /**
              * Collected At
-             * @description 这份列表读出来的时间；响应迟到时页面用它说明看到的是什么时候的状态
+             * @description 这份列表读出来的时间。内容没有变化时接口答 304，不带新的时间
              */
             collected_at: string;
             /** Items */

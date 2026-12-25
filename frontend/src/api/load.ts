@@ -47,20 +47,28 @@ export function forgetKept(path: string) {
   kept.delete(path);
 }
 
-function peekKept<T>(path: string): T | null {
+function peekKept<T>(path: string): { data: T | null; at: number } {
   const entry = kept.get(path);
-  return entry?.data && Date.now() - (entry.at || 0) < KEEP_MS ? (entry.data as T) : null;
+  const at = entry?.at || 0;
+  return entry?.data && Date.now() - at < KEEP_MS ? { data: entry.data as T, at } : { data: null, at: 0 };
 }
 
 /** 读取并在 tick 变化时刷新一个 GET 接口。T 是响应类型（见 api/types.ts），
  *  没给时退回宽松的 Data。
- *  `keep`：先用内存里上次的结果画出来，再在后台刷新（见 keptGet）。 */
+ *  `keep`：先用内存里上次的结果画出来，再在后台刷新（见 keptGet）。
+ *  返回的 `at` 是手上这份数据最近一次读到的时刻（毫秒），还没有数据时为 0；服务端答「没有变化」
+ *  （304）也算读到了，所以要判断读取是否迟到看它，不要看响应体里的时间。 */
 export function useLoad<T = Data>(path: string, tick = 0, keep = false) {
   const [result, setResult] = useState<{
     data: T | null;
+    at: number;
     error: string;
     loading: boolean;
-  }>(() => ({ data: keep && path ? peekKept<T>(path) : null, error: "", loading: true }));
+  }>(() => ({
+    ...(keep && path ? peekKept<T>(path) : { data: null, at: 0 }),
+    error: "",
+    loading: true,
+  }));
   // A poll must never discard the answer it is still waiting for, or a server that is
   // slower than the polling interval would leave the page empty forever.
   const job = useRef<{
@@ -68,7 +76,8 @@ export function useLoad<T = Data>(path: string, tick = 0, keep = false) {
     again: boolean;
     controller: AbortController | null;
     data: T | null;
-  }>({ path: "", again: false, controller: null, data: result.data });
+    at: number;
+  }>({ path: "", again: false, controller: null, data: result.data, at: result.at });
   useEffect(() => {
     const current = job.current;
     return () => {
@@ -87,13 +96,14 @@ export function useLoad<T = Data>(path: string, tick = 0, keep = false) {
     current.controller?.abort();
     current.controller = null;
     current.path = path;
-    if (!refreshing) current.data = keep && path ? peekKept<T>(path) : null;
+    if (!refreshing)
+      Object.assign(current, keep && path ? peekKept<T>(path) : { data: null, at: 0 });
     if (!path) {
-      setResult({ data: null, error: "", loading: false });
+      setResult({ data: null, at: 0, error: "", loading: false });
       return;
     }
     if (refreshing) setResult((old) => ({ ...old, loading: true }));
-    else setResult({ data: current.data, error: "", loading: true });
+    else setResult({ data: current.data, at: current.at, error: "", loading: true });
     let loaded = false;
     const read = () => {
       const controller = new AbortController();
@@ -108,7 +118,8 @@ export function useLoad<T = Data>(path: string, tick = 0, keep = false) {
         .then((data) => {
           if (!mine()) return;
           current.data = data;
-          setResult({ data, error: "", loading: false });
+          current.at = Date.now();
+          setResult({ data, at: current.at, error: "", loading: false });
         })
         .catch((e) => {
           if (!mine()) return;
@@ -116,8 +127,8 @@ export function useLoad<T = Data>(path: string, tick = 0, keep = false) {
           // the page would otherwise be lost to a single dropped request.
           // 先画出来的旧结果（keep）只在没连上时留着：服务端答了「没有」，就不该再摆着它。
           const stays = refreshing || loaded || (keep && !(e instanceof ApiError));
-          if (!stays) current.data = null;
-          setResult({ data: current.data, error: e.message, loading: false });
+          if (!stays) Object.assign(current, { data: null, at: 0 });
+          setResult({ data: current.data, at: current.at, error: e.message, loading: false });
         })
         .finally(() => {
           if (!mine()) return;
@@ -144,9 +155,10 @@ export function useLoad<T = Data>(path: string, tick = 0, keep = false) {
     current.controller = null;
     current.again = false;
     current.data = data;
+    current.at = Date.now();
     // 同时移除 pending，写入前的 keptGet 即使晚到也不能把旧值放回缓存。
     if (keep && path) remember(path, data);
-    setResult({ data, error: "", loading: false });
+    setResult({ data, at: current.at, error: "", loading: false });
   }, [path, keep]);
   return useMemo(() => ({ ...result, replace }), [result, replace]);
 }

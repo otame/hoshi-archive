@@ -37,19 +37,20 @@ function ScopeReminder({ orders }: { orders: CollectionBase[] }) {
   );
 }
 
-/** 列表迟迟没有更新时，说明看到的是什么时候的状态。 */
-function StaleNote({ collected }: { collected?: string }) {
+/** 列表迟迟读不回来时，说明看到的是什么时候的状态。`at` 是最近一次读到的时刻（见 useLoad）：
+ *  片单没有变化时服务端只答 304，那也算读到了，不提醒。 */
+function StaleNote({ at }: { at: number }) {
   const [late, setLate] = useState(false);
   useEffect(() => {
     setLate(false);
-    if (!collected) return;
+    if (!at) return;
     const timer = window.setTimeout(() => setLate(true), 12_000);
     return () => window.clearTimeout(timer);
-  }, [collected]);
-  if (!late || !collected) return null;
+  }, [at]);
+  if (!late || !at) return null;
   return (
     <Notice tone="warn">
-      片库读取较慢，现在显示的是 {new Date(collected).toLocaleTimeString("zh-CN", { hour12: false })} 的状态，读到新的会自动更新。
+      片库读取较慢，现在显示的是 {new Date(at).toLocaleTimeString("zh-CN", { hour12: false })} 的状态，读到新的会自动更新。
     </Notice>
   );
 }
@@ -62,7 +63,7 @@ export function Collections({ search }: { search: string }) {
   const [receiptTone, setReceiptTone] = useState<Tone>("ok");
   const poll = usePollTick(3500);
   // keep：再次打开片库时先画出上次的结果，后台再刷新；导航上悬停时也会先去取（main.tsx）。
-  const { data, error } = useLoad<CollectionList>("/collections", tick + poll, true);
+  const { data, at, error } = useLoad<CollectionList>("/collections", tick + poll, true);
   const listed = useSameItems(data?.items || none);
   // 已经并进 BD 片单的追更片单只是记录：片库里不单列，海报、列表、筛选和就绪都只算 BD 那张。
   // 要看它，在 BD 片单页的「记录」里点开。
@@ -100,7 +101,7 @@ export function Collections({ search }: { search: string }) {
         <LibraryFilters filters={filters} selection={selection} all={all} />
       )}
       <Notice tone={error ? "error" : receiptTone}>{error || receipt}</Notice>
-      <StaleNote collected={data?.collected_at} />
+      <StaleNote at={at} />
       {!selecting && reviews.length > 0 && (
         <ScopeReminder key={reviews.map((c) => c.id + ":" + scopePending(c)).join(",")} orders={reviews} />
       )}
