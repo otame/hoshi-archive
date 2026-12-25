@@ -278,6 +278,7 @@ class Worker:
 
     def _refresh(self, c, lease):
         from ..media import MediaError
+        from ..media.core import watching_probes
 
         cid = c["id"]
         previous_report = c["report"]
@@ -307,7 +308,18 @@ class Worker:
                 )
                 return
             self.update_work_progress(cid, stage="identifying", pending_files=total_targets)
-            config, batch, plan, issues = self.compute(c)
+            seen = set()
+
+            def probed(path):
+                # 同一个文件会读几遍，只算一次；多集合一或带特典时文件数和集数不等，剩余数不减到零。
+                if path not in seen:
+                    seen.add(path)
+                    self.update_work_progress(
+                        cid, pending_files=max(1, total_targets - len(seen))
+                    )
+
+            with watching_probes(probed):
+                config, batch, plan, issues = self.compute(c)
             recognized = int((plan.get("progress") or {}).get("downloaded") or 0)
             self.update_work_progress(
                 cid,

@@ -20,12 +20,15 @@ from ..media.core import (
     VIDEO_SUFFIXES,
     classify,
     confirmed_key,
+    confirmed_part,
     episode_key,
     scoped_keys,
     season_continuations,
     source_keys,
     special_by_title,
+    whole_parts,
 )
+from ..media.decisions import part_number
 from ..media.release_assets import same_video_name
 from ..media.subtitles import language
 from ..release_seasons import episode_matches, named_part
@@ -711,7 +714,8 @@ def select(collection, keys=None, offset=0, files=None):
     if not set(keys) <= known.keys():
         raise TransferError("INVALID_INPUT", "所选的集不在这张片单里，请重新选择", 422)
     if not all(
-        isinstance(name, str) and name and isinstance(key, str) and (not key or key in keys)
+        isinstance(name, str) and name and isinstance(key, str)
+        and (not key or key in keys or _part_key(key) in keys)
         for name, key in files.items()
     ):
         raise TransferError("INVALID_INPUT", "文件只能对应所选的集，或者标为不入库", 422)
@@ -723,6 +727,12 @@ def select(collection, keys=None, offset=0, files=None):
         "library_targets": collection.get("library_targets") or collection["targets"],
         "selected": {"keys": keys, "offset": offset, "files": files},
     }
+
+
+def _part_key(key):
+    """「S01E02#1」是这一集的第 1 段；电影不这样写。"""
+    found = re.fullmatch(r"(S\d+E\d+)#[1-9]\d?", key)
+    return found and found[1]
 
 
 def target_key(target):
@@ -815,6 +825,13 @@ def coverage(paths, collection, *, release="", transfer_id=None):
             "season": evidence.season, "special": evidence.special,
             "recap": evidence.is_decimal_or_recap, "confirmed": reason in ("manual", "confirmed"),
         }
+        if len(keys) == 1:
+            part = (
+                confirmed_part(scope, path) if assigned is None
+                else part_number(collection.get("decisions"), keys[0], f"{transfer_id}:{path}", path)
+            )
+            if part:
+                row["part"] = part
         files.append(row)
         if state == "match":
             for key in keys:
@@ -842,9 +859,11 @@ def coverage(paths, collection, *, release="", transfer_id=None):
                         if not holders[key]:
                             holders.pop(key)
     for rows in holders.values():
-        if len(rows) > 1:
-            for row in rows:
-                row["state"] = "duplicate"
+        split = any(row.get("part") for row in rows)
+        if whole_parts(row.get("part") for row in rows) if split else len(rows) == 1:
+            continue
+        for row in rows:
+            row["state"] = "duplicate"
     published = _published_keys(collection)
     already_published = sorted(
         {
@@ -1104,7 +1123,10 @@ def describe(result):
     notes = []
     if result["missing"]:
         notes.append("缺 " + _names(result["missing"]))
-    doubled = sorted({k for f in files if f["state"] == "duplicate" for k in f["keys"]})
+    split = {k for f in files if f["state"] == "duplicate" and f.get("part") for k in f["keys"]}
+    if split:
+        notes.append(_names(sorted(split)) + " 的分段对不上，要从第 1 段起每段各一个文件")
+    doubled = sorted({k for f in files if f["state"] == "duplicate" for k in f["keys"]} - split)
     if doubled:
         notes.append(_names(doubled) + " 有不止一个文件")
     outside = sorted({k for f in files if f["state"] == "outside" for k in f["keys"]})
@@ -1122,6 +1144,17 @@ def describe(result):
     if result.get("suggested_offset"):
         notes.append(f"集号像是从 01 重新数的，可把集号偏移设为 {result['suggested_offset']}")
     return "，".join(notes)
+
+
+def left_out(paths, collection, transfer_id=None):
+    """用户在核对清单时定为不入库的视频。后来在片单里又指定过用途的不算。"""
+    scope = collection.get("selected")
+    mappings = (collection.get("decisions") or {}).get("mappings") or {}
+    return {
+        path for path in paths
+        if scope and is_video(path) and confirmed_key(scope, path) == ""
+        and path not in mappings and f"{transfer_id}:{path}" not in mappings
+    }
 
 
 def _names(keys):

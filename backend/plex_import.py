@@ -47,7 +47,8 @@ from .media.adoption import adopt
 from .media.core import MediaError, episode_key
 from .media.ledger import classify_source_text, summarize_tier
 from .media.library_roots import ensure_root
-from .media.movie_parts import STACKED
+from .media.movie_parts import STACKED, grouped, on_disk
+from .media.other_extract import OtherScans
 from .media.publish import _path_key
 from .media.replace import _outside_videos, version_folders
 from .media.subtitles import database
@@ -322,6 +323,16 @@ def _movie_parts(config, slot, first, mounts):
     return parts, ""
 
 
+def _whole_episode(paths):
+    """一集的全部分段，按播放顺序列出；没有分段，或者还有别的版本时为空。Plex 只报第一段，
+    其余几段从同一个文件夹里找。"""
+    paths = list(paths)
+    if not paths:
+        return []
+    parts = grouped(next((p for path in paths if (p := on_disk(None, path))), []))
+    return parts if set(paths) <= set(parts) and not any(p.is_symlink() for p in parts) else []
+
+
 def _assess(unit, config, roots, existing, mounts=()):
     """这个单位现在能不能认领。能认领时带上本机路径、媒体库目录和片单类型。"""
     result = {**unit, "status": "blocked", "reason": "", "root": "", "collection_kind": ""}
@@ -341,7 +352,14 @@ def _assess(unit, config, roots, existing, mounts=()):
     if _taken(existing, ref, None).intersection(slots):
         result.update(status="exists", reason=already)
         return result
-    if any(len(slot["files"]) != 1 for slot in slots.values()):
+    whole = {}
+    if unit["kind"] == "tv":
+        # 一集分成 pt1、pt2 的，登记第一段，其余几段跟着它。
+        for key, slot in slots.items():
+            split = _whole_episode(_local(config, name, mounts) for name in slot["files"])
+            if split:
+                whole[key] = split
+    if any(len(slot["files"]) != 1 and key not in whole for key, slot in slots.items()):
         multiple = any(len(slot["files"]) > 1 for slot in slots.values())
         result["reason"] = (
             "同一集在 Plex 里有多个版本，先留下一个再认领"
@@ -351,7 +369,7 @@ def _assess(unit, config, roots, existing, mounts=()):
         return result
     paths, homes, bases = {}, set(), _resolved_roots(roots)
     for key, slot in slots.items():
-        path = _local(config, slot["files"][0], mounts)
+        path = whole[key][0] if key in whole else _local(config, slot["files"][0], mounts)
         if path.is_symlink() or not path.is_file():
             result["reason"] = "星轨在本机找不到 Plex 里的文件：这个目录没有挂载进星轨，或者文件已经移走"
             return result
@@ -373,6 +391,8 @@ def _assess(unit, config, roots, existing, mounts=()):
             result["reason"] = reason
             return result
         result["parts"] = parts
+    elif whole:
+        result["episode_parts"] = whole
     if len(set(paths.values())) != len(paths):
         result["reason"] = "有的文件一个包含多集，暂不支持认领"
         return result
@@ -469,10 +489,10 @@ def _entry_tier(slot_tier, path, roots):
     return _TIER_LABELS.get(classify_source_text(str(path), roots=roots), "unknown")
 
 
-def _duplicates(data_dir, collection, root, season, paths):
+def _duplicates(data_dir, collection, root, season, paths, segments=()):
     """季目录（或电影自己的文件夹）里不在认领之列、文件名却指向同一集的视频：
     ``{集: [文件名]}``。登记为 BD 后它们会被当成旧版本清掉。"""
-    adopted = {_path_key(path) for path in paths.values()}
+    adopted = {_path_key(path) for path in (*paths.values(), *segments)}
     listings, seen, extra = {}, set(), {}
     with database(data_dir) as db:
         for path in paths.values():
@@ -687,7 +707,7 @@ def fill(library, collection, keys):
         }
     held = {name for other in others[ref] for name in other["files"]}
     mounts = plex.library_mounts(config, works)
-    paths, tiers, problems = {}, {}, {}
+    paths, tiers, problems, split = {}, {}, {}, {}
     def problem(message, key):
         problems.setdefault(message, []).append(key)
 
@@ -704,6 +724,9 @@ def fill(library, collection, keys):
             if not path.resolve().is_relative_to(root) or str(path) in held:
                 continue
             local.setdefault(_path_key(path), (path, tier))
+        if kind == "tv" and (whole := _whole_episode(p for p, _ in local.values())):
+            split[key] = whole
+            local = {_path_key(whole[0]): local[_path_key(whole[0])]}
         if not seen:
             problem("星轨在本机找不到 Plex 里的文件：这个目录没有挂载进星轨，或者文件已经移走", key)
         elif kind == "movie" and any(STACKED.search(p.stem) for p, _ in local.values()):
@@ -725,7 +748,10 @@ def fill(library, collection, keys):
     for season in sorted({targets[key].get("season") for key in paths}, key=str):
         batch = {k: p for k, p in paths.items() if targets[k].get("season") == season}
         # 登记之后，入库流程会把这些文件当成旧版本清掉。
-        for key, names in _duplicates(library.folder, collection, root, season, batch).items():
+        for key, names in _duplicates(
+            library.folder, collection, root, season, batch,
+            [p for k in batch for p in split.get(k, ())],
+        ).items():
             where = "文件夹里还有这部电影的别的文件：" if kind == "movie" else "季目录里同一集还有别的文件："
             problem(where + _named(names), key)
             del paths[key]
@@ -741,6 +767,7 @@ def fill(library, collection, keys):
             "path": path,
             "tier": _entry_tier(tiers[key], path, source_roots),
             "release_group": next(iter(credited_groups(path.name)), ""),
+            "parts": split.get(key, [])[1:],
         }
         for key, path in sorted(paths.items())
     ]
@@ -796,6 +823,7 @@ class PlexImporter:
         self.lock = threading.Lock()
         self.thread = None
         self.job = {"state": "idle"}
+        self.other_scans = OtherScans(self)
         self._snapshot: dict | None = None
         self._refresh_thread = None
         self._refresh_state: dict = {
@@ -847,6 +875,10 @@ class PlexImporter:
         existing = _collections(self.library)
         units = _sort_units([_assess(u, config, roots, existing, mounts) for u in found])
         return status, units, mounts
+
+    def plex_units(self, config):
+        """Plex 清单里的全部单位，不查磁盘。"""
+        return self._plex(config)[1]
 
     def unit(self, config, unit_id, *, registered=False):
         """只核对这一个单位，不为它把整个 Plex 清单的文件都查一遍；找不到时为 None。
@@ -1481,10 +1513,11 @@ class PlexImporter:
             "library_root": root,
         }
         parts = unit.get("parts") or []
-        extra = _duplicates(library.folder, draft, root, unit["season"], paths)
-        # 同一部电影的其余几段不是另一份文件。
-        siblings = {path.name for path in parts}
-        extra = {k: names for k, found in extra.items() if (names := [n for n in found if n not in siblings])}
+        # 同一部电影、同一集的其余几段不是另一份文件。
+        split = {key: (unit.get("episode_parts") or {}).get(plex_key) or parts for key, plex_key in origin.items()}
+        extra = _duplicates(
+            library.folder, draft, root, unit["season"], paths, [p for ps in split.values() for p in ps]
+        )
         if extra:
             raise MediaError(
                 "ADOPT_DUPLICATE",
@@ -1499,7 +1532,7 @@ class PlexImporter:
                 "path": path,
                 "tier": _entry_tier(unit["slots"][origin[key]]["tier"], path, source_roots),
                 "release_group": next(iter(credited_groups(path.name)), ""),
-                "parts": parts[1:],
+                "parts": split[key][1:],
             }
             for key, path in sorted(paths.items())
         ]
@@ -1616,6 +1649,7 @@ def season_remap_preview(request: Request, payload: rq.SeasonRemapPreviewRequest
             str(body.get("unit_id") or ""),
             body.get("target_season"),
             watch_policy=str(body.get("watch_policy") or "keep_on_old_season"),
+            first_episode=body.get("first_episode"),
         )
     except MediaError as exc:
         raise HTTPException(422, exc.message) from None
@@ -1702,13 +1736,20 @@ def pairing_undo(request: Request, payload: rq.InventoryReorgUndoRequest):
 
 @router.get("/plex/import/other-videos")
 def other_videos_overview(request: Request, unit_id: str = Query(..., min_length=1)):
-    """H69/H70：扫描剧集或电影 Other 目录中未被 Plex 正篇引用的视频与同名字幕。"""
-    from .media import other_extract
+    """H69/H70：扫描剧集或电影 Other 目录中未被 Plex 正篇引用的视频与同名字幕。
 
+    几秒内读不完时返回 ``state: running`` 和进度，过一会儿用同一个地址再取。
+    """
     try:
-        return other_extract.inspect_other_videos(_importer(request), unit_id)
+        return _importer(request).other_scans.read(unit_id)
     except MediaError as exc:
-        raise HTTPException(422, exc.message) from None
+        raise HTTPException(409 if exc.code == "SCAN_BUSY" else 422, exc.message) from None
+
+
+@router.delete("/plex/import/other-videos")
+def other_videos_cancel(request: Request, unit_id: str = Query(..., min_length=1)):
+    """取消这部作品正在进行的附加目录扫描；只读操作，没有要还原的东西。"""
+    return _importer(request).other_scans.cancel(unit_id)
 
 
 @router.post("/plex/import/other-videos/preview")

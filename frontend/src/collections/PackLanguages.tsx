@@ -63,6 +63,10 @@ export function PackGroups({ draft, languages, setLanguages, pick, pickGroup, bu
   const items = (draft.items as Data[]).filter((i) => !i.unavailable);
   const bonus = items.filter((i) => i.bonus);
   const regular = items.filter((i) => !i.bonus);
+  const film = items.filter((i) => i.film);
+  // 系列包里别的作品：不参与集数判断，也不自动选，这里只说明各有多少份。
+  const others = new Map<string, number>();
+  for (const i of items) if (i.other_work) others.set(i.other_work, (others.get(i.other_work) || 0) + 1);
   const ready = regular.filter((i) => i.hint &&
     (!i.review_reason || (i.needs_language && languages[i.id])));
   const groups = [...new Set(ready.map((i) => spokenOf(i, languages)))].map((code) =>
@@ -112,6 +116,21 @@ export function PackGroups({ draft, languages, setLanguages, pick, pickGroup, bu
             </small>
           )}
         </Notice>
+      )}
+      {(others.size > 0 || film.length > 0) && (
+        <details>
+          <summary>
+            包里另有
+            {[others.size > 0 && ` ${others.size} 部其他作品的字幕`, film.length > 0 && ` ${film.length} 份剧场版字幕`]
+              .filter(Boolean).join("和")}
+            ，没有自动选用
+          </summary>
+          <p className="muted">
+            {[...others].map(([name, n]) => `${name}（${n} 份）`).concat(film.map((i) => i.label.split("/").pop()))
+              .join("、")}
+            。如果其实是这一集的，可以在那一集点「调整」选用。
+          </p>
+        </details>
       )}
       {folderGroups.length > 1 && pickGroup && (
         <div role="group" aria-label="按子目录与版式分组选择">
@@ -185,11 +204,13 @@ export function OpeningCompare({ base, episode, item, disabled }: {
 }) {
   const action = useAction();
   const [data, setData] = useState<SubtitleOpening | null>(null);
+  const read = (source = "") => action.run(async () =>
+    setData(await api<SubtitleOpening>(base + "/opening?" + new URLSearchParams(
+      { key: episode, item, ...(source && { source }) }))));
   if (!data) {
     return (
       <div>
-        <button type="button" disabled={disabled || action.busy} onClick={() => action.run(async () =>
-          setData(await api<SubtitleOpening>(base + "/opening?" + new URLSearchParams({ key: episode, item }))))}>
+        <button type="button" disabled={disabled || action.busy} onClick={() => read()}>
           {action.busy ? "正在读取…" : "对比开头的对白"}
         </button>
         <Notice tone="error">{action.message}</Notice>
@@ -200,12 +221,20 @@ export function OpeningCompare({ base, episode, item, disabled }: {
     <div className="pack-opening">
       {([["现在的", data.current], ["选中的", data.candidate]] as const).map(([name, side]) => (
         <section key={name} aria-label={name + "字幕开头"}>
-          <Pill>{name}</Pill> <small>{side.label}</small>
+          <Pill>{name}</Pill>{" "}
+          {side === data.current && data.choices.length > 1 ? (
+            <select aria-label="现在的字幕读哪一份" disabled={disabled || action.busy} value={side.id ?? ""}
+              onChange={(e) => read(e.target.value)}>
+              {!side.id && <option value="">请选择</option>}
+              {data.choices.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+            </select>
+          ) : <small>{side.label}</small>}
           {side.lines.length ? (
             <ol>{side.lines.map((l, n) => <li key={n}><time>{clock(l.start)}</time> {l.text}</li>)}</ol>
           ) : <p className="muted">{side.message}</p>}
         </section>
       ))}
+      <Notice tone="error">{action.message}</Notice>
     </div>
   );
 }

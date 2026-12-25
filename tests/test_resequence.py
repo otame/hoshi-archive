@@ -10,7 +10,16 @@ from test_media import MOVIE, SRT, library  # noqa: F401
 
 from backend.app import create_app
 from backend.media import apply_plan, build_plan
-from backend.media.decisions import clear_mappings, record_sequence, sequence_from
+from backend.media.decisions import (
+    clear_mappings,
+    record_mappings,
+    record_parts,
+    record_sequence,
+    sequence_from,
+)
+from backend.media.duplicates import inspect as duplicate_versions
+from backend.media.ledger import active_versions
+from backend.media.retirement import _proof
 
 
 def targets(*seasons):
@@ -110,6 +119,62 @@ def test_resequenced_files_publish_under_the_chosen_episodes(library):  # noqa: 
     restored = build_plan(data, cfg, c, assets, clear_mappings(decisions, files))
     assert [v["keys"] for v in restored["videos"]] == [
         [f"S01E{n:02d}"] for n in range(1, 5)
+    ]
+
+
+@pytest.mark.integration
+def test_split_episode_is_published_kept_and_cleaned_up_as_one(library):  # noqa: F811
+    """一集由两个文件连续组成：两段一起入库，哪一段都不能被当成多余的旧文件清掉。"""
+    data, cfg, c, video = library
+    stems = [f"[Orbit] 星轨档案 {n:02d} [BDRip]" for n in (1, 2, 3)]
+    assets = [
+        video(n, ".chs.srt" if n != 2 else None, name=f"pack/{stem}.mkv")
+        for n, stem in enumerate(stems, 1)
+    ]
+    assets += [
+        {**assets[n], "path": str(side), "relative": f"pack/{side.name}"}
+        for n in (0, 2)
+        for side in [Path(assets[n]["path"]).with_name(stems[n] + ".chs.full.srt")]
+    ]
+    files = ["torrent:" + a["relative"] for a in assets[:3]]
+    c["targets"] = c["targets"][:2]
+    decisions = record_mappings({}, {files[0]: ["S01E01"], files[1]: ["S01E02"], files[2]: ["S01E02"]})
+    # 没有说明是分段时，仍然是两个版本抢同一集。
+    assert build_plan(data, cfg, c, assets, decisions)["rows"][1]["status"] == "mapping_conflict"
+    record_parts(decisions, {"S01E02": files[1:]})
+
+    # 少一段时整集都不入库，免得半集被当成整集。
+    short = build_plan(data, cfg, c, [a for a in assets if stems[2] not in a["path"]], decisions)
+    assert [i["code"] for i in short["rows"][1]["issues"]] == ["EPISODE_PART_MISSING"]
+    assert {f["key"] for f in short["files"]} == {"S01E01"}
+
+    plan = build_plan(data, cfg, c, assets, decisions)
+    row = plan["rows"][1]
+    assert [p["name"].rpartition(" - ")[2] for p in row["parts"]] == ["pt1.mkv", "pt2.mkv"]
+    assert [p["satisfied"] for p in row["parts"]] == [False, True] and not row["subtitle_satisfied"]
+    assert not plan["issues"] and not apply_plan(data, cfg, c, plan)["issues"]
+    first, second = sorted(Path(cfg["tv_root"]).rglob("S01E02*.mkv"))
+    assert first.stem.endswith(" - pt1") and second.stem.endswith(" - pt2")
+    assert second.with_suffix(".zh.srt").is_file()
+    installed = active_versions(data, "c1")["S01E02"]
+    assert installed["dest"] == str(first) and str(second) in installed["sidecars"]
+
+    # 重新核对时两段都已入库，BD 规则不把第二段列为要清掉的旧版本；清理下载源时每一段都有依据。
+    done = build_plan(data, cfg, c, assets, decisions)
+    assert done["rows"][1]["published"] and all(f["mode"] == "existing" for f in done["files"])
+    assert not any(f.get("replaces") for f in done["files"])
+    proof = _proof(data, {**c, "library_root": cfg["tv_root"]}, done, assets, "torrent")
+    assert {a["path"] for a in assets} <= set(proof["covered"])
+    assert duplicate_versions(data, cfg, {**c, "library_root": cfg["tv_root"], "decisions": decisions})["groups"] == []
+
+    # 下载源清理以后仍然认得两段；丢了一段要报出来。
+    for asset in assets:
+        Path(asset["path"]).unlink()
+    kept = build_plan(data, cfg, c, [], decisions)["rows"][1]
+    assert kept["published"] and [p["name"] for p in kept["parts"]] == [first.name, second.name]
+    second.unlink()
+    assert [i["code"] for i in build_plan(data, cfg, c, [], decisions)["rows"][1]["issues"]] == [
+        "MOVIE_PART_MISSING"
     ]
 
 

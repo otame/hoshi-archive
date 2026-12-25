@@ -39,6 +39,7 @@ from .core import (
     token,
 )
 from .ledger import classify_source_text
+from .movie_parts import tails
 from .naming import LEGACY_NAMING, configured_naming
 from .plan_summary import describe_tracks
 from .publish import _path_key, source_roots
@@ -286,6 +287,87 @@ def _load_plex_candidates(data_dir, config, collection) -> dict[str, list[Path]]
             if _stat_info(local) is not None:
                 found[key].append(local.resolve() if local.drive else local)
     return found
+
+
+def _renumbered(data_dir, config, collection, own) -> list[dict]:
+    """同一作品里 Plex 记在别的季集号下、却和片单某一集是同一集的文件。
+
+    依次按单集编号、播出日期、单集标题认，对上不止一集就不算。认不出的不列，由人判断。
+    """
+    if not config.get("plex_url") or (collection.get("work") or {}).get("kind") == "movie":
+        return []
+    try:
+        status, works = plex.snapshot(
+            data_dir, {**config, "data_dir": data_dir}, with_works=True, cached_only=True
+        )
+    except Exception:
+        return []
+    if status.get("state") != "ready" or not works:
+        return []
+    items = _plex_items(status, works, collection["work"])
+    provider = collection["work"].get("provider")
+    marks = {"id": defaultdict(set), "date": defaultdict(set), "title": defaultdict(set)}
+    slots = {}
+    for target in collection.get("targets") or ():
+        key = target["key"]
+        slots[(target.get("season"), target.get("episode"))] = key
+        for kind, value in (
+            ("id", target.get("provider_episode_id")),
+            ("date", str(target.get("date") or "")[:10]),
+            ("title", fold_title(target.get("title") or "")),
+        ):
+            # 「第 3 集」这样的标题只是集号，换了集序以后正好会认错。
+            if value and not (kind == "title" and _PLAIN_TITLE.fullmatch(value)):
+                marks[kind][str(value)].add(key)
+    section_tiers = config.get("plex_section_tiers") or {}
+    mounts = plex.library_mounts(config, works)
+    found, seen = [], {_path_key(path) for path in own.values()}
+    for item in items:
+        ids = defaultdict(set)
+        for guid, pos in (item.get("episode_ids") or {}).items():
+            if guid.startswith(f"{provider}:") and len(pos) == 2:
+                ids[tuple(pos)].add(guid.split(":", 1)[1])
+        for season, episodes in (item.get("season_ep_meta") or {}).items():
+            for episode, meta in episodes.items():
+                slot = int(season), int(episode)
+                if slot in slots:
+                    continue
+                for kind, values in (
+                    ("id", ids[slot]),
+                    ("date", {meta.get("date")}),
+                    ("title", {fold_title(meta.get("title") or "")}),
+                ):
+                    keys = set().union(*(marks[kind].get(str(v), ()) for v in values if v))
+                    if keys:
+                        break
+                if len(keys) != 1:
+                    continue
+                (key,) = keys
+                for plex_file, _, _ in _plex_files([item], slot, section_tiers):
+                    path = _local(config, plex_file, mounts)
+                    st = _stat_info(path)
+                    if st is None or _path_key(path) in seen:
+                        continue
+                    seen.add(_path_key(path))
+                    media = _probe_inode(path, config)
+                    mine = own.get(key)
+                    found.append({
+                        "key": key, "plex_key": f"S{slot[0]:02d}E{slot[1]:02d}", "matched_by": kind,
+                        "path": str(path), "size": st.st_size, "minutes": _minutes(path, config),
+                        "own_path": str(mine or ""), "own_minutes": _minutes(mine, config),
+                        "audio": media["audio"], "embedded_subtitles": media["embedded_subtitles"],
+                    })
+    return sorted(found, key=lambda row: (row["key"], row["path"]))
+
+
+_PLAIN_TITLE = re.compile(r"(?:第|episode|ep|e|#)?\d{1,4}(?:集|話|话|回)?")
+
+
+def _minutes(path, config):
+    try:
+        return round(float(probe(path, config)["format"]["duration"]) / 60, 1) if path else None
+    except (MediaError, OSError, KeyError, TypeError, ValueError):
+        return None
 
 
 def _scan_directories(config, collection, roots: list[Path], seed_paths: list[tuple[str, Path]]) -> list[Path]:
@@ -1157,6 +1239,9 @@ def inspect(data_dir, config: dict, collection: dict) -> dict:
     folder_video_cache: dict[str, list[str]] = {}
     for ep_key in target_order:
         files = list(candidates_by_key.get(ep_key, {}).values())
+        # 一集分成几段时，后面几段不是另一个版本。
+        segments = tails(files)
+        files = [f for f in files if f not in segments]
         if len(files) < 2:
             continue
         group, hashed, cached = _classify_group(
@@ -1201,6 +1286,10 @@ def inspect(data_dir, config: dict, collection: dict) -> dict:
         },
         "summary": summary,
         "groups": groups,
+        "renumbered": _renumbered(
+            data_dir, config, collection,
+            {key: next(iter(paths.values())) for key, paths in candidates_by_key.items() if paths},
+        ),
     }
 
 
@@ -1215,6 +1304,6 @@ def inspect_library(library) -> list[dict]:
     results = []
     for c in library.listed():
         audit = inspect(library.folder, library._config_for(c), c)
-        if audit["groups"]:
+        if audit["groups"] or audit["renumbered"]:
             results.append(audit)
     return results

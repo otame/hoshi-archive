@@ -28,6 +28,7 @@ from backend.media.core import (
     probe,
     stamp,
 )
+from backend.media.subtitle_only import labelled_copy
 from backend.media.subtitles import allowed, inspect_text
 
 pytestmark = pytest.mark.integration
@@ -960,6 +961,16 @@ def test_mkv_retries_temporary_read_error_and_finds_ordered_chapters_at_the_end(
     chapters = _element(bytes.fromhex("6e67"), uid)
     for element in ("b6", "45b9", "1043a770"):
         chapters = _element(bytes.fromhex(element), chapters)
+    # 另一个章节版本引用别的片段，但它不是默认版。
+    other = bytes(range(16, 32))
+    spare = _element(bytes.fromhex("45db"), b"\0") + _element(
+        b"\xb6", _element(bytes.fromhex("6e67"), other)
+    )
+    main = _element(bytes.fromhex("45db"), b"\1") + _element(b"\xb6", b"")
+    editions = _element(
+        bytes.fromhex("1043a770"),
+        _element(bytes.fromhex("45b9"), spare) + _element(bytes.fromhex("45b9"), main),
+    )
     cluster = _element(bytes.fromhex("1f43b675"), b"payload" * 2048)
     # An unknown-sized cluster ends at the next segment-level element.
     last = bytes.fromhex("1f43b675ff") + _element(b"\xa3", b"block")
@@ -977,6 +988,15 @@ def test_mkv_retries_temporary_read_error_and_finds_ordered_chapters_at_the_end(
         with pytest.raises(OSError):
             matroska.external_segments(str(path), signature)
     assert matroska.external_segments(str(path), signature) == (uid.hex(),)
+    assert matroska.alternate_segments(str(path), signature) == ()
+    two = tmp_path / "two-editions.mkv"
+    two.write_bytes(
+        _element(bytes.fromhex("1a45dfa3"), b"")
+        + _element(bytes.fromhex("18538067"), cluster + editions)
+    )
+    signature = tuple(stamp(two))
+    assert matroska.external_segments(str(two), signature) == (other.hex(),)
+    assert matroska.alternate_segments(str(two), signature) == (other.hex(),)
 
 
 def _mkvmerge_subtitles(config, path, scripts):
@@ -1067,12 +1087,21 @@ def test_a09_untitled_chinese_tracks_are_told_apart_by_their_dialogue(library, t
             media_executable("ffmpeg", config), "-nostdin", "-v", "error", "-i", episode["path"],
             *(arg for t in tracks for arg in ("-i", str(t))),
             "-map", "0:v:0", "-map", "1:0", "-map", "2:0", "-c", "copy", "-c:s", "srt",
-            "-metadata:s:s", "language=chi", str(output),
+            "-metadata:s:s:0", "language=chi", "-metadata:s:s:1", "language=und", str(output),
         ],
         check=True,
     )
     os.replace(output, episode["path"])
     row = build_plan(data, config, coll, [episode])["rows"][0]
+    # 封装没写语言的那条，对白认得出来，但播放器不会显示成中文，要提醒。
+    assert "player_note" not in row["candidates"][0]
+    assert "内封轨 2" in row["candidates"][1]["player_note"]
+    # 可以另存成带中文标记的外挂，视频不改动。
+    before = Path(episode["path"]).read_bytes()
+    dest, raw = labelled_copy(episode["path"], row["candidates"][1], Path(row["destination"]), config)
+    assert dest.name == Path(row["destination"]).stem + ".zh.srt"
+    assert raw.decode("utf-8").count(texts["hant"]) == 30
+    assert Path(episode["path"]).read_bytes() == before
     assert [(t["language"], t["purpose"], t["language_source"]) for t in row["candidates"]] == [
         ("zh-Hans", "dialogue", "content"), ("zh-Hant", "dialogue", "content"),
     ]

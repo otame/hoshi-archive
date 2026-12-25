@@ -55,6 +55,7 @@ function SeasonRemapPanel({
   onClose: () => void;
 }) {
   const [targetSeason, setTargetSeason] = useState(String((unit.season ?? 1) + 1));
+  const [firstEpisode, setFirstEpisode] = useState("");
   const [watchPolicy, setWatchPolicy] = useState<
     "keep_on_old_season" | "manual_in_plex" | "recheck_after_scan"
   >("keep_on_old_season");
@@ -74,6 +75,19 @@ function SeasonRemapPanel({
             value={targetSeason}
             onChange={(e) => {
               setTargetSeason(e.target.value);
+              setPreview(null);
+            }}
+          />
+        </label>
+        <label>
+          目标首集
+          <input
+            type="number"
+            min={1}
+            placeholder="自动"
+            value={firstEpisode}
+            onChange={(e) => {
+              setFirstEpisode(e.target.value);
               setPreview(null);
             }}
           />
@@ -106,6 +120,7 @@ function SeasonRemapPanel({
                 await api<SeasonRemapPreview>("/plex/import/season-remap/preview", "POST", {
                   unit_id: unit.id,
                   target_season: Number(targetSeason),
+                  first_episode: firstEpisode ? Number(firstEpisode) : null,
                   watch_policy: watchPolicy,
                 }),
               );
@@ -135,6 +150,16 @@ function SeasonRemapPanel({
           <p className="muted">
             原播放记录：{preview.watch_history.note}（{preview.watch_history.summary}）
           </p>
+          <ul>
+            {preview.videos.map((v) => (
+              <li key={v.from_path}>
+                {v.from_key} → <strong>{v.to_key}</strong>
+                {v.title ? ` · ${v.title}` : ""}
+                {v.date && <small className="muted"> · {v.date}</small>}
+              </li>
+            ))}
+          </ul>
+          {preview.numbering_note && <Notice>{preview.numbering_note}</Notice>}
           {preview.conflicts.length > 0 && (
             <Notice tone="warn">{preview.conflicts.join("；")}</Notice>
           )}
@@ -151,6 +176,7 @@ function SeasonRemapPanel({
                     {
                       unit_id: unit.id,
                       target_season: preview.target_season,
+                      first_episode: firstEpisode ? Number(firstEpisode) : null,
                       watch_policy: watchPolicy,
                       preview_token: preview.preview_token,
                       confirm: true,
@@ -187,7 +213,20 @@ function PairingPanel({
   const [preview, setPreview] = useState<InventoryPairingPreview | null>(null);
   const [applied, setApplied] = useState<InventoryPairingApplyResult | null>(null);
   const [undoMsg, setUndoMsg] = useState("");
+  const [allowUnpaired, setAllowUnpaired] = useState(false);
+  const unpaired = preview?.unpaired_subtitles || [];
   const action = useAction();
+  // 只记用户单独改过的字幕：仅改名时，其余同名字幕跟着视频走。
+  const subTarget = (s: InventoryPairingOverview["subtitles"][number]) => {
+    const video = info?.videos.find((v) => v.name === s.video_name);
+    return (
+      subMap[s.path] ||
+      (mode === "rename_only" && video && videoMap[video.path]) ||
+      s.current_key
+    );
+  };
+  const subAssignments = () =>
+    Object.fromEntries((info?.subtitles || []).map((s) => [s.path, subTarget(s)]));
 
   useEffect(() => {
     void action.run(async () => {
@@ -196,7 +235,7 @@ function PairingPanel({
       );
       setInfo(data);
       setVideoMap(Object.fromEntries(data.videos.map((v) => [v.path, v.current_key])));
-      setSubMap(Object.fromEntries(data.subtitles.map((s) => [s.path, s.current_key])));
+      setSubMap({});
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unit.id]);
@@ -265,7 +304,7 @@ function PairingPanel({
                     </small>
                     <select
                       aria-label={`字幕 ${s.name} 目标集号`}
-                      value={subMap[s.path] || s.current_key}
+                      value={subTarget(s)}
                       onChange={(e) => {
                         setSubMap((old) => ({ ...old, [s.path]: e.target.value }));
                         setPreview(null);
@@ -291,12 +330,13 @@ function PairingPanel({
                 action.run(async () => {
                   setApplied(null);
                   setUndoMsg("");
+                  setAllowUnpaired(false);
                   setPreview(
                     await api<InventoryPairingPreview>("/plex/import/pairing/preview", "POST", {
                       unit_id: unit.id,
                       mode,
                       video_assignments: videoMap,
-                      subtitle_assignments: subMap,
+                      subtitle_assignments: subAssignments(),
                     }),
                   );
                 })
@@ -353,10 +393,28 @@ function PairingPanel({
               {preview.conflicts.length > 0 && (
                 <Notice tone="warn">{preview.conflicts.join("；")}</Notice>
               )}
+              {unpaired.length > 0 && (
+                <Notice tone="warn">
+                  有 {unpaired.length} 份字幕改名后不再和任何视频同名：
+                  {unpaired.join("、")}
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={allowUnpaired}
+                      onChange={(e) => setAllowUnpaired(e.target.checked)}
+                    />
+                    仍要这样改
+                  </label>
+                </Notice>
+              )}
               <button
                 type="button"
                 className="primary"
-                disabled={action.busy || !preview.can_apply}
+                disabled={
+                  action.busy ||
+                  !preview.can_apply ||
+                  (unpaired.length > 0 && !allowUnpaired)
+                }
                 onClick={() =>
                   action.run(async () => {
                     const res = await api<InventoryPairingApplyResult>(
@@ -366,9 +424,10 @@ function PairingPanel({
                         unit_id: unit.id,
                         mode,
                         video_assignments: videoMap,
-                        subtitle_assignments: subMap,
+                        subtitle_assignments: subAssignments(),
                         preview_token: preview.preview_token,
                         confirm: true,
+                        confirm_unpaired: allowUnpaired,
                       },
                     );
                     setApplied(res);
@@ -386,6 +445,13 @@ function PairingPanel({
   );
 }
 
+const scanStages: Record<string, string> = {
+  plex: "正在查找这部作品的文件",
+  chapters: "正在核对正片引用的章节片段",
+  listing: "正在列出附加目录",
+  videos: "正在读取附加视频的片长、音轨和字幕",
+};
+
 /** H69/H70：扫描剧集或电影 Other 目录中的独立电影/独立剧集，支持预览、移动与一键撤销。 */
 function OtherExtractPanel({
   unit,
@@ -397,6 +463,9 @@ function OtherExtractPanel({
   onClose: () => void;
 }) {
   const [overview, setOverview] = useState<Data | null>(null);
+  const [scan, setScan] = useState<Data | null>(null);
+  // 每次打开或「重新扫描」是一个新的编号；取消以后为 0，不再去取进度。
+  const [attempt, setAttempt] = useState(1);
   const [rows, setRows] = useState<
     Record<
       string,
@@ -416,10 +485,22 @@ function OtherExtractPanel({
   const action = useAction();
 
   useEffect(() => {
+    if (!attempt) return;
+    const path = `/plex/import/other-videos?unit_id=${encodeURIComponent(unit.id)}`;
+    let open = true;
+    let running = false;
     void action.run(async () => {
-      const data = await api<Data>(
-        `/plex/import/other-videos?unit_id=${encodeURIComponent(unit.id)}`,
-      );
+      // 目录大或在网络盘上时要读一阵：服务器先返回进度，这里隔一会儿再取。
+      let data = await api<Data>(path);
+      while (open && data.state === "running") {
+        running = true;
+        setScan(data);
+        await new Promise((next) => setTimeout(next, 1000));
+        if (open) data = await api<Data>(path);
+      }
+      running = false;
+      if (!open) return;
+      setScan(null);
       setOverview(data);
       const init: typeof rows = {};
       for (const c of (data.candidates as Data[]) || []) {
@@ -434,8 +515,13 @@ function OtherExtractPanel({
       }
       setRows(init);
     });
+    return () => {
+      open = false;
+      setScan(null);
+      if (running) void api(path, "DELETE").catch(() => {});
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [unit.id]);
+  }, [unit.id, attempt]);
 
   const selectedItems = Object.entries(rows)
     .filter(([, cfg]) => cfg.selected && cfg.source_id.trim())
@@ -457,6 +543,19 @@ function OtherExtractPanel({
         </button>
       </div>
       {action.message && <Notice tone="error">{action.message}</Notice>}
+      {scan && (
+        <p className="muted" role="status">
+          {scanStages[scan.stage] || "正在扫描"}
+          {scan.total > 0 && `（${scan.done} / ${scan.total}）`}，已等 {Math.round(scan.elapsed)} 秒。只读，不改动文件。{" "}
+          <button type="button" className="textbtn" onClick={() => setAttempt(0)}>取消扫描</button>
+        </p>
+      )}
+      {!overview && (!attempt || (!!action.message && !action.busy)) && (
+        <p className="muted">
+          {!attempt && "已取消扫描，没有改动任何文件。"}{" "}
+          <button type="button" onClick={() => setAttempt(attempt + 1)}>重新扫描</button>
+        </p>
+      )}
       {undone && <Notice tone="ok">{undone.message}</Notice>}
       {applied && !undone && (
         <Notice tone="ok">

@@ -226,29 +226,35 @@ def download_from_work(sid: str, request: Request, payload: rq.WorkSearchDownloa
     return call(work_search.download, request.app.state.library, sid, body)
 
 
+def _transfer_body(body):
+    """核对清单和正式提交用同一套互斥参数检查，核对通过的不会在提交时才被拒绝。"""
+    payload = {**body.raw()}
+    if payload.get("subtitle_assumption") is None:
+        payload.pop("subtitle_assumption", None)
+    elif payload.get("release_id") or payload.get("origin_id"):
+        call(
+            _reject_transfer_combo,
+            "已指定发行包（release_id / origin_id）时不能同时传入 subtitle_assumption；"
+            "请移除 subtitle_assumption 后重提，或改用 WEB 搜索下载接口，或仅传 magnet / torrent_base64 手动导入",
+            fields=["release_id", "subtitle_assumption"],
+            allowed_combinations=[
+                ["release_id", "origin_id", "target_keys"],
+                ["release_id", "origin_id"],
+                ["magnet", "subtitle_assumption"],
+                ["torrent_base64", "subtitle_assumption"],
+            ],
+        )
+    return payload
+
+
 # 种子文件仍以 torrent_base64 放在这份 JSON 里：它和幂等键、发行包选择是同一次提交，
 # 种子本身又很小（上限 16 MiB），不值得为它拆成 multipart。
 @router.post("/collections/{cid}/transfers", status_code=202)
 def create_transfer(cid: str, request: Request, body: rq.TransferSubmit):
-    payload = {**body.raw()}
+    payload = _transfer_body(body)
     if request.headers.get("idempotency-key"):
         payload["idempotency_key"] = request.headers["idempotency-key"]
-    if "subtitle_assumption" in payload and payload["subtitle_assumption"] is None:
-        payload.pop("subtitle_assumption")
     if "subtitle_assumption" in payload:
-        if payload.get("release_id") or payload.get("origin_id"):
-            call(
-                _reject_transfer_combo,
-                "已指定发行包（release_id / origin_id）时不能同时传入 subtitle_assumption；"
-                "请移除 subtitle_assumption 后重提，或改用 WEB 搜索下载接口，或仅传 magnet / torrent_base64 手动导入",
-                fields=["release_id", "subtitle_assumption"],
-                allowed_combinations=[
-                    ["release_id", "origin_id", "target_keys"],
-                    ["release_id", "origin_id"],
-                    ["magnet", "subtitle_assumption"],
-                    ["torrent_base64", "subtitle_assumption"],
-                ],
-            )
         collection = with_parts(request, request.app.state.collection(cid))
         found = call(web.import_manual, request.app.state.library, collection, payload)
         return {**found["transfer"], "entry": found["entry"]}
@@ -270,7 +276,7 @@ def create_transfer(cid: str, request: Request, body: rq.TransferSubmit):
 def inspect_transfer(cid: str, request: Request, payload: rq.TransferSubmit):
     """下载之前核对种子里的文件各是哪一集，不创建任务。"""
     collection = with_parts(request, request.app.state.collection(cid))
-    return call(service.inspect, *context(request), collection, payload.raw())
+    return call(service.inspect, *context(request), collection, _transfer_body(payload))
 
 
 @router.post("/work-transfers/inspect", responses=returns(rs.PackCheck))

@@ -191,8 +191,34 @@ def _not_bonus(decisions, names):
         decisions["extra_assets"] = [name for name in chosen if name not in names]
 
 
+def forget_parts(decisions, names):
+    """这些文件换了对应以后，它们原先参与的分段不再成立。"""
+    parts = decisions.get("episode_parts")
+    if parts:
+        decisions["episode_parts"] = {
+            key: files for key, files in parts.items() if not set(files) & set(names)
+        }
+
+
+def record_parts(decisions, parts):
+    """一集由几个文件连续组成：``{集: [文件, …]}``，按播放顺序。"""
+    if parts:
+        decisions["episode_parts"] = {
+            **(decisions.get("episode_parts") or {}),
+            **{key: list(files) for key, files in parts.items()},
+        }
+    return decisions
+
+
+def part_number(decisions, key, *names):
+    """这个文件是 ``key`` 的第几段；没有说明过分段时为 None。"""
+    files = ((decisions or {}).get("episode_parts") or {}).get(key) or []
+    return next((files.index(name) + 1 for name in names if name in files), None)
+
+
 def record_sequence(decisions, files, keys):
     """Give each file, in order, the next episode of ``keys``."""
+    forget_parts(decisions, files)
     mappings = decisions.setdefault("mappings", {})
     if not isinstance(mappings, dict):
         mappings = decisions["mappings"] = {}
@@ -208,6 +234,7 @@ def record_mappings(decisions, chosen, extras=()):
     mappings = decisions.setdefault("mappings", {})
     if not isinstance(mappings, dict):
         mappings = decisions["mappings"] = {}
+    forget_parts(decisions, chosen)
     mappings.update({name: list(keys) for name, keys in chosen.items()})
     _not_bonus(decisions, set(chosen))
     if extras:
@@ -219,7 +246,10 @@ def record_mappings(decisions, chosen, extras=()):
 
 def mapping_stamp(decisions):
     """现在这份手动对应的版本；报告里记着它核对的是哪一版。"""
-    return token([decisions.get("mappings") or {}, sorted(decisions.get("extra_assets") or ())])
+    return token([
+        decisions.get("mappings") or {}, sorted(decisions.get("extra_assets") or ()),
+        *([parts] if (parts := decisions.get("episode_parts")) else []),
+    ])
 
 
 def mapping_progress(collection):
@@ -273,6 +303,7 @@ def effective_keys(row, collection):
 def clear_mappings(decisions, names):
     """Forget what was decided by hand about these files; their names decide again."""
     mappings = decisions.get("mappings")
+    forget_parts(decisions, names)
     if isinstance(mappings, dict):
         for name in names:
             mappings.pop(name, None)

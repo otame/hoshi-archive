@@ -79,9 +79,11 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         self.store = Storage(self.folder)
         self.default = defaults(self.folder, mode)
         if mode == "live":
-            from ..transfers.controls import recover_removals
+            from ..transfers.controls import mark_paused, recover_removals
 
             recover_removals(self.folder)
+            mark_paused(self.folder, [r["id"] for r in self.store.all(
+                "SELECT id FROM collections WHERE state='paused' OR cancelled=1")])
         if mode == "demo":
             for k in ("download_root", "tv_root", "movie_root"):
                 Path(self.default[k]).mkdir(parents=True, exist_ok=True)
@@ -216,9 +218,10 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         }
 
     def organize_status(self, c):
-        """H75：分开报告下载、等待整理、识别分集、可选字幕和可入库阶段及队列占用。"""
-        from ..media.adoption import adoption_state
+        """H75：分开报告下载、等待整理、识别分集、可选字幕和可入库阶段及队列占用。
 
+        ``c`` 是详情接口组装的片单，已带上 staging 和 adoption_state，这里不再读一遍账本。
+        """
         cid = c["id"]
         ws = self.work_status(cid)
         holder = ws["holder"]
@@ -241,7 +244,7 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         rows = report.get("rows") or ()
         subtitles_pending = list(report.get("subtitles_pending") or ())
         unrecognized = max(0, total - downloaded) if finished_transfers > 0 else 0
-        staging = self.staging.progress(cid)
+        staging = c["staging"]
         pending_files = (
             int(staging["total"] - staging["done"])
             if staging and staging.get("total")
@@ -266,7 +269,7 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
             stage, label = "selectable_subtitles", "分集已识别，可选字幕"
         elif downloaded > 0:
             stage, label = "ready_to_archive", "字幕已齐，可预览或入库"
-        elif not rows and (adopted := adoption_state(self.folder, c)):
+        elif not rows and (adopted := c["adoption_state"]):
             # 认领来的作品文件已经在库里，只是还没轮到识别，不是等着下载。
             stage = "waiting_organize"
             label = (
@@ -292,6 +295,9 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
             "held_by_other": held_by_other,
             "holder_title": (holder.get("title") or "") if held_by_other and holder else "",
             "holder_action": (holder.get("action") or "") if held_by_other and holder else "",
+            "holder_since": holder["started_at"] if held_by_other else "",
+            "holder_pending": holder["pending_files"] if held_by_other else 0,
+            "waiting_since": last_progress_at if stage == "waiting_organize" else "",
             "retry_after": retry_after,
             "can_preview": stage in {"selectable_subtitles", "ready_to_archive", "archived"}
             and not held_by_other,

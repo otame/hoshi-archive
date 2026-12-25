@@ -1,5 +1,6 @@
 """Source retirement through the real worker, with a deterministic qBittorrent endpoint."""
 
+import json
 import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +11,8 @@ import pytest
 from backend.clock import ManualClock
 from backend.library import Library
 from backend.media import library_roots, publish, retirement
-from backend.transfers import controls, service
+from backend.transfers import controls, review, service
+from backend.transfers.store import db
 from backend.transfers.torrents import TransferError
 
 pytestmark = pytest.mark.integration
@@ -149,12 +151,24 @@ def test_worker_copies_and_retires_only_owned_manifest_and_preserves_library_on_
     lib, root, qb, add, refresh = setup
     monkeypatch.setattr(publish, "_link", lambda *a: False)
     cid, tid = add()
+    # 定为不入库、由星轨在 qB 里设成不下载的一集，设置之前写进来的残片随下载源一起清掉。
+    leftover = root / "Show S01E02.mkv.!qB"
+    leftover.write_bytes(b"partial")
+    unwanted = {"name": "Show/Show S01E02.mkv", "size": 1000, "priority": 0, "index": 4}
+    qb.members.append({**unwanted, "progress": 0.2})
+    scope = {"targets": [{"key": "S01E01", "season": 1, "episode": 1}],
+             "selected": {"keys": ["S01E01"], "offset": 0, "files": {"Show S01E02.mkv": ""}}}
+    manifest = review._manifest(qb.members, ready=True, skipped={unwanted["name"]})
+    with db(lib.folder, "live") as conn:
+        conn.execute("INSERT INTO season_pack_links VALUES(?,?,?,0)", (cid, tid, json.dumps(scope)))
+        conn.execute("INSERT OR REPLACE INTO transfer_observations(transfer_id,manifest) VALUES(?,?)",
+                     (tid, json.dumps(manifest)))
     assert refresh(cid, cleanup=False)["complete"]
     assert not qb.commands and (root / "Show S01E01.mkv").exists()
     assert retirement._stored(lib.folder, cid, "source-proof:" + tid)
     report = refresh(cid)
-    assert report["source_cleanup"]["status"] == "completed", report
-    assert report["source_cleanup"]["files"] == 4
+    assert report["source_cleanup"]["status"] == "completed", report["source_cleanup"]
+    assert report["source_cleanup"]["files"] == 5
     assert qb.commands == ["delete"]
     assert [f.name for f in root.rglob("*") if f.is_file()] == ["keep.txt"]
     assert not list((tmp_path / "tv").rglob("*.part"))

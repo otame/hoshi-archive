@@ -79,6 +79,32 @@ test("把 Plex 里已有的一季认领进片库，文件保持原样", async ({
     await expect(panel.getByRole("checkbox", { name: "星轨档案 · 第 2 季" })).toBeChecked();
     await expect(panel.getByRole("button", { name: "错季改号预览" })).toBeVisible();
     await expect(panel.getByRole("button", { name: "视频与字幕配对" })).toBeVisible();
+
+    // 附加目录读得慢时写明读到哪里，可以取消，再扫一次看到结果。
+    let ready = false;
+    let cancelled = 0;
+    await page.route("**/api/plex/import/other-videos?*", async (route) => {
+      if (route.request().method() === "DELETE") {
+        cancelled += 1;
+        ready = true;
+        return route.fulfill({ json: { cancelled: true } });
+      }
+      return route.fulfill({
+        json: ready
+          ? { candidates: [], excluded: [{ path: "/x/NCOP.mkv", name: "NCOP.mkv", exclude_reason: "无字幕片尾" }] }
+          : { state: "running", stage: "videos", done: 3, total: 41, elapsed: 12.4 },
+      });
+    });
+    await panel.getByRole("button", { name: "Other 独立内容转移" }).click();
+    const other = page.getByRole("region", { name: "Other 独立影片/剧集跨库转移" });
+    await expect(other.getByRole("status")).toContainText("（3 / 41），已等 12 秒");
+    await other.getByRole("button", { name: "取消扫描" }).click();
+    await expect(other).toContainText("已取消扫描，没有改动任何文件");
+    expect(cancelled).toBe(1);
+    await other.getByRole("button", { name: "重新扫描" }).click();
+    await expect(other).toContainText("保留原位的附加片段（1）");
+    await other.getByRole("button", { name: "关闭" }).click();
+    expect(cancelled).toBe(1);
     await panel.getByRole("button", { name: "认领所选（1）" }).click();
     await expect(panel.getByText(/认领了 1 张片单、2 集，已经在片库里/)).toBeVisible();
     // 认领完，清单上这一季变成「已在片库」，不能再选。

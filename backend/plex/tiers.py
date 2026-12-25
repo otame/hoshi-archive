@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from ..media.ledger import classify_source_text, summarize_tier
+from ..media.ledger import classify_source_text, is_dvd_source, summarize_tier
 from .paths import _in_tracking_root, canonical_path
 from .rows import _accessible_media_groups, _safe_int
 
@@ -210,6 +210,8 @@ def _classify_part_fast(
     if raw_file.strip() and _in_tracking_root(raw_file, tracking_prefixes):
         return "web", "tracking_root"
     if raw_file.strip():
+        if is_dvd_source(raw_file, roots=roots):
+            return "unknown", "filename_dvd"
         text_tier = classify_source_text(
             raw_file,
             roots=roots,
@@ -297,6 +299,9 @@ def _classify_item_versions(
                 allow_parent=p_allow_parent,
                 allow_grandparent=p_allow_grand,
             )
+            if reason == "filename_dvd":  # 音轨再好也不是 BD，不用再读流信息。
+                part_pairs.append(("unknown", "unknown"))
+                continue
             has_streams = bool(_valid_streams(part))
             strict_sig, fb_sig = _part_cache_sig(rating_key, part, updated_at)
             if (

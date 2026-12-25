@@ -9,8 +9,12 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .. import plex
@@ -21,6 +25,17 @@ from .core import VIDEO_SUFFIXES, MediaError, confined, probe, stamp, token
 from .naming import configured_naming, episode_stem, movie_stem, show_folder
 from .publish import _path_key
 from .subtitles import language as detect_language
+
+logger = logging.getLogger(__name__)
+
+#: 同时读几个文件的轨道；网络盘上逐个等很慢，太多又会拖住正在播放的 Plex。
+READERS = 4
+#: 同时扫描几部作品。
+MAX_SCANS = 2
+#: 扫描多久还没完就先返回进度。
+SCAN_WAIT = 3
+#: 读完以后没人来取的结果留多久，过期就重新扫描。
+KEEP_RESULT = 30
 
 _EXTRA_DIR_NAMES = frozenset({"other", "others", "extras", "featurettes", "bonus", "特典", "花絮"})
 _ENDING_RE = re.compile(
@@ -218,20 +233,9 @@ def _scan_dirs_for_unit(unit: dict, main_videos: list[Path], root: Path) -> tupl
     return source_dir, scan_dirs
 
 
-def inspect_other_videos(importer, unit_id: str) -> dict:
-    """扫描 TV 或电影条目 Other/附加目录中未被 Plex 正篇引用的视频与同名字幕。"""
-    config, unit = _find_any_unit(importer, unit_id)
-    root = Path(unit["root"]).resolve()
-    main_videos = _main_video_paths(unit)
-    main_keys = {_path_key(p) for p in main_videos}
-    linked_uids = _feature_linked_uids(main_videos)
-    source_dir, scan_dirs = _scan_dirs_for_unit(unit, main_videos, root)
-
-    candidates: list[dict] = []
-    excluded: list[dict] = []
-    total_other_files = 0
-    seen_videos: set[str] = set()
-
+def _other_files(scan_dirs: list[Path], skip: set[str]) -> tuple[int, list[Path]]:
+    """附加目录里的 ``(文件总数, 视频)``；``skip`` 是 Plex 正篇已经引用的视频。"""
+    total, videos, seen = 0, [], set(skip)
     for folder in scan_dirs:
         for base, dirs, names in os.walk(folder, followlinks=False):
             base_path = Path(base)
@@ -240,34 +244,72 @@ def inspect_other_videos(importer, unit_id: str) -> dict:
                 p = base_path / name
                 if p.is_symlink() or not p.is_file():
                     continue
-                total_other_files += 1
-                if p.suffix.lower() not in VIDEO_SUFFIXES:
-                    continue
+                total += 1
                 pk = _path_key(p)
-                if pk in main_keys or pk in seen_videos:
-                    continue
-                seen_videos.add(pk)
-                rel = p.relative_to(source_dir.parent if not p.is_relative_to(source_dir) else source_dir).as_posix()
-                duration, audio_tracks = _probe_details(p, config)
-                eligible, category, reason = _classify_other_video(p, rel, audio_tracks, linked_uids)
-                subs = [_subtitle_entry(s) for s in inventory_reorg._companion_subtitles_for(p)]
-                entry = {
-                    "path": str(p),
-                    "name": p.name,
-                    "relative": rel,
-                    "size": int(p.stat(follow_symlinks=False).st_size),
-                    "stamp": stamp(p),
-                    "duration": duration,
-                    "audio_tracks": audio_tracks,
-                    "subtitles": subs,
-                    "eligible": eligible,
-                    "category": category,
-                    "exclude_reason": reason,
-                }
-                if eligible:
-                    candidates.append(entry)
-                else:
-                    excluded.append(entry)
+                if p.suffix.lower() in VIDEO_SUFFIXES and pk not in seen:
+                    seen.add(pk)
+                    videos.append(p)
+    return total, videos
+
+
+def _inspect_video(p: Path, rel: str, config: dict, linked_uids: set[str]) -> dict:
+    eligible, category, reason = _classify_other_video(p, rel, [], linked_uids)
+    duration, audio_tracks = None, []
+    if eligible:
+        # 按文件名和章节引用就能定为保留的，不再读轨道：NAS 上每读一个都要等一会儿。
+        duration, audio_tracks = _probe_details(p, config)
+        eligible, category, reason = _classify_other_video(p, rel, audio_tracks, linked_uids)
+    return {
+        "path": str(p),
+        "name": p.name,
+        "relative": rel,
+        "size": int(p.stat(follow_symlinks=False).st_size),
+        "stamp": stamp(p),
+        "duration": duration,
+        "audio_tracks": audio_tracks,
+        "subtitles": [_subtitle_entry(s) for s in inventory_reorg._companion_subtitles_for(p)],
+        "eligible": eligible,
+        "category": category,
+        "exclude_reason": reason,
+    }
+
+
+def inspect_other_videos(importer, unit_id: str, *, only=None, progress=None) -> dict:
+    """扫描 TV 或电影条目 Other/附加目录中未被 Plex 正篇引用的视频与同名字幕。
+
+    ``only`` 是要看的视频，生成预览时不必把整个目录重读一遍。``progress(阶段, 已完成, 总数)``
+    在每个文件之后调用，抛出异常即停止。
+    """
+    report = progress or (lambda *_: None)
+    report("plex", 0, 0)
+    config, unit = _find_any_unit(importer, unit_id)
+    root = Path(unit["root"]).resolve()
+    report("chapters", 0, 0)
+    main_videos = _main_video_paths(unit)
+    if not main_videos:
+        raise MediaError("UNIT_NO_LOCAL_FILES", "这部作品的正片文件现在读不到，请检查媒体目录是否已挂载")
+    linked_uids = _feature_linked_uids(main_videos)
+    source_dir, scan_dirs = _scan_dirs_for_unit(unit, main_videos, root)
+    report("listing", 0, 0)
+    total, videos = _other_files(scan_dirs, {_path_key(p) for p in main_videos})
+    if only is not None:
+        wanted = {_path_key(Path(p)) for p in only}
+        videos = [p for p in videos if _path_key(p) in wanted]
+    report("videos", 0, len(videos))
+
+    def look(p):
+        base = source_dir if p.is_relative_to(source_dir) else source_dir.parent
+        return _inspect_video(p, p.relative_to(base).as_posix(), config, linked_uids)
+
+    entries = []
+    readers = ThreadPoolExecutor(max_workers=READERS, thread_name_prefix="other-scan")
+    try:
+        for entry in readers.map(look, videos):
+            entries.append(entry)
+            report("videos", len(entries), len(videos))
+    finally:
+        # 取消时不等排队的文件，手上正在读的几个读完即止。
+        readers.shutdown(wait=False, cancel_futures=True)
 
     return {
         "unit_id": unit_id,
@@ -275,10 +317,85 @@ def inspect_other_videos(importer, unit_id: str) -> dict:
         "title": unit["title"],
         "season": unit.get("season"),
         "source_dir": str(source_dir),
-        "total_other_files": total_other_files,
-        "candidates": candidates,
-        "excluded": excluded,
+        "total_other_files": total,
+        "candidates": [e for e in entries if e["eligible"]],
+        "excluded": [e for e in entries if not e["eligible"]],
     }
+
+
+class _Cancelled(Exception):
+    pass
+
+
+class _Scan:
+    def __init__(self):
+        self.started = time.monotonic()
+        self.finished, self.cancelled = threading.Event(), threading.Event()
+        self.stage, self.done, self.total = "plex", 0, 0
+        self.ended = 0.0
+        self.result = self.error = None
+
+    def progress(self, stage, done, total):
+        if self.cancelled.is_set():
+            raise _Cancelled
+        self.stage, self.done, self.total = stage, done, total
+
+
+class OtherScans:
+    """按作品各自扫描附加目录。目录大或在网络盘上时要读很久，请求不能一直占着连接等：
+    很快能读完的当场给出结果，否则返回进度，页面过一会儿再来取，也可以取消。"""
+
+    def __init__(self, importer):
+        self.importer = importer
+        self._lock = threading.Lock()
+        self._scans: dict[str, _Scan] = {}
+
+    def read(self, unit_id: str, wait: float = SCAN_WAIT) -> dict:
+        with self._lock:
+            scan = self._scans.get(unit_id)
+            if scan and scan.finished.is_set() and time.monotonic() - scan.ended > KEEP_RESULT:
+                scan = None  # 页面早就关了，没人来取的旧结果。
+            if scan is None:
+                running = sum(not s.finished.is_set() for s in self._scans.values())
+                if running >= MAX_SCANS:
+                    raise MediaError("SCAN_BUSY", "正在扫描其他作品的附加目录，请等它读完或取消后再试")
+                scan = self._scans[unit_id] = _Scan()
+                threading.Thread(
+                    target=self._run, args=(unit_id, scan), name="other-scan", daemon=True
+                ).start()
+        if not scan.finished.wait(wait):
+            return {
+                "state": "running", "stage": scan.stage, "done": scan.done, "total": scan.total,
+                "elapsed": round(time.monotonic() - scan.started, 1),
+            }
+        with self._lock:
+            # 结果取走以后再打开就重新扫描，看到的总是现在的文件。
+            if self._scans.get(unit_id) is scan:
+                del self._scans[unit_id]
+        if scan.error is not None:
+            raise scan.error
+        return scan.result
+
+    def cancel(self, unit_id: str) -> dict:
+        with self._lock:
+            scan = self._scans.pop(unit_id, None)
+        if scan:
+            scan.cancelled.set()
+        return {"cancelled": bool(scan and not scan.finished.is_set())}
+
+    def _run(self, unit_id, scan):
+        try:
+            scan.result = inspect_other_videos(self.importer, unit_id, progress=scan.progress)
+        except _Cancelled:
+            scan.error = MediaError("SCAN_CANCELLED", "已取消扫描")
+        except MediaError as exc:
+            scan.error = exc
+        except Exception:
+            logger.exception("扫描附加目录失败")
+            scan.error = MediaError("SCAN_FAILED", "扫描附加目录时出错，请稍后重试")
+        finally:
+            scan.ended = time.monotonic()
+            scan.finished.set()
 
 
 def _target_root(config: dict, target_kind: str) -> Path:
@@ -362,7 +479,9 @@ def preview_other_extract(importer, payload: dict) -> dict:
 
     config, unit = _find_any_unit(importer, unit_id)
     source_root = Path(unit["root"]).resolve()
-    overview = inspect_other_videos(importer, unit_id)
+    overview = inspect_other_videos(importer, unit_id, only=[
+        str(e.get("source_path") or "") for e in raw_items if isinstance(e, dict)
+    ])
     by_path = {_path_key(Path(c["path"])): c for c in overview["candidates"]}
     excluded_by_path = {_path_key(Path(c["path"])): c for c in overview["excluded"]}
     naming = configured_naming(config)

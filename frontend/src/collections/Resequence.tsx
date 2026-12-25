@@ -99,6 +99,7 @@ export default function Resequence({
   const [picked, setPicked] = useState<string | null>(null),
     [skipped, setSkipped] = useState<string[]>([]),
     [picks, setPicks] = useState<Record<string, string>>({}),
+    [joinedKeys, setJoined] = useState<string[] | null>(null),
     [chosenStart, setStart] = useState("");
   const transfer = picked != null && groups.has(picked) ? picked : suggested;
   const files = [...(groups.get(transfer) || [])].sort(byName);
@@ -136,7 +137,10 @@ export default function Resequence({
     return chosenStart && isKey(saved(v)) ? "" : saved(v);
   };
   const pinned = selected.map(pickOf).filter(isKey);
-  const repeated = [...new Set(pinned.filter((key, i) => pinned.indexOf(key) !== i))];
+  const shared = [...new Set(pinned.filter((key, i) => pinned.indexOf(key) !== i))];
+  // 用户说明是同一集连续几段的，按文件名顺序写成 pt1、pt2，不算重复。
+  const joined = (joinedKeys ?? files.flatMap((v) => (v.part ? v.keys : []))).filter((key) => shared.includes(key));
+  const repeated = shared.filter((key) => !joined.includes(key));
   const sequence = sequenceFrom(targets, start).filter((key) => !pinned.includes(key));
   const running = film ? [] : selected.filter((v) => !pickOf(v));
   const label = (t: Target) =>
@@ -150,12 +154,18 @@ export default function Resequence({
       key = pick || sequence[running.indexOf(v)];
     if (isKey(key)) assigned.set(v.asset_id, key);
   }
+  const partOf = (v: ReportVideo) => {
+    const key = assigned.get(v.asset_id);
+    if (!key || !joined.includes(key)) return null;
+    return selected.filter((x) => assigned.get(x.asset_id) === key).indexOf(v) + 1;
+  };
   const overflow = running.length > sequence.length;
   const blocked = overflow || repeated.length > 0;
   const changed = selected.some(
     (v) =>
       v.mapping !== "manual" ||
       Boolean(v.extra) !== (pickOf(v) === EXTRA) ||
+      (v.part || null) !== partOf(v) ||
       v.keys.join() !== (assigned.get(v.asset_id) || ""),
   );
   // 「不动」的文件还对着原来的集，和选中的撞上时两个都入不了库。
@@ -203,6 +213,7 @@ export default function Resequence({
               setPicked(e.target.value);
               setSkipped([]);
               setPicks({});
+              setJoined(null);
             }}
           >
             {ids.map((id) => (
@@ -294,7 +305,9 @@ export default function Resequence({
               ) : (
                 <span className="reseq-to">不动</span>
               )}
-              <small className="muted">{standing(video, mapping)}</small>
+              <small className="muted">
+                {partOf(video) ? `第 ${partOf(video)} 段 · ` : ""}{standing(video, mapping)}
+              </small>
             </li>
           );
         })}
@@ -311,6 +324,11 @@ export default function Resequence({
             ? "正片只能有一个，其余的请改选「花絮」或「忽略」。"
             : repeated.join("、") +
               " 指定给了不止一个文件，一集只能留一个，其余的请改选别的集或「忽略」。"}
+          {!film && (
+            <button disabled={disabled} onClick={() => setJoined([...joined, ...repeated])}>
+              它们是同一集的连续几段
+            </button>
+          )}
         </Notice>
       )}
       {!blocked && clashing.length > 0 && (
@@ -349,6 +367,12 @@ export default function Resequence({
                     extras: selected
                       .filter((v) => pickOf(v) === EXTRA)
                       .map((v) => v.asset_id),
+                    ...(joined.length && {
+                      parts: Object.fromEntries(joined.map((key) => [
+                        key,
+                        selected.filter((v) => assigned.get(v.asset_id) === key).map((v) => v.asset_id),
+                      ])),
+                    }),
                   },
             )
           }
@@ -360,6 +384,7 @@ export default function Resequence({
             disabled={disabled}
             onClick={() => {
               setPicks({});
+              setJoined(null);
               send({
                 action: "resequence",
                 files: manual.map((v) => v.asset_id),

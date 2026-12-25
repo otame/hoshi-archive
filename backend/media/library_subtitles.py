@@ -21,6 +21,7 @@ from .subtitles import (
     language,
     parse_cues,
     purpose,
+    recorded_label,
 )
 
 #: 至少有这么多句能用来比对的对白，才判断内容属于哪一集。
@@ -73,11 +74,7 @@ def written_edition(db, path, names=()):
     row = db.execute("SELECT source FROM writes WHERE dest=?", (_path_key(Path(path)),)).fetchone()
     if not row:
         return edition(Path(path).name, names)
-    label = db.execute(
-        "SELECT json_extract(item,'$.label') FROM subtitles WHERE json_extract(item,'$.path')=? LIMIT 1",
-        (row["source"],),
-    ).fetchone()
-    return edition(label[0] if label and label[0] else Path(row["source"]).name, names)
+    return edition(recorded_label(db, row["source"]) or Path(row["source"]).name, names)
 
 
 def other_edition(one, two):

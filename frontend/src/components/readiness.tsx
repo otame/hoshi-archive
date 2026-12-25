@@ -75,12 +75,20 @@ export function episodeLabel(key: string): string {
 export function pendingStages(c: Data): { stage: Stage; text: string }[] {
   const stages: Record<string, number> = c.readiness?.stages || {};
   const movie = c.work?.kind === "movie";
-  return order
-    .filter((stage) => stages[stage])
-    .map((stage) => ({
-      stage,
-      text: stageName(stage, c) + (movie ? "" : ` ${stages[stage]} 集`),
-    }));
+  // 还没播出的不用人管，和等着下载、等着选片源的分开说。
+  const unaired: number = c.readiness?.unaired || 0;
+  return order.flatMap((stage) => {
+    const parts: [string, number][] =
+      stage === "waiting"
+        ? [
+            [stageName(stage, c), (stages.waiting || 0) - unaired],
+            ["未播出", unaired],
+          ]
+        : [[stageName(stage, c), stages[stage] || 0]];
+    return parts
+      .filter(([, count]) => count > 0)
+      .map(([name, count]) => ({ stage, text: name + (movie ? "" : ` ${count} 集`) }));
+  });
 }
 
 /** 「等 Plex 扫描 2 集 · 缺字幕 1 集」；全部就绪时为空。 */
@@ -199,7 +207,7 @@ export function ReadyMeter({ collection: c, link = false }: { collection: Data; 
           {pending.length > 0 && (
             <ul className="ready-stages">
               {pending.map((item) => (
-                <li key={item.stage} className={"s-" + item.stage}>
+                <li key={item.text} className={"s-" + item.stage}>
                   {item.text}
                 </li>
               ))}

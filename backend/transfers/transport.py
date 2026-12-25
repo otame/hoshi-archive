@@ -170,7 +170,7 @@ class Http:
                 DOMAIN_LIMITER.note_retry_after(url, (exc.headers or {}).get("Retry-After"))
                 raise TransferError("RATE_LIMITED", "来源暂时限流，请稍后重试", 503) from None
             raise TransferError(
-                "UPSTREAM_HTTP", f"外部服务返回 HTTP {exc.code}", 502
+                "UPSTREAM_HTTP", f"外部服务返回 HTTP {exc.code}", 502, http_status=exc.code
             ) from None
         except (OSError, error.URLError, http.client.HTTPException) as exc:
             if isinstance(getattr(exc, "reason", exc), TimeoutError):

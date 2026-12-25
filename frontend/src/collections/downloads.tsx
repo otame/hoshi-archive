@@ -177,6 +177,7 @@ export function CleanupConfirm({
 }) {
   const [preview, setPreview] = useState<Data | null>(null);
   const [error, setError] = useState("");
+  const [keep, setKeep] = useState<string[]>([]);
   const action = useAction();
   // 轮询会重建数组，只在实际选中的片单变化时重读预览。
   const key = JSON.stringify(ids);
@@ -186,6 +187,7 @@ export function CleanupConfirm({
   useEffect(() => {
     const abort = new AbortController();
     setPreview(null);
+    setKeep([]);
     setError("");
     readPreview(abort.signal)
       .then(setPreview)
@@ -210,7 +212,8 @@ export function CleanupConfirm({
   }
   const skippedLines = [...skipped.entries()];
   const guarded = items.flatMap((i) =>
-    (i.protected || []).map((f: Data) => ({ ...f, order: several ? i.title : "", id: i.id })));
+    (i.protected || []).map((f: Data) => ({ ...f, order: several ? i.title : "", list: i.id })));
+  const onlyCopies = guarded.filter((f) => f.only && !keep.includes(f.id));
   return (
     <div
       className="delete-confirm cleanup-confirm"
@@ -257,13 +260,26 @@ export function CleanupConfirm({
           ))}
       {guarded.length > 0 && (
         <details className="cleanup-files">
-          <summary>没有入库或会保留的文件（{guarded.length}）</summary>
+          <summary>
+            没有入库或会保留的文件（{guarded.length}）
+            {onlyCopies.length > 0 &&
+              `，其中 ${onlyCopies.length} 个只有这一份，共 ${bytes(onlyCopies.reduce((sum, f) => sum + f.bytes, 0))}`}
+          </summary>
           <ul>
             {guarded.map((f) => (
-              <li key={f.id + f.name + f.reason}>
+              <li key={f.list + f.name + f.reason}>
                 {f.order && `《${f.order}》`}
                 <code>{f.name}</code>
                 {f.bytes != null && ` ${bytes(f.bytes)}`} · {f.reason}
+                {ready && f.id && (
+                  <label className="cleanup-keep">
+                    <input type="checkbox" aria-label={`保留 ${f.name}`} disabled={action.busy}
+                      checked={keep.includes(f.id)}
+                      onChange={() => setKeep((old) =>
+                        old.includes(f.id) ? old.filter((id) => id !== f.id) : [...old, f.id])} />
+                    保留
+                  </label>
+                )}
               </li>
             ))}
           </ul>
@@ -323,6 +339,7 @@ export function CleanupConfirm({
                 const result = await api("/source-cleanup", "POST", {
                   ids,
                   token: preview.token,
+                  ...(keep.length > 0 && { keep }),
                 } satisfies SourceCleanupRun);
                 const receipt = cleanupReceipt(result);
                 onDone(receipt.text, receipt.tone);

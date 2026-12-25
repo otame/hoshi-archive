@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api/client";
+import { useAction } from "../api/load";
 import { Notice } from "../components/ui";
 import { bytes } from "../lib/format";
 import type { ReportRow, SubtitleCandidate, SubtitleConflict, SubtitleFile } from "../api/types";
@@ -205,10 +206,40 @@ export function SubtitleOptions({
               </button>
             )}
             <CandidateNote candidate={previewLines ? { ...s, preview: previewLines } : s} />
+            {collectionId && s.player_note && row.published && (
+              <TrackExport collection={collectionId} episode={row.key} track={s.id} disabled={disabled} />
+            )}
           </li>
         );
       })}
     </ul>
+    </>
+  );
+}
+
+/** 内封轨没标语言：在视频旁边另存一份带中文标记的外挂，视频和做种都不受影响。 */
+function TrackExport({ collection, episode, track, disabled }: {
+  collection: string; episode: string; track: string; disabled: boolean;
+}) {
+  const action = useAction();
+  const [written, setWritten] = useState("");
+  return (
+    <>
+      <button
+        type="button"
+        className="textbtn"
+        disabled={disabled || action.busy}
+        onClick={() => action.run(async () => {
+          const done = await api<{ subtitle_relative: string }>(
+            `/collections/${collection}/subtitle-only/export`, "POST", { key: episode, candidate_id: track },
+          );
+          setWritten(done.subtitle_relative.split("/").pop() || "");
+        })}
+      >
+        {action.busy ? "正在读取整条字幕…" : "另存为带中文标记的外挂"}
+      </button>
+      <Notice tone="error">{action.message}</Notice>
+      {written && <Notice tone="ok">已写入 {written}，视频没有改动</Notice>}
     </>
   );
 }
@@ -228,7 +259,8 @@ function CandidateNote({ candidate: s }: { candidate: SubtitleCandidate }) {
     s.preview?.slice(0, 2).join(" / "),
   ].filter(Boolean).join(" · ");
   const fault = s.invalid || s.warning ||
-    (s.converted_from && `原文件是 ${s.converted_from} 编码，已按原文转成 UTF-8`);
+    (s.converted_from && `原文件是 ${s.converted_from} 编码，已按原文转成 UTF-8`) ||
+    (s.repaired_head && "原文件的文件头损坏，已只修文件头");
   return (
     <>
       {text && <small>{text}</small>}
@@ -242,6 +274,7 @@ function CandidateNote({ candidate: s }: { candidate: SubtitleCandidate }) {
         <small className="is-warn">对白读起来是{languageName(s.language_conflict)}，和名称不一致</small>
       )}
       {s.skipped && <small>已选择只保留内封字幕，这份不附带</small>}
+      {s.player_note && <small className="is-warn">{s.player_note}</small>}
       {fault && <small className="is-warn">{fault}</small>}
     </>
   );

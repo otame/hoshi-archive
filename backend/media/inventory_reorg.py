@@ -466,16 +466,80 @@ def _watched_count_for_season(data_dir, config: dict, unit: dict) -> int:
     )
 
 
+def _season_targets(source_keys, target_eps, episodes, target_season, first_episode):
+    """``({原集号: 目标季的分集}, 说明)``：集号整体平移，中间缺的集保持空缺。
+
+    指定了目标首集就从那一集排起；没指定时先看 Plex 是不是把一季拆成了几季（按放送日期
+    对到其中一段），再看原集号在目标季里有没有，都对不上才从目标季第一集排起。
+    """
+    by_number = {int(e["episode"]): e for e in target_eps if e.get("episode") is not None}
+    numbers = {key: int(key.partition("E")[2]) for key in source_keys}
+    start = min(numbers.values())
+    if first_episode is not None:
+        if first_episode not in by_number:
+            raise MediaError(
+                "REMAP_FIRST_EPISODE", f"第 {target_season} 季没有第 {first_episode} 集，请重新填写目标首集"
+            )
+        offset, note = first_episode - start, ""
+    else:
+        from ..plex_import import _remap
+
+        season = int(source_keys[0][1:3])
+        cour = None
+        if not any(e.get("season") == season for e in episodes):
+            cour = _remap(season, set(source_keys), episodes)
+        if cour:
+            by_source = {plex_key: key for key, plex_key in cour[1].items()}
+            by_key = {str(e["key"]): e for e in target_eps}
+            found = {key: by_key[by_source[key]] for key in source_keys if by_source[key] in by_key}
+            if len(found) == len(source_keys):
+                return found, f"按放送日期，原第 {season} 季对应第 {target_season} 季的后一段集号"
+        if all(n in by_number for n in numbers.values()):
+            offset, note = 0, ""
+        else:
+            offset = min(by_number) - start
+            note = (
+                f"原集号从 {start} 开始，目标季对不上，暂从第 {min(by_number)} 集排起；"
+                "请核对片名，不对就填写目标首集"
+            )
+    return {key: by_number[n + offset] for key, n in numbers.items() if n + offset in by_number}, note
+
+
+def _held_elsewhere(importer, unit, keys) -> dict[str, str]:
+    """这部作品的这些集在别处已有的文件：``{集号: 文件名}``，别的媒体库和片单登记的都算。"""
+    from ..plex_import import _collections
+
+    order = unit.get("order") or "aired"
+    ref = (unit["provider"], unit["kind"], unit["source_id"])
+    found = {}
+    for other in importer.plex_units(importer.config()):
+        if (other["provider"], other["kind"], other["source_id"]) != ref:
+            continue
+        if (other.get("order") or "aired") != order:
+            continue
+        for key in keys & set(other["slots"]):
+            for name in other["slots"][key]["files"]:
+                where = other.get("section_title") or "媒体库"
+                found.setdefault(key, f"{where}：{re.split(r'[\\/]', name)[-1]}")
+    for other in _collections(importer.library).get(ref, ()):
+        for key in keys & other["published"]:
+            found.setdefault(key, "已登记在片库的片单里")
+    return found
+
+
 def preview_season_remap(
     importer,
     unit_id: str,
     target_season: int,
     *,
     watch_policy: str = "keep_on_old_season",
+    first_episode: int | None = None,
 ) -> dict:
     """H43：错季改号只读预览（视频、同名字幕、原季保留的 Other、缺集与原播放记录说明）。"""
     if not isinstance(target_season, int) or target_season < 0:
         raise MediaError("INVALID_SEASON", "目标季号无效")
+    if first_episode is not None and (type(first_episode) is not int or first_episode < 1):
+        raise MediaError("REMAP_FIRST_EPISODE", "目标首集要填正整数")
     if watch_policy not in _WATCH_POLICIES:
         watch_policy = "keep_on_old_season"
     config, unit = _find_unit(importer, unit_id)
@@ -511,10 +575,20 @@ def preview_season_remap(
     paired_target_keys: set[str] = set()
     conflicts: list[str] = []
 
-    for idx, (from_key, old_video) in enumerate(source_videos):
+    targets, numbering_note = _season_targets(
+        [key for key, _ in source_videos], target_eps, episodes, target_season, first_episode
+    )
+    held = _held_elsewhere(importer, unit, {str(ep["key"]) for ep in targets.values()})
+    if held:
+        shown = "、".join(f"{key}（{where}）" for key, where in sorted(held.items())[:3])
+        conflicts.append(
+            f"有 {len(held)} 个目标集在别处已有文件：{shown}{'…' if len(held) > 3 else ''}。"
+            "请核对目标季和目标首集，确实是同一集时先留下一份"
+        )
+
+    for from_key, old_video in source_videos:
         video_pks.add(_path_key(old_video))
-        if idx < len(target_eps):
-            ep = target_eps[idx]
+        if ep := targets.get(from_key):
             to_key = str(ep["key"])
             paired_target_keys.add(to_key)
             new_name = _replace_key_in_name(old_video.name, to_key)
@@ -592,6 +666,7 @@ def preview_season_remap(
                 else f"原第 {source_season} 季暂无已看记录，改号后不会自动修改 Plex 播放状态"
             ),
         },
+        "numbering_note": numbering_note,
         "conflicts": conflicts,
         "can_apply": not conflicts and bool(all_moves),
         "preview_token": _preview_token("season_remap", unit_id, all_moves),
@@ -609,7 +684,11 @@ def apply_season_remap(importer, payload: dict) -> dict:
     if not expected_token:
         raise MediaError("REMAP_TOKEN_REQUIRED", "缺少预览令牌，请先生成错季改号预览")
     preview = preview_season_remap(
-        importer, unit_id, target_season, watch_policy=watch_policy
+        importer,
+        unit_id,
+        target_season,
+        watch_policy=watch_policy,
+        first_episode=payload.get("first_episode"),
     )
     if preview["preview_token"] != expected_token:
         raise MediaError("REMAP_STALE", "目录中的文件自预览后已变化，请重新预览后再确认")
@@ -762,6 +841,23 @@ def _inspect_pairing(importer, config, unit) -> dict:
     }
 
 
+def _shown(names, limit=3):
+    names = list(names)
+    return "、".join(names[:limit]) + (f" 等 {len(names)} 个" if len(names) > limit else "")
+
+
+def _unpaired(video_moves, subtitle_moves, subtitles) -> list[str]:
+    """改名后和视频脱开的字幕：原来跟着某个视频，改完以后不再和任何视频同名。"""
+    paired = {s["path"] for s in subtitles if s["video_name"]}
+    stems = [Path(m["to_path"]).stem.casefold() for m in video_moves]
+    return [
+        Path(m["from_path"]).name
+        for m in subtitle_moves
+        if m["from_path"] in paired
+        and not any(Path(m["to_path"]).name.casefold().startswith(stem + ".") for stem in stems)
+    ]
+
+
 def _ledger_moves(video_moves, subtitle_moves):
     return [
         pairing_ledger.Move(
@@ -801,16 +897,33 @@ def preview_pairing(importer, payload: dict) -> dict:
             raise MediaError("PAIRING_KEY", f"视频目标集号无效：{assigned}")
         video_targets[pk] = assigned
 
+    # 只改名时，没有单独指定的同名字幕跟着它的视频走，不会留在旧集号上。
+    follows = (
+        {v["name"]: video_targets[_path_key(Path(v["path"]))] for v in inspected["videos"]}
+        if mode == "rename_only"
+        else {}
+    )
     sub_targets: dict[str, str] = {}
     for s in inspected["subtitles"]:
         pk = _path_key(Path(s["path"]))
-        assigned = raw_sub_map.get(s["path"], raw_sub_map.get(s["name"], s["current_key"]))
+        default = follows.get(s["video_name"], s["current_key"])
+        assigned = raw_sub_map.get(s["path"], raw_sub_map.get(s["name"], default))
         if not isinstance(assigned, str) or not _KEY_RE.fullmatch(assigned):
             raise MediaError("PAIRING_KEY", f"字幕目标集号无效：{assigned}")
         sub_targets[pk] = assigned
 
     # 按目标集号计算新视频路径与新字幕路径。
     conflicts: list[str] = []
+    season = inspected["season"]
+    foreign = sorted(
+        key
+        for key in {*video_targets.values(), *sub_targets.values()} - set(ep_titles)
+    )
+    if foreign:
+        conflicts.append(
+            f"{_shown(foreign)} 不是第 {season} 季的集号。文件会留在第 {season} 季的目录里，"
+            "要换到别的季请用「错季改号」"
+        )
     video_moves: list[dict] = []
     subtitle_moves: list[dict] = []
     new_video_by_key: dict[str, tuple[dict, Path]] = {}
@@ -920,6 +1033,7 @@ def preview_pairing(importer, payload: dict) -> dict:
         )
 
     effective_moves = [(o, n) for o, n in all_moves if _path_key(o) != _path_key(n)]
+    unpaired = _unpaired(video_moves, subtitle_moves, inspected["subtitles"])
     watched = _watched_count_for_season(importer.library.folder, config, unit)
     return {
         "unit_id": unit_id,
@@ -936,6 +1050,7 @@ def preview_pairing(importer, payload: dict) -> dict:
         "video_moves": video_moves,
         "subtitle_moves": subtitle_moves,
         "timelines": timelines,
+        "unpaired_subtitles": unpaired,
         "conflicts": conflicts,
         "can_apply": not conflicts and bool(effective_moves),
         "subtitle_content_untouched": True,
@@ -956,6 +1071,12 @@ def apply_pairing(importer, payload: dict) -> dict:
         raise MediaError("PAIRING_STALE", "文件自预览后已变化，请重新预览后再确认")
     if not preview["can_apply"]:
         raise MediaError("PAIRING_CONFLICT", "存在路径冲突或没有变更项，已保留全部原件")
+    if preview["unpaired_subtitles"] and payload.get("confirm_unpaired") is not True:
+        raise MediaError(
+            "PAIRING_CONFLICT",
+            f"{_shown(preview['unpaired_subtitles'])} 改名后不再和任何视频同名，播放器会找不到。"
+            "请给字幕指定相同的集号，或确认就这样改",
+        )
 
     library, cid = importer.library, preview["collection_id"]
     root = Path(preview["root"])

@@ -259,7 +259,10 @@ class SubtitleCandidate(Shape):
     same_as: str | None = Field(None, description="内容和语言与另一个候选相同，列在它的 copies 里")
     language_conflict: str | None = Field(None, description="对白读出的简繁，与名称标的不同时才有")
     skipped: bool | None = Field(None, description="已选择只保留内封字幕，这份不附带")
+    player_note: str | None = Field(None, description="对白是中文、封装却没标明时，提醒播放器里显示的语言会不同")
     converted_from: str | None = Field(None, description="导入时按原文转成了 UTF-8，这里是原来的编码")
+    repaired_head: bool | None = Field(None, description="原文件的文件头损坏，导入时只修了文件头")
+    broken_head: bool | None = Field(None, description="文件头损坏，播放器打不开")
 
 
 class SubtitleReview(Shape):
@@ -312,6 +315,8 @@ class MoviePartState(Shape):
     name: str
     duration: float | None = None
     satisfied: bool = Field(description="这一段已经有能用的中文字幕")
+    relative: str | None = Field(None, description="这一段的下载文件；已入库的成品没有")
+    subtitle: str | None = Field(None, description="给这一段选中的字幕")
 
 
 class ReportRow(Shape):
@@ -361,7 +366,7 @@ class ReportRow(Shape):
     subtitle_replaces: list[str] | None = Field(
         None, description="新字幕写好以后换下的同语言旧字幕，都是片库以前写的"
     )
-    parts: list[MoviePartState] | None = Field(None, description="分段电影的各段")
+    parts: list[MoviePartState] | None = Field(None, description="分段的电影或单集的各段，按播放顺序")
     replaced: bool | None = Field(None, description="已被其他片单的 BD 版本替换")
     replaced_by: str | None = None
     conflict: str | None = Field(
@@ -535,6 +540,7 @@ class PackFile(Shape):
     encoding: str | None = Field(None, description="从文件名读出的分辨率、编码或音轨摘要")
     size_bytes: int | None = Field(None, description="种子清单记录的文件字节数")
     variant_group: str | None = Field(None, description="去掉编码标记后的内容分组名")
+    part: int | None = Field(None, description="一集由几个文件连续组成时，这是第几段")
 
 
 class PackBonus(Shape):
@@ -575,8 +581,20 @@ class PackSubtitles(Shape):
     unmatched: list[str] = Field(description="对不上任何视频的字幕")
 
 
+class PackSizes(Shape):
+    """下单前的体积。不入库的视频在 qB 里设为不下载；115 离线会取回整包。"""
+
+    total: int = Field(description="整个种子的字节数")
+    download: int = Field(description="实际会下载的字节数")
+    library: int = Field(description="对上了集、会入库的视频字节数，不含字幕和字体")
+    partial: bool = Field(description="不入库的视频可以不下载")
+    unused_videos: int = Field(description="不入库的视频有几个")
+    unused_bytes: int
+
+
 class PackCheck(PackCoverage):
     title: str
+    sizes: PackSizes | None = Field(None, description="没有文件清单时没有")
     listed: bool = Field(description="有没有文件清单；磁力链接要等下载器取得")
     subtitles: int = Field(description="清单里的外挂字幕数")
     subtitle_files: PackSubtitles | None = Field(None, description="没有文件清单时没有")
@@ -593,6 +611,9 @@ class ManifestFetched(Shape):
     source: str
     videos: int
     size_bytes: int
+    state: Literal["received", "waiting"] = Field(
+        description="下载器里的原任务已经收到清单，还是仍在处理；两种都不用重复提交"
+    )
     message: str
 
 
@@ -756,6 +777,7 @@ class ReportVideo(Shape):
     )
     duration_seconds: float | None = Field(None, description="实测片长，仅没对上的电影文件有")
     segment: bool | None = Field(None, description="像是同一部电影拆开的一段，例如 CD1、Part 1")
+    part: int | None = Field(None, description="一集由几个文件连续组成时，这是第几段")
 
 
 class ReportExtra(Shape):
@@ -987,6 +1009,7 @@ class Readiness(Shape):
     stages: dict[str, int]
     done: bool
     requested: RequestedEpisodes | None = Field(None, description="整季的进度仍看 ready 和 total")
+    unaired: int | None = Field(None, description="stages.waiting 里还没到播出日期的有几集")
     plex: Literal["off", "listed", "unseen"]
     watch: WatchState | None = None
     open_url: str
@@ -1211,10 +1234,19 @@ class EntryPlan(Shape):
     summary: PlanSummary | None = Field(None, description="只更新文件命名时没有")
 
 
+class PlanApplied(Shape):
+    """确认入库的结果。整理繁忙时按原计划版本排队，``queued`` 里是任务。"""
+
+    scheduled: bool = Field(description="已安排后台写入")
+    renamed: int = Field(description="只改命名时，改了几个文件")
+    queued: PlanTask | None = None
+
+
 class PlanTask(Shape):
-    """排队中的入库预览。同一张片单重复提交得到同一个任务。"""
+    """排队中的入库预览或入库确认。同一张片单重复提交得到同一个任务。"""
 
     task: str
+    kind: Literal["preview", "apply"] = "preview"
     state: Literal["queued", "running", "done", "failed"]
     created: float
     position: int | None = Field(None, description="排在第几个，1 表示正在整理的片单之后就轮到")
@@ -1225,6 +1257,7 @@ class PlanTask(Shape):
     status: int | None = Field(None, description="失败时的 HTTP 状态码")
     message: str | None = Field(None, description="失败的原因")
     plan: EntryPlan | None = None
+    applied: PlanApplied | None = Field(None, description="排队的入库确认执行完的结果")
 
 
 class CollectionList(Shape):
@@ -1397,6 +1430,7 @@ class AdoptionState(Shape):
 
 class ActivePlanTaskSummary(Shape):
     task: str
+    kind: Literal["preview", "apply"] = "preview"
     state: Literal["queued", "running"]
     created: float
     position: int = 0
@@ -1421,6 +1455,9 @@ class OrganizeProgress(Shape):
     held_by_other: bool
     holder_title: str = ""
     holder_action: str = ""
+    holder_since: str = Field("", description="占用整理资源的任务从什么时候开始")
+    holder_pending: int = Field(0, description="占用整理资源的任务还有几项没处理")
+    waiting_since: str = Field("", description="这张片单从什么时候开始等待整理，没在等时为空")
     retry_after: int | None = None
     can_preview: bool = False
     active_plan_task: ActivePlanTaskSummary | None = None
@@ -1528,6 +1565,23 @@ class DuplicateSummary(Shape):
     cached_hashes: int = Field(description="复用已有缓存 SHA-256 的文件数")
 
 
+class RenumberedCopy(Shape):
+    """Plex 记在别的集号下、但很可能就是片单里这一集的文件。只作参考，不参与清理判断。"""
+
+    key: str = Field(description="片单里的集号")
+    plex_key: str = Field(description="Plex 里的集号")
+    matched_by: Literal["id", "date", "title"] = Field(
+        description="id 单集编号相同；date 播出日期相同；title 单集标题相同"
+    )
+    path: str
+    size: int
+    minutes: float | None = None
+    own_path: str = Field("", description="片单里这一集现有的文件，还没入库时为空")
+    own_minutes: float | None = None
+    audio: list[str]
+    embedded_subtitles: list[str]
+
+
 class DuplicateAudit(Shape):
     """片单跨命名查重只读检查清单。"""
 
@@ -1536,6 +1590,9 @@ class DuplicateAudit(Shape):
     work: dict[str, Any] = Field(description="作品标识（provider、kind、source_id、title）")
     summary: DuplicateSummary
     groups: list[DuplicateGroup]
+    renumbered: list[RenumberedCopy] = Field(
+        default_factory=list, description="同一集在 Plex 里用了别的季号或集序时的参考清单"
+    )
 
 
 # ---- 追番 ----
@@ -2106,7 +2163,13 @@ class OpeningLine(Shape):
     text: str
 
 
+class OpeningChoice(Shape):
+    id: str
+    label: str
+
+
 class OpeningSide(Shape):
+    id: str | None = Field(None, description="读的是 choices 里的哪一份")
     label: str = Field(description="读的是哪份字幕")
     lines: list[OpeningLine]
     message: str = Field(description="读不出对白时的说明")
@@ -2117,6 +2180,7 @@ class SubtitleOpening(Shape):
 
     key: str
     current: OpeningSide
+    choices: list[OpeningChoice] = Field(description="这一集现在能读的几份字幕，内封的写明轨号")
     candidate: OpeningSide
 
 
@@ -2227,6 +2291,9 @@ class SubtitleOnlyVideo(Shape):
     relative: str
     matched_key: str | None = None
     existing_subtitles: list[str]
+    unplayable_subtitles: list[str] = Field(
+        description="播放器打不开、可以照原文修好的外挂字幕：文件头损坏，或 UTF-16 编码"
+    )
 
 
 class SubtitleOnlyDraftItem(Shape):
@@ -2301,8 +2368,21 @@ class SubtitleOnlyResult(Shape):
     language: str
     replaced: bool
     removed: list[str] = Field(description="一起换下的同语言旧字幕，都是片库以前写的")
+    kept: list[str] = Field(description="旁边同语言、但不是片库写的字幕，没有改动")
     already_present: bool
     converted_from: str | None = Field(None, description="写入前按原文转成了 UTF-8，这里是原来的编码")
+    repaired_head: bool = Field(description="原文件的文件头损坏，写入前只修了文件头")
+
+
+class SubtitleExported(Shape):
+    subtitle_relative: str
+
+
+class SubtitleRepaired(Shape):
+    subtitle_relative: str
+    backup: str = Field(description="修复前的原件存在哪里")
+    converted_from: str | None = None
+    repaired_head: bool
 
 
 # ---- H18：按集重新关联成品 & 移除下载前后保留预览 ----
@@ -2421,6 +2501,7 @@ class SeasonRemapPreview(Shape):
     target_missing: list[str]
     source_missing: list[str]
     watch_history: SeasonRemapWatchHistory
+    numbering_note: str = Field("", description="目标集号是怎么推算的；沿用原集号时为空")
     conflicts: list[str]
     can_apply: bool
     preview_token: str
@@ -2529,6 +2610,9 @@ class InventoryPairingPreview(Shape):
     video_moves: list[PairingMove]
     subtitle_moves: list[PairingMove]
     timelines: list[PairingTimeline]
+    unpaired_subtitles: list[str] = Field(
+        default_factory=list, description="改名后不再和任何视频同名的字幕，应用前要单独确认"
+    )
     conflicts: list[str]
     can_apply: bool
     subtitle_content_untouched: bool

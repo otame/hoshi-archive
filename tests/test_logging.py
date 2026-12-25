@@ -495,7 +495,13 @@ def test_main_configures_logging_and_hands_uvicorn_no_log_config(monkeypatch):
     for name in ("ANIMEBD_TLS_CERTFILE", "ANIMEBD_TLS_KEYFILE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(server.uvicorn, "Server", FakeServer)
-    server.main()
+    before = sys.getswitchinterval()
+    try:
+        server.main()
+        # H01：后台线程一直在算时，网页请求等 GIL 的时间由这个间隔决定，默认的 5 毫秒会拖成几秒。
+        assert sys.getswitchinterval() <= 0.001
+    finally:
+        sys.setswitchinterval(before)
     config = captured["config"]
     assert captured["ran"]
     assert config.log_config is None

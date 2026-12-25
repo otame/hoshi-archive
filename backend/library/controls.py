@@ -7,6 +7,7 @@ from ..transfers.torrents import TransferError
 
 _PENDING = "state IN ('pausing','resuming','deleting')"
 _RETRY = 20
+_ASKED = {"pause": "已请求暂停片单", "resume": "已请求继续片单", "delete": "已请求删除片单"}
 
 
 class Controls:
@@ -15,7 +16,8 @@ class Controls:
         if downloads:
             downloads.wake()
 
-    def control_download(self, cid, action):
+    def control_download(self, cid, action, origin=""):
+        """`origin` 说明是谁发起的（网页、接口），写进历史。"""
         transitions = {
             "pause": ("pausing", "paused"),
             "resume": ("resuming", "active"),
@@ -66,7 +68,20 @@ class Controls:
                        failure=NULL,control_version=?,control_due=? WHERE id=?""",
                     (pending, version, self.now() + _RETRY, cid),
                 )
-        note = self._finish_control(cid, pending, version)
+        try:
+            note = self._finish_control(cid, pending, version, origin)
+        except (HTTPException, TransferError) as exc:
+            reason = exc.detail if isinstance(exc, HTTPException) else exc.message
+            # 交给后台接着做的，先记下是谁在什么时候发起的，完成时只记结果。
+            with self.guard, self.store.tx() as run:
+                if run(
+                    "SELECT 1 FROM collections WHERE id=? AND state=? AND control_version=?",
+                    (cid, pending, version),
+                ).fetchone():
+                    self.log(run, cid, "control", "。".join(
+                        s for s in (f"{_ASKED[action]}，还没完成，会自动重试", origin, str(reason)) if s
+                    ))
+            raise
         return {"id": cid, "state": final, "note": note}
 
     def control_delay(self):
@@ -95,22 +110,22 @@ class Controls:
             if not claimed.rowcount:
                 return False
         try:
-            self._finish_control(cid, state, version)
+            self._finish_control(cid, state, version, "由后台重试完成")
         except (TransferError, HTTPException):
             # 调用方已收到同步错误。后续失败已记入当前意图，其他任务照常处理。
             pass
         return True
 
-    def _finish_control(self, cid, pending, version):
+    def _finish_control(self, cid, pending, version, origin):
         from ..transfers import service
 
         # 空片单和最后一条关联已经移除的重试仍要按片单去重。
         with command(self, ("collection", cid)):
             tids = [t["id"] for t in service.list_transfers(self.folder, self.config(), cid)]
             with command(self, *tids), protect_links(self, *tids):
-                return self._apply_control(cid, pending, version)
+                return self._apply_control(cid, pending, version, origin)
 
-    def _apply_control(self, cid, pending, version):
+    def _apply_control(self, cid, pending, version, origin):
         from ..transfers import controls
 
         state, detail = {
@@ -150,7 +165,7 @@ class Controls:
             )
             if not updated.rowcount:
                 raise HTTPException(409, "片单已有新的控制操作")
-            self.log(run, cid, state, "。".join(s for s in (detail, note) if s), now=stamp)
+            self.log(run, cid, state, "。".join(s for s in (detail, origin, note) if s), now=stamp)
         self.changed.set()
         self._wake_downloads()
         return note

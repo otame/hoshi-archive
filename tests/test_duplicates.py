@@ -278,7 +278,8 @@ def test_version_audio_unique_subtitles_and_seeding_block_auto_clean(lib, monkey
 
 
 def test_same_size_different_content_and_plex_reported_path(lib):
-    c = _order(lib, "S01E01")
+    known = {"provider_episode_id": "5001", "date": "2023-04-07"}
+    c = lib.create(WORK, "aired", [{**_targets("S01E01")[0], **known}], {"preview": False})
     ep1_a = b"A" * 1024
     ep1_b = b"B" * 1024  # Exact same byte length, different content.
     c, dests = _publish_episodes(lib, c, {"S01E01": ep1_a})
@@ -289,6 +290,11 @@ def test_same_size_different_content_and_plex_reported_path(lib):
     plex_dir.mkdir(parents=True, exist_ok=True)
     plex_file = plex_dir / "CustomName_Ep01.mkv"
     plex_file.write_bytes(ep1_b)
+    # 另一套集序：编号或播出日期对得上的列作参考，只有「第 3 集」这种标题的不猜。
+    target = c["targets"][0]
+    renumbered = {n: plex_dir / f"Renumbered S02E0{n}.mkv" for n in (1, 2, 3)}
+    for n, path in renumbered.items():
+        path.write_bytes(b"C" * n)
 
     lib.configure({"plex_url": "http://plex.example.test:32400", "plex_token": "tok"})
     cfg = lib.config()
@@ -303,9 +309,17 @@ def test_same_size_different_content_and_plex_reported_path(lib):
             "ids": ["tmdb:900001"],
             "titles": ["Hoshi Archive"],
             "year": "2023",
-            "seasons": {"1": [1]},
-            "season_tiers": {"1": {"1": "web"}},
-            "season_ep_parts": {"1": {"1": [[str(plex_file), "web", "path"]]}},
+            "seasons": {"1": [1], "2": [1, 2, 3]},
+            "season_tiers": {"1": {"1": "web"}, "2": {"1": "web", "2": "web", "3": "web"}},
+            "season_ep_parts": {
+                "1": {"1": [[str(plex_file), "web", "path"]]},
+                "2": {str(n): [[str(path), "web", "path"]] for n, path in renumbered.items()},
+            },
+            "episode_ids": {f"tmdb:{target['provider_episode_id']}": [2, 1]},
+            "season_ep_meta": {"2": {
+                "1": {"title": "x", "date": ""}, "2": {"title": "y", "date": target["date"]},
+                "3": {"title": "第3集", "date": "1999-01-01"},
+            }},
             "rating_key": "101",
         }
     ]
@@ -321,6 +335,10 @@ def test_same_size_different_content_and_plex_reported_path(lib):
     assert audit["summary"]["version_groups"] == 1
     assert audit["summary"]["duplicate_groups"] == 0
     assert audit["summary"]["reclaimable_bytes"] == 0
+    assert [(r["key"], r["plex_key"], r["matched_by"], r["size"]) for r in audit["renumbered"]] == [
+        ("S01E01", "S02E01", "id", 1), ("S01E01", "S02E02", "date", 2),
+    ]
+    assert audit["renumbered"][0]["own_path"]
 
     group = audit["groups"][0]
     assert group["kind"] == "version"

@@ -130,9 +130,9 @@ def _identity(source, address):
 
 
 @router.get("/opening", responses=returns(rs.SubtitleOpening))
-def opening(request: Request, cid: str, key: str, item: str):
+def opening(request: Request, cid: str, key: str, item: str, source: str | None = None):
     """这一集现在的开头几句，和预览里一份字幕的开头几句，用来核对是不是同一集。"""
-    return pack_review.opening(request.app.state.library, cid, key, item)
+    return pack_review.opening(request.app.state.library, cid, key, item, source)
 
 
 def _password(value):

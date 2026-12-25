@@ -837,7 +837,7 @@ def _source_origins(run, key, f, dst):
     episode file recorded as published, or for a subtitle beside it."""
     origins = (
         run.roots
-        if f["kind"] == "video"
+        if f["kind"] in {"video", "part"}
         else [*run.roots, Path(run.data_dir) / "media/subtitles"]
     )
     if Path(f["source"]).resolve() == dst.resolve():
@@ -922,7 +922,7 @@ def _needs_staging(run, f, clearing, mux_owner):
     """Whether publishing `f` takes a long write. `clearing` holds the old files that move
     away first. Anything wrong with the file is left for `_check_group` to report."""
     src, dst = Path(f["source"]), Path(f["destination"])
-    if f["kind"] not in {"video", "extra"} or src == dst:
+    if f["kind"] not in {"video", "part", "extra"} or src == dst:
         return False
     if not src.is_file() or stamp(src) != f["stamp"]:
         return False
@@ -1030,7 +1030,9 @@ def _record_installed_video(run, key, video, ops):
     """Record the published episode file and its installed version in one transaction."""
     from .ledger import record_installed_version
 
-    sidecars = [f["destination"] for f in ops if f["kind"] == "subtitle"] + video.get("parts", [])
+    sidecars = [
+        f["destination"] for f in ops if f["kind"] in {"subtitle", "part"}
+    ] + video.get("parts", [])
     cid = str(run.collection["id"])
     with database(run.data_dir) as db:
         db.execute("BEGIN IMMEDIATE")

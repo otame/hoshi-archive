@@ -249,6 +249,20 @@ class QBittorrent:
             raise TransferError("INVALID_RESPONSE", "qBittorrent 文件清单暂不可用", 502)
         return rows
 
+    def set_file_priority(self, ident, indexes, priority):
+        """0 是不下载，1 是正常下载。"""
+        if priority not in (0, 1) or not re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", ident):
+            raise TransferError("INVALID_ACTION", "下载器操作或任务标识无效")
+        if not indexes:
+            return
+        self.http.send(
+            self.base + "torrents/filePrio",
+            urlencode({
+                "hash": ident, "id": "|".join(str(int(i)) for i in indexes), "priority": priority,
+            }).encode(),
+            {**self.headers, "Content-Type": "application/x-www-form-urlencoded"},
+        )
+
     def add(self, payload, tag, *, category=""):
         boundary = "bd-" + uuid.uuid4().hex
         # Download straight into the save path, even when qB keeps incomplete torrents

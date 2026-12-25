@@ -23,10 +23,13 @@ from ..transfers.store import load
 from ..transfers.torrents import TransferError
 from . import rar
 from .cleanup import _receipt, _unlink_recorded, prune
-from .core import VIDEO_SUFFIXES, MediaError, same_stamp, stamp, token
+from .core import FONT_SUFFIXES, VIDEO_SUFFIXES, MediaError, classify, same_stamp, stamp, token
 from .retirement import (
+    ARCHIVES,
+    _archive_files,
     _check_scope,
     _member_path,
+    disposable,
     retired_result,
     stopped_journal,
     summarize,
@@ -41,6 +44,7 @@ RESULTS = "manual-cleanup-result"
 CONTROLS = {"pausing", "resuming", "deleting"}
 UNSETTLED = {"moving", "error", "missingFiles", "unknown"}
 LIMIT = 200
+IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
 DONE_MESSAGE = "已手动清理下载源文件"
 
 
@@ -254,13 +258,12 @@ def _job(library, config, qb, c, row, roots):
             "seeding": not state.startswith(("stopped", "paused"))}
 
 
-def _unlinked_videos(folder, paths):
-    """Videos with no record of having been published, replaced or superseded."""
-    videos = [p for p in paths if Path(p).suffix.lower() in VIDEO_SUFFIXES]
-    known = set()
+def _recorded(folder, paths):
+    """The files with a record of having been published, replaced or superseded."""
+    paths, known = list(paths), set()
     with database(folder) as db:
-        for start in range(0, len(videos), 400):
-            chunk = videos[start : start + 400]
+        for start in range(0, len(paths), 400):
+            chunk = paths[start : start + 400]
             marks = ",".join("?" * len(chunk))
             for query in (
                 f"SELECT source FROM writes WHERE phase='done' AND source IN ({marks})",
@@ -269,7 +272,49 @@ def _unlinked_videos(folder, paths):
                 f"SELECT source FROM replaced WHERE source IN ({marks})",
             ):
                 known.update(r[0] for r in db.execute(query, chunk))
-    return [p for p in videos if p not in known]
+    return known
+
+
+def _unarchived(job, known):
+    """Every file about to go that has no record in the library, with the reason and whether
+    this is the only copy: ``[{"path", "reason", "only"}]``. The ones that would have to be
+    downloaded again come first, so the preview says all that the automatic cleanup holds back."""
+    collected = {p["path"] for p in job["fonts"] if p["status"] != "failed"}
+    found = []
+    for path in job["delete"]:
+        if path in known:
+            continue
+        label, suffix = _label(job, path), Path(path).suffix.lower()
+        only = path not in job["linked"]
+        if suffix in VIDEO_SUFFIXES:
+            main = classify(label, None, job["owner"]["work"]) == "video"
+            rank, reason = (0, "没有入库记录，像是正片") if main else (1, "没有入库记录")
+        elif not only:
+            continue  # The same file is still linked elsewhere, usually in the library.
+        elif suffix in ARCHIVES or rar.is_volume(path):
+            if path in collected and _only_fonts(path):
+                continue
+            rank, reason = 2, "压缩包没有归档，里面的文件不会另外保留"
+        elif suffix in FONT_SUFFIXES and path in collected:
+            continue
+        elif suffix in IMAGES:
+            rank, reason = 4, "图片没有入库"
+        else:
+            rank, reason = 3, "没有入库"
+        if only:
+            reason += "，这是唯一一份" if rank else "，这是唯一一份，删除后要重新下载"
+        found.append(((not only, rank, -job["records"][path][2], label),
+                      {"path": path, "reason": reason, "only": only}))
+    return [entry for _, entry in sorted(found, key=lambda e: e[0])]
+
+
+def _only_fonts(path):
+    path = Path(path)
+    try:
+        names = _archive_files(path, tuple(map(tuple, [stamp(path)])))
+    except (MediaError, OSError):
+        return False
+    return all(Path(n).suffix.lower() in FONT_SUFFIXES or disposable(n) for n in names)
 
 
 def _published(order):
@@ -334,7 +379,7 @@ def _inspect(library, ids):
         items.append(item)
     for job in jobs.values():
         paths = list(job["records"])
-        job["unlinked"] = _unlinked_videos(library.folder, paths)
+        known = _recorded(library.folder, paths)
         job["fonts"], job["kept_fonts"] = _collect_fonts(library, config, job, dry_run=True)
         job["delete"] = {p: s for p, s in job["records"].items() if p not in job["kept_fonts"]}
         job["shared"], job["linked"] = 0, set()
@@ -345,6 +390,10 @@ def _inspect(library, ids):
                     job["linked"].add(name)
             except OSError:
                 pass
+        job["unarchived"] = _unarchived(job, known)
+        job["unlinked"] = [
+            f["path"] for f in job["unarchived"] if Path(f["path"]).suffix.lower() in VIDEO_SUFFIXES
+        ]
     preview = {
         "token": token(
             [
@@ -377,9 +426,12 @@ def _inspect(library, ids):
                 "unlinked": unlinked[:5],
                 "unlinked_count": len(unlinked),
                 "protected": [
-                    {"name": _label(j, p), "bytes": j["records"][p][2], "reason": "没有入库记录"}
+                    {
+                        "id": token([j["tid"], f["path"]]), "name": _label(j, f["path"]),
+                        "bytes": j["records"][f["path"]][2], "reason": f["reason"], "only": f["only"],
+                    }
                     for j in own
-                    for p in j["unlinked"]
+                    for f in j["unarchived"]
                 ]
                 + [
                     {"name": _label(j, p), "bytes": j["records"][p][2], "reason": reason}
@@ -534,8 +586,12 @@ def _note(library, config, ids, jobs):
     return summary
 
 
-def run(library, raw_ids, expected):
+def run(library, raw_ids, expected, keep=None):
+    """``keep`` 是预览里要留在下载目录的文件（``protected`` 里的 ``id``）。"""
     ids = _ids(raw_ids)
+    keep = keep or []
+    if not isinstance(keep, list) or not all(isinstance(i, str) for i in keep):
+        raise HTTPException(422, "要保留的文件无效，请重新预览")
     if not isinstance(expected, str) or not expected:
         raise HTTPException(422, "请先预览要清理的源文件")
     config = library.config()
@@ -550,11 +606,19 @@ def run(library, raw_ids, expected):
             raise HTTPException(409, "下载内容已有变化，请重新确认要清理的文件")
         if not jobs:
             raise HTTPException(409, "没有可清理的源文件")
+        spared = {
+            f["path"] for job in jobs for f in job["unarchived"]
+            if token([job["tid"], f["path"]]) in keep
+        }
+        if len(spared) != len(set(keep)):
+            raise HTTPException(409, "要保留的文件已有变化，请重新预览")
         for job in jobs:
             job["owners"] = _owners(library.folder, mode, job["tid"])
             # A pack the preview keeps stays even when it could be collected by now.
             packages, failed = _collect_fonts(library, config, job, dry_run=False)
-            fonts = {**job["kept_fonts"], **failed}
+            fonts = {**job["kept_fonts"], **failed, **{
+                p: "按你的选择保留" for p in job["records"] if p in spared
+            }}
             job["fonts"] = packages
             job["delete"] = {p: s for p, s in job["records"].items() if p not in fonts}
             job["kept_fonts"] = [

@@ -44,6 +44,7 @@ test("BD 只折叠低相关结果，展开后能核对原因和选择发行包",
 });
 
 test("电影搜索区分影院拍摄、原声和命中片段，并可核对多编码与礼仪短片清单", async ({ page }) => {
+  let onlyMusic = false;
   await page.goto("/#/work/tmdb/movie/900002");
   await page.route("**/api/work-searches", async route => {
     const reply = await route.fetch();
@@ -54,7 +55,10 @@ test("电影搜索区分影院拍摄、原声和命中片段，并可核对多�
       { ...bd, id: "cam-hd", title: "[Sub] 星轨档案 (2026) 1080p HDCAM", type: "cam", match_level: "exact", match_reason: "片名相符", match_fragment: "星轨档案", seeders: 300 },
       { ...bd, id: "ost", title: "[Hi-Res] 星轨档案 主題歌 [FLAC]", type: "audio", match_level: "conflict", match_reason: "标注为主题曲或原声音乐，不含正片视频" },
     ];
-    await route.fulfill({ response: reply, json: { ...result, items } });
+    await route.fulfill({
+      response: reply,
+      json: { ...result, id: result.id + String(onlyMusic), items: onlyMusic ? items.slice(2) : items },
+    });
   });
   await page.route("**/api/work-transfers/inspect", async route => {
     await route.fulfill({
@@ -105,4 +109,15 @@ test("电影搜索区分影院拍摄、原声和命中片段，并可核对多�
   await dock.locator("summary").filter({ hasText: "附加短片 · 2 个" }).click();
   await expect(dock).toContainText("观影礼仪");
   await expect(dock).toContainText("舞台问候");
+
+  // 原声和主题曲折叠在一起，没有「选择」入口；一个正片都没有时直接说明。
+  const music = page.locator("summary").filter({ hasText: "原声或音乐，不含正片（1）" });
+  await music.click();
+  const ost = page.locator(".release:visible").filter({ hasText: "主題歌" });
+  await expect(ost).toContainText("不含正片");
+  await expect(ost.getByRole("button")).toHaveCount(0);
+  onlyMusic = true;
+  await page.getByRole("button", { name: "搜索片源", exact: true }).click();
+  await expect(page.getByText("没有搜到正片：1 个结果都是主题曲或原声音乐")).toBeVisible();
+  await expect(music).toBeVisible();
 });

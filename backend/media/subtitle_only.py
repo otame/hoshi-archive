@@ -4,8 +4,10 @@
 原子写入字幕并登记入库回执。
 """
 
+import hashlib
 import os
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -28,7 +30,7 @@ from .core import (
 )
 from .decisions import record_subtitle
 from .ledger import active_version, legacy_version_id
-from .library_subtitles import superseded
+from .library_subtitles import beside, spoken_language, superseded
 from .naming import show_naming
 from .publish import (
     _path_key,
@@ -36,13 +38,15 @@ from .publish import (
     _validate_destination,
     drop_superseded,
     library_root,
+    owns_file,
 )
-from .release_assets import SIDECARS, same_video_name
+from .release_assets import SIDECARS, same_video_name, written_suffix
 from .subtitles import (
     LIMIT_FILE,
     TEXT,
-    as_utf8,
+    as_playable,
     database,
+    extract_track,
     inspect_text,
     language,
     overrun,
@@ -50,8 +54,12 @@ from .subtitles import (
     purpose,
 )
 
-_LANG_CODES = {"zh-Hans": "zh", "zh-Hant": "chi", "zh": "zh"}
 _VALID_LANGUAGES = {"zh-Hans", "zh-Hant", "zh"}
+
+
+def _suffix(name, lang):
+    """写进媒体库时文件名的结尾，和字幕包预览里的 ``written_as`` 同一套规则。"""
+    return written_suffix({"language": lang, "label": name, "path": name}, chosen=True)
 
 
 def _work_folders(library, config, c, root):
@@ -160,6 +168,24 @@ def _existing_sidecars(video):
     return found
 
 
+@lru_cache(maxsize=4096)
+def _needs_mending(path, signature):
+    path = Path(path)
+    return signature[2] <= LIMIT_FILE and bool(as_playable(path.name, path.read_bytes())[1])
+
+
+def _unplayable_sidecars(video):
+    """视频旁边播放器打不开、但能照原文修好的字幕：文件头损坏，或 Plex 认不出的 UTF-16。"""
+    found = []
+    for path in beside(video):
+        try:
+            if _needs_mending(str(path), tuple(stamp(path))):
+                found.append(path.relative_to(video.parent).as_posix())
+        except OSError:
+            continue
+    return found
+
+
 def _scan_videos(folders, root, c, available):
     """扫描作品文件夹内的正片视频（跳过 Other 花絮目录和符号链接）。"""
     virtual = {**c, "targets": available}
@@ -207,6 +233,7 @@ def _scan_videos(folders, root, c, available):
                         "relative": rel,
                         "matched_key": matched,
                         "existing_subtitles": _existing_sidecars(resolved),
+                        "unplayable_subtitles": _unplayable_sidecars(resolved),
                     }
                 )
     return videos
@@ -361,12 +388,12 @@ def _resolve_video(library, config, c, root, key, explicit_path, overview):
 
 
 def _load_subtitle_source(library, cid, c, *, upload=None, draft_item_id=None, candidate_id=None):
-    """返回 ``(写入用的字节, 文件名, 检查结果 dict)``；UTF-16 的已按原文转成 UTF-8。"""
+    """返回 ``(写入用的字节, 文件名, 检查结果 dict)``；播放器打不开的已照原文修好。"""
     raw, name, meta = _read_subtitle_source(
         library, cid, c, upload=upload, draft_item_id=draft_item_id, candidate_id=candidate_id
     )
-    raw, original = as_utf8(name, raw)
-    return raw, name, {**meta, "converted_from": original or meta.get("converted_from")}
+    raw, changes = as_playable(name, raw)
+    return raw, name, {**meta, **changes}
 
 
 def _read_subtitle_source(library, cid, c, *, upload=None, draft_item_id=None, candidate_id=None):
@@ -421,11 +448,12 @@ def _read_subtitle_source(library, cid, c, *, upload=None, draft_item_id=None, c
         "closing": item.get("closing"),
         "path": item.get("path"),
         "converted_from": item.get("converted_from"),
+        "repaired_head": item.get("repaired_head"),
     }
     return raw, name, meta
 
 
-def _write_sidecar(data_dir, root, dest, raw, *, replace=False):
+def _write_sidecar(data_dir, root, dest, raw, *, replace=False, record=True):
     _validate_destination(dest, root)
     if dest.exists():
         if dest.is_symlink() or not dest.is_file():
@@ -455,6 +483,8 @@ def _write_sidecar(data_dir, root, dest, raw, *, replace=False):
         tmp.unlink(missing_ok=True)
         raise
     signature = token(stamp(dest))
+    if not record:  # 用户自己的文件原位修好以后仍然是用户的，不登记成片库写的。
+        return replaced, False
     with database(data_dir) as db:
         db.execute(
             "INSERT OR REPLACE INTO writes(dest,source,identity,phase) VALUES(?,?,?,'done')",
@@ -463,28 +493,36 @@ def _write_sidecar(data_dir, root, dest, raw, *, replace=False):
     return replaced, False
 
 
-def _remember_choice(library, c, root, key, video, dest, lang):
+def _remember_choice(library, c, root, key, video, dest, raw, lang, candidate_id=None):
     """把这次选定的字幕记到这一集上：对白太短的字幕认不出用途，重新扫描后仍要算数。
 
-    只在这个视频就是片单登记的成品、报告也按成品核对时才记；下载源还在时，候选里没有
-    媒体库旁边的这份文件。返回更新后的决定，不用记时为 None。
+    片单里内容相同的候选跟着记成这种语言，复扫才不会按旧的「未标语言」再写一份。
+    选定哪一份只在这个视频就是片单登记的成品、报告也按成品核对时才记；下载源还在时，候选里
+    没有媒体库旁边的这份文件。返回更新后的决定，不用记时为 None。
     """
     if not str(lang).startswith("zh") or not any(t["key"] == key for t in c["targets"]):
         return None
+    content = hashlib.sha256(raw).hexdigest()
+    same = {
+        i["id"]: lang for i in pool(library.folder, c)
+        if i["id"] == candidate_id or i.get("sha256") == content
+    }
+    languages = {**(c["decisions"].get("subtitle_languages") or {}), **same}
+    relabelled = {**c["decisions"], "subtitle_languages": languages} if same else None
     with database(library.folder) as db:
         published = db.execute(
             "SELECT dest FROM published WHERE collection=? AND target=?", (str(c["id"]), key)
         ).fetchone()
         installed = active_version(db, str(c["id"]), key)
     if not published or _path_key(Path(published["dest"])) != _path_key(video):
-        return None
+        return relabelled
     row = next((r for r in c["report"].get("rows") or () if r.get("key") == key), None) or {}
     if row.get("source") and _path_key(Path(row["source"])) != _path_key(video):
-        return None
+        return relabelled
     chosen = "sidecar:" + token(str(confined(dest, [root])))[:20]
     decisions = {
         **c["decisions"],
-        "subtitle_languages": {**(c["decisions"].get("subtitle_languages") or {}), chosen: lang},
+        "subtitle_languages": {**languages, chosen: lang},
     }
     version = installed["id"] if installed else legacy_version_id(c["id"], key)
     return record_subtitle(decisions, key, chosen, version_id=version)
@@ -550,9 +588,7 @@ def apply_subtitle_only(
         lang = chosen_language or meta.get("language") or "und"
         if lang in ("en", "ja"):
             raise HTTPException(422, "字幕语言与片单中文要求不符")
-        code = _LANG_CODES.get(lang, "zh" if lang.startswith("zh") else lang)
-        ext = Path(name).suffix.lower() or ".srt"
-        dest = video.with_name(f"{video.stem}.{code}{ext}")
+        dest = video.with_name(video.stem + _suffix(name, lang))
 
         replaced, already_present = _write_sidecar(
             library.folder, root, dest, raw, replace=bool(replace)
@@ -563,9 +599,17 @@ def apply_subtitle_only(
             with database(library.folder) as db:
                 old = superseded(db, video, lang, [dest])
             removed = [p.name for p in drop_superseded(library.folder, root, dest, old)]
+        # 旁边同语言、但不是片库写的字幕不动，如实列出来。
+        kept = [
+            p.relative_to(video.parent).as_posix() for p in beside(video)
+            if _path_key(p) != _path_key(dest)
+            and ((found := spoken_language(p)) == lang or {found, lang} & {"zh"} and str(found).startswith("zh"))
+        ]
         # 确认目标视频完好无损，写审计日志。
         in_targets = any(t["key"] == key for t in c["targets"])
-        decisions = _remember_choice(library, c, root, key, video, dest, lang)
+        decisions = _remember_choice(
+            library, c, root, key, video, dest, raw, lang, candidate_id
+        )
         stamp_now = library.utcnow()
         with library.store.tx() as run:
             library.log(
@@ -595,6 +639,113 @@ def apply_subtitle_only(
         "language": lang,
         "replaced": replaced,
         "removed": removed,
+        "kept": kept,
         "already_present": already_present,
         "converted_from": meta.get("converted_from"),
+        "repaired_head": bool(meta.get("repaired_head")),
+    }
+
+
+def labelled_copy(source, candidate, video, config):
+    """把一条内封文本轨写成带语言标记的外挂：``(位置, 内容)``。视频本身不动，做种不受影响。"""
+    if (
+        candidate.get("source") != "embedded" or candidate.get("bitmap")
+        or not str(candidate.get("language") or "").startswith("zh")
+    ):
+        raise HTTPException(422, "只能导出内封的中文文本字幕")
+    try:
+        ext, raw = extract_track(
+            source, int(str(candidate["id"]).removeprefix("track:")), candidate.get("format"), config
+        )
+        inspect_text("track" + ext, raw)
+    except (MediaError, ValueError) as exc:
+        raise HTTPException(422, getattr(exc, "message", "读不出这条内封字幕")) from exc
+    return video.with_name(video.stem + _suffix("track" + ext, candidate["language"])), raw
+
+
+def export_track(library, cid, key, candidate_id):
+    """内封轨没写语言时，在视频旁边写一份带中文标记的同一字幕，Plex 就能认出来。"""
+    c = library.collection(cid)
+    if c["cancelled"] or c.get("state") != "active":
+        raise HTTPException(409, "请先恢复片单")
+    row = next((r for r in c["report"].get("rows") or () if r["key"] == key), {})
+    item = next((o for o in row.get("candidates") or () if o["id"] == candidate_id), None)
+    if item is None:
+        raise HTTPException(409, "这条字幕已经变化，请刷新后再看")
+    if not row.get("published"):
+        raise HTTPException(409, "这一集还没有入库，入库以后才能导出")
+    config = library._config_for(c)
+    root = library_root(config, c)
+    # 候选里的轨道号是核对时那个文件的：源文件还在就从源文件读，清理以后就是成品本身。
+    video, source = confined(row["destination"], [root]), Path(row["source"])
+    if not video.is_file() or not source.is_file():
+        raise HTTPException(409, "视频文件已经变化，请刷新后再看")
+    dest, raw = labelled_copy(source, item, video, config)
+    with library.guard:
+        now_row = next((r for r in library.collection(cid)["report"].get("rows") or () if r["key"] == key), {})
+        if any(now_row.get(k) != row.get(k) for k in ("destination", "source_identity")):
+            raise HTTPException(409, "片单刚刚有变化，请刷新后再导出")
+        _write_sidecar(library.folder, root, dest, raw)
+        now = library.utcnow()
+        with library.store.tx() as run:
+            library.log(
+                run, cid, "subtitle_only",
+                f"已把 {key} 的内封字幕导出为 {dest.name}（未改动视频）", now=now,
+            )
+            run(
+                "UPDATE collections SET media_revision=media_revision+1,next_run=0,updated=? WHERE id=?",
+                (now, cid),
+            )
+        library.changed.set()
+    request_scan(library, root, video)
+    return {"subtitle_relative": dest.relative_to(root).as_posix()}
+
+
+def repair_sidecar(library, cid, *, video_path, name):
+    """把视频旁边一份播放器打不开的字幕原位修好：只改文件头或编码，对白和时间不变。
+    原件先按内容存进片库的数据目录。"""
+    with library.guard:
+        c = library.collection(cid)
+        if c["cancelled"] or c.get("state") != "active":
+            raise HTTPException(409, "请先恢复片单")
+        config = library._config_for(c)
+        root = library_root(config, c)
+        overview = inspect_subtitle_only(library, cid)
+        video = _resolve_video(library, config, c, root, "", video_path, overview)
+        path = next(
+            (p for p in beside(video) if p.relative_to(video.parent).as_posix() == name), None
+        )
+        if path is None or name not in _unplayable_sidecars(video):
+            raise HTTPException(409, "这份字幕已经变化或不需要修复，请刷新后再看")
+        original = path.read_bytes()
+        fixed, changes = as_playable(path.name, original)
+        backup = Path(library.folder) / "media" / "subtitles" / (
+            hashlib.sha256(original).hexdigest() + path.suffix.lower()
+        )
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        if not backup.exists():
+            fd, partial = tempfile.mkstemp(dir=backup.parent)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(original)
+            os.replace(partial, backup)
+        with database(library.folder) as db:
+            managed = owns_file(db, path)
+        _write_sidecar(library.folder, root, path, fixed, replace=True, record=managed)
+        now = library.utcnow()
+        with library.store.tx() as run:
+            library.log(
+                run, cid, "subtitle_only",
+                f"已修复 {path.name}：只改文件头或编码，对白和时间不变。原件存为 {backup.name}", now=now,
+            )
+            run(
+                "UPDATE collections SET media_revision=media_revision+1,next_run=0,updated=? WHERE id=?",
+                (now, cid),
+            )
+        library.changed.set()
+    request_scan(library, root, video)
+    return {
+        "subtitle_relative": path.relative_to(root).as_posix(),
+        "backup": str(backup),
+        "converted_from": changes.get("converted_from"),
+        "repaired_head": bool(changes.get("repaired_head")),
     }

@@ -1417,6 +1417,12 @@ def test_unmarked_bd_detected_from_lossless_audio_stream_clears_outside_old_file
     old_same = _outside(s1 / "S01E01 - Hoshi Archive (2023).mkv", b"old-same")
     old_other = _outside(s1 / "S01E01-[Moozzi2] Hoshi Archive - 01.mkv", b"old-other")
 
+    # 发行名写明 DVDRip 的，FLAC 音轨也不能让它顶替旧文件。
+    dvd = _file(lib, "Hoshi Archive - S01E01 (DVDRip FLAC).mkv", b"dvd", "tr_d", "unknown", "Hoshi Archive")
+    cur = lib.collection(c["id"])
+    plan = workflow.build_plan(lib.folder, lib._config_for(cur), cur, [dvd], cur["decisions"])
+    assert plan["rows"][0]["tier"] == "unknown" and not plan["rows"][0].get("replaces")
+
     plain_flac = _file(lib, "Hoshi Archive - S01E01.mkv", b"new-flac", "tr_x", "unknown", "Hoshi Archive")
     _, result, after, report = _run(lib, c, [plain_flac])
     assert not result["issues"], result["issues"]

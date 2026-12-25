@@ -31,9 +31,24 @@ def _vint(stream, element_id=False):
     return None if value == (1 << (7 * n)) - 1 else value
 
 
-@lru_cache(maxsize=512)
 def external_segments(path, signature):
-    dependencies = []
+    """UIDs of every other segment this file refers to."""
+    return tuple(dict.fromkeys(uid for uid, _ in _references(path, signature)))
+
+
+def alternate_segments(path, signature):
+    """Those only a chapter edition other than the default one refers to. A player that
+    follows the default edition never needs them."""
+    found = _references(path, signature)
+    needed = {uid for uid, alternate in found if not alternate}
+    return tuple(dict.fromkeys(uid for uid, _ in found if uid not in needed))
+
+
+@lru_cache(maxsize=512)
+def _references(path, signature):
+    """``((uid, only in a non-default edition), ...)``. The default edition is the first one
+    flagged so, or the first of all."""
+    linked, editions = [], []
     remaining = 65536
 
     def scan(stream, end, depth=0):
@@ -54,8 +69,12 @@ def external_segments(path, signature):
             if element in (0x3CB923, 0x3EB923, 0x6E67) and length == 16:
                 uid = stream.read(16)
                 if len(uid) == 16:
-                    dependencies.append(uid.hex())
+                    (editions[-1][1] if element == 0x6E67 and editions else linked).append(uid.hex())
+            elif element == 0x45DB and editions and 0 < length <= 8:
+                editions[-1][0] = int.from_bytes(stream.read(length), "big") != 0
             elif element in (_SEGMENT, 0x1549A966, 0x1043A770, 0x45B9, 0xB6):
+                if element == 0x45B9:
+                    editions.append([False, []])
                 scan(stream, limit, depth + 1)
             stream.seek(limit)
 
@@ -71,7 +90,11 @@ def external_segments(path, signature):
     except ValueError:
         # ffprobe performs the primary container validity check.
         pass
-    return _verified(path, signature, tuple(dict.fromkeys(dependencies)))
+    default = next((i for i, (flagged, _) in enumerate(editions) if flagged), 0)
+    return _verified(path, signature, (
+        *((uid, False) for uid in linked),
+        *((uid, i != default) for i, (_, uids) in enumerate(editions) for uid in uids),
+    ))
 
 
 @lru_cache(maxsize=512)

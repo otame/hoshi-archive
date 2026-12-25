@@ -17,6 +17,8 @@ from .plan_jobs import Busy
 
 log = logging.getLogger(__package__)  # 日志来源保持「backend.library」
 LEASE_SECONDS = 120
+#: 确认入库时等片库这么久，等不到就排队。
+CONFIRM_WAIT = 1.0
 #: 改过集号以后，最多等这么久的重新核对；期间保留上一份结果。
 REMAP_GRACE = 60
 
@@ -414,14 +416,31 @@ class Planning:
             return {**plan, "id": pid, "issues": [*plan.get("issues", []), *issues]}
 
     def apply(self, pid, version):
-        """确认预览。只记下用户同意的内容并安排入库，写入由后台完成。"""
-        from ..media import approval
+        """确认预览。只记下用户同意的内容并安排入库，写入由后台完成。
 
-        record = self.store.one("SELECT collection_id FROM plans WHERE id=?", (pid,))
+        片库正在整理别的片单时，这次确认按原计划版本排队，轮到时再核对一遍。"""
+        record = self.store.one("SELECT collection_id,version FROM plans WHERE id=?", (pid,))
         if not record:
             raise HTTPException(404, "计划不存在")
+        if version != record["version"]:
+            raise HTTPException(409, "计划或集序已变化，请重新预览")
         cid = record["collection_id"]
-        with self.working(cid=cid, action="apply", timeout=1.0), self._media_session(cid) as (c, lease):
+        try:
+            return self.confirm_plan(cid, pid, version, timeout=CONFIRM_WAIT)
+        except Busy:
+            job = self.plan_jobs.submit(cid, (pid, version))
+        if job.error is not None:
+            raise job.error
+        if job.finished.is_set():
+            return job.plan
+        return {"scheduled": False, "renamed": 0, "queued": self.plan_jobs.describe(job)}
+
+    def confirm_plan(self, cid, pid, version, *, started=None, timeout=None):
+        from ..media import approval
+
+        with self.working(cid=cid, action="apply", timeout=timeout), self._media_session(cid) as (c, lease):
+            if started:
+                started()
             config, plan, issues = self._manual_plan(c)
             current_id = fingerprint([cid, lease.revision, plan["plan_version"]])
             if (

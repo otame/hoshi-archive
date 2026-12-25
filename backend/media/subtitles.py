@@ -246,6 +246,18 @@ def pool(data_dir, collection):
         ]
 
 
+def recorded_label(db, path):
+    """片库按内容保存的字幕（``<sha256>.ass``）原来叫什么。别的路径或没有记录时为 None。"""
+    path = Path(path)
+    if not re.fullmatch(r"[0-9a-f]{64}", path.stem):
+        return None
+    row = db.execute(
+        "SELECT json_extract(item,'$.label') FROM subtitles WHERE json_extract(item,'$.path')=? LIMIT 1",
+        (str(path),),
+    ).fetchone()
+    return row[0] if row and row[0] else None
+
+
 def fits_episode(candidate, key):
     if candidate.get("reviewed_for"):
         return candidate["reviewed_for"] == key
@@ -554,22 +566,56 @@ def _decode_subtitle_bytes(name, content):
     return _decoded(name, content)[0]
 
 
-def as_utf8(name, content):
-    """``(写入用的字节, 原编码)``。Plex 认不出部分 UTF-16 字幕，按原文转成带 BOM 的 UTF-8；
-    对白和时间轴有一处对不上就保持原样。其他编码要靠猜，不转，原编码为空。"""
+_ASS_HEAD = "[Script Info]"
+BROKEN_HEAD = "文件头损坏，播放器打不开这份 ASS 字幕"
+
+
+def broken_head(ext, text):
+    """ASS 的文件头播放器认不出。ffmpeg 和 Plex 只容许一个 BOM（解码时已去掉）和几个空行，
+    后面必须就是 ``[Script Info]``。"""
+    return ext in {".ass", ".ssa"} and not text.lstrip("\r\n").startswith(_ASS_HEAD)
+
+
+def _mended_head(text):
+    """只把文件头改成能认的样子，其余一字不动。挤进首行的署名留成注释。"""
+    text = text.lstrip("\ufeff\r\n\t ")
+    newline = "\r\n" if "\r\n" in text else "\n"
+    first, _, rest = text.partition("\n")
+    if found := re.match(r"(.*?)\[?[ \t]*Script Info[ \t]*\](.*)", first.rstrip("\r"), re.I):
+        # 只有一两个乱码字符的前缀不是署名。
+        extra = " ".join(p for x in found.groups() if len(p := x.strip("\ufeff\ufffd[; \t")) > 1)
+        note = f"; {extra}{newline}" if extra else ""
+        return f"{_ASS_HEAD}{newline}{note}{rest}"
+    return f"{_ASS_HEAD}{newline}{text}"
+
+
+def as_playable(name, content):
+    """``(写入用的字节, 改了什么)``，只处理播放器打不开的两种情况：Plex 认不出部分 UTF-16
+    字幕，按原文转成带 BOM 的 UTF-8（``converted_from``）；ASS 文件头损坏时只修文件头
+    （``repaired_head``）。对白和时间轴有一处对不上就保持原样。其他编码要靠猜，不转。"""
     ext = Path(name).suffix.lower()
     if ext not in TEXT:
-        return content, ""
+        return content, {}
+    changes = {}
     try:
         text, enc = _decoded(name, content)
-        if not enc.startswith("utf-16"):
-            return content, ""
-        converted = text.encode("utf-8-sig")
-        if parse_cues(ext, _decode_subtitle_bytes(name, converted)) != parse_cues(ext, text):
-            return content, ""
+        fixed = text
+        if broken_head(ext, text):
+            fixed = _mended_head(text)
+            changes["repaired_head"] = True
+        if enc.startswith("utf-16"):
+            changes["converted_from"] = "UTF-16"
+            enc = "utf-8-sig"
+        elif enc == "utf-8-sig" and not content.startswith(b"\xef\xbb\xbf"):
+            enc = "utf-8"
+        if not changes:
+            return content, {}
+        written = fixed.encode(enc)
+        if parse_cues(ext, _decode_subtitle_bytes(name, written)) != parse_cues(ext, text):
+            return content, {}
     except (MediaError, UnicodeError, ValueError):
-        return content, ""
-    return converted, "UTF-16"
+        return content, {}
+    return written, changes
 
 
 class Cue(NamedTuple):
@@ -677,7 +723,9 @@ def inspect_text(name, content, names=()):
     # The name decides which script it is; a text that clearly reads as the other one is
     # pointed out, not relabelled.
     disputed = read if {named, read} == {"zh-Hans", "zh-Hant"} else None
-    if named not in ("und", "zh"):
+    # "softSub(eng)" copied from the video's name describes the video's own track. English text
+    # never reads as Chinese, so the dialogue is right.
+    if named not in ("und", "zh", "en"):
         read = "und"
     return {
         "purpose": kind,
@@ -700,6 +748,7 @@ def inspect_text(name, content, names=()):
         "language": named if read == "und" else read,
         **({"unshown": unshown} if unshown else {}),
         **({"encoding": "UTF-16"} if encoding.startswith("utf-16") else {}),
+        **({"broken_head": True} if broken_head(ext, text) else {}),
         **({"layout": layout} if layout else {}),
         **({"language_source": "content"} if read != "und" else {}),
         **({"language_conflict": disputed} if disputed else {}),
@@ -730,6 +779,8 @@ def cautions(info):
             if info.get("encoding") == "UTF-16" else "",
             f"原文件是 {info['converted_from']} 编码，已按原文转成 UTF-8，对白和时间不变"
             if info.get("converted_from") else "",
+            "原文件的文件头损坏、播放器打不开，已只修文件头，对白和时间不变"
+            if info.get("repaired_head") else "",
         ) if text
     ]
 
@@ -814,6 +865,28 @@ def sample_tracks(path, indexes, duration, config):
     )
 
 
+def extract_track(path, index, form, config):
+    """One whole embedded text track as ``(suffix, bytes)``. ASS keeps its styles."""
+    ext = ".ass" if form in {"ass", "ssa"} else ".srt"
+    with tempfile.TemporaryDirectory() as folder:
+        out = Path(folder, "track" + ext)
+        try:
+            run = subprocess.run(
+                [
+                    media_executable("ffmpeg", config), "-nostdin", "-v", "error",
+                    "-protocol_whitelist", "file", "-i", str(Path(path).resolve()),
+                    "-map", f"0:{index}", "-c:s", ext[1:], "-f", ext[1:], str(out),
+                ],
+                capture_output=True, timeout=600, check=False,
+            )
+            raw = out.read_bytes() if run.returncode == 0 and out.is_file() else b""
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise MediaError("SUBTITLE_EXTRACT", "读不出这条内封字幕") from exc
+    if not raw:
+        raise MediaError("SUBTITLE_EXTRACT", "读不出这条内封字幕")
+    return ext, raw
+
+
 @lru_cache(maxsize=512)
 def _sampled_tracks(path, signature, indexes, duration, exe):
     found = {}
@@ -846,14 +919,19 @@ def _sampled_tracks(path, signature, indexes, duration, exe):
 
 
 def settled_languages(items, decisions):
-    """Content of the subtitles whose Chinese script the user settled: ``{sha256: language}``."""
+    """Content of the subtitles whose Chinese the user settled: ``{sha256: language}``. Plain
+    "zh" only counts while nothing says which script it is."""
     corrected = (decisions or {}).get("subtitle_languages") or {}
     found = {}
     for item in items:
         spoken = corrected.get(item["id"]) or item["language"]
         settled = item["id"] in corrected or item.get("language_source") == "user"
-        if spoken in ("zh-Hans", "zh-Hant") and (settled or item.get("reviewed_for")):
-            found[item.get("sha256")] = spoken
+        if not item.get("sha256") or not (settled or item.get("reviewed_for")):
+            continue
+        if spoken in ("zh-Hans", "zh-Hant"):
+            found[item["sha256"]] = spoken
+        elif spoken == "zh":
+            found.setdefault(item["sha256"], spoken)
     return found
 
 
@@ -1317,9 +1395,8 @@ def import_subtitles(
             for name, blob in members:
                 ext = Path(name).suffix.lower()
                 info = {"language": language(name), "purpose": purpose(name, names)}
-                blob, original = as_utf8(name, blob)
-                if original:
-                    info["converted_from"] = original
+                blob, changes = as_playable(name, blob)
+                info.update(changes)
                 if ext in TEXT:
                     try:
                         info.update(inspect_text(name, blob, names))

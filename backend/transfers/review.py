@@ -2,7 +2,7 @@
 
 from fastapi import HTTPException
 
-from . import cloud_jobs, demo, service
+from . import cloud_jobs, demo, season_pack, service
 from .sources import digest
 from .store import db, dumps, load, review_status
 from .torrents import TransferError
@@ -58,11 +58,32 @@ def candidates(worker, recheck):
             yield tid
 
 
-def _manifest(files, *, ready):
+def skipped_names(manifest):
+    """这份清单里由星轨设为不下载的文件。用户自己在下载器里取消的不在其中。"""
+    return {f["name"] for f in load(manifest or "[]") if f.get("skipped")}
+
+
+def left_out(library, rows, names):
+    """这个任务里可以不下载的视频：每张在用它的片单都定为不入库。有片单停着时无法判断，返回 None。"""
+    if not rows or any(not library.runnable(r["collection"]) for r in rows):
+        return None
+    return set.intersection(*(
+        season_pack.left_out(
+            names, service._pack_scope(r, library.collection(r["collection"])), r["id"]
+        ) for r in rows
+    ))
+
+
+def _manifest(files, *, ready, skipped=frozenset()):
     # 不保留下载器返回的其他字段、直链、云端 ID 或凭据。中途完成某个文件不触发入库。
     selected = []
     for i, item in enumerate(files):
         if not item.get("priority", 1):
+            if item.get("name") in skipped:
+                selected.append({
+                    "name": item["name"], "size": int(item.get("size", 0)),
+                    "index": int(item.get("index", i)), "priority": 0, "progress": 0, "skipped": 1,
+                })
             continue
         if not isinstance(item.get("name"), str) or not item["name"]:
             raise TransferError("INVALID_RESPONSE", "文件清单缺少文件名")
@@ -169,7 +190,7 @@ def _review(worker, tid):
             files = service.QBittorrent(cfg).files(row["remote_hash"])
         info = load(row["info"])
         status, message = row["status"], row["message"]
-    files = _manifest(files, ready=status == "ready")
+    files = _manifest(files, ready=status == "ready", skipped=skipped_names(row["manifest"]))
     if not files and not demo_mode and (not direct or info["phase"] in ("review", "ready")):
         _reschedule(worker, tid, empty=before)
         worker.notify()
@@ -229,6 +250,8 @@ def _review(worker, tid):
         _save_reviews(conn, tid, rows, results, now)
         if direct and info["phase"] == "review":
             _handoff(conn, tid, rows, results)
+        elif not demo_mode and not direct and info.get("owned") and _choose_files(lib, rows, results, files, status):
+            conn.execute("UPDATE transfer_observations SET action='files' WHERE transfer_id=?", (tid,))
         elif not demo_mode and not direct and len(rows) == 1 and info.get("owned"):
             _suggest_action(conn, row, results[row["collection"]][1])
     worker.notify()
@@ -238,9 +261,28 @@ def _review(worker, tid):
         worker.owner.commands.wake_event.set()
 
 
+def _choose_files(library, rows, results, files, status):
+    """下载器里的文件选择和片单定下的不一致，要先改好再放行。"""
+    if len(results) != len(rows) or any(issue for _, issue, _ in results.values()):
+        return False
+    drop, restore = file_changes(library, rows, files, status)
+    return bool(drop or restore)
+
+
+def file_changes(library, rows, files, status):
+    """要设为不下载的和要收回来的文件。已经下完的不再取消，留给清源处理。"""
+    skip = left_out(library, rows, service._selected_names(files))
+    if skip is None:
+        return [], []
+    return (
+        [f for f in files if f["name"] in skip and not f.get("skipped") and status != "ready"],
+        [f for f in files if f.get("skipped") and f["name"] not in skip],
+    )
+
+
 def _recheck(worker, tid, status, files, steady):
     """下次核对前的秒数。保存位置、大小、状态或选集变化时会立即重新核对，不等这里到期。"""
-    if status == "ready" and all(f["progress"] for f in files):
+    if status == "ready" and all(f["progress"] or f.get("skipped") for f in files):
         last = worker.quiet.get(tid) if steady else None
         delay = min(_READY_RECHECK_MAX, 2 * last) if last else _READY_RECHECK
         worker.quiet[tid] = delay

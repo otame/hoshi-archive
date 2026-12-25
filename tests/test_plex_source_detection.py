@@ -116,6 +116,10 @@ def test_enhanced_group_and_encode_signature_classification():
         ("[SweetSub] Show - 01 [B-Global 1080p].mkv", "web"),
         # Explicit WEB still overrides known BD group name
         ("[VCB-Studio] Show - 01 [WEB-DL 1080p].mkv", "web"),
+        # A DVD is neither, whatever its audio codec or group name suggests
+        ("[ReinForce] Show OAD (DVDRip 844x480 x264 FLAC).mkv", "unknown"),
+        ("[VCB-Studio] Show [R2JDVD Remux 480p FLAC]/01.mkv", "unknown"),
+        ("[Group] Show (DVD order) [01][Ma10p_1080p][x265_flac].mkv", "bd"),
         # Ambiguous/dual-tier groups and plain renamed files stay unknown at text layer
         ("[LoliHouse] Show - 01 [1080p].mkv", "unknown"),
         ("[BD-Sub] Show - 01 [1080p].mkv", "unknown"),

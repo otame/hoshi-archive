@@ -101,6 +101,7 @@ def inspect(library, body):
     """建片单之前核对种子里的文件：搜索结果给搜索编号，手动导入给磁力或种子。"""
     config = library.config()
     if sid := body.get("search_id"):
+        _require_search_source(body)
         owner = owner_id(library.folder, config, sid)
         if not owner.startswith("draft-"):
             raise TransferError("NOT_FOUND", "作品片源搜索已失效，请重新搜索", 404)
@@ -156,9 +157,7 @@ def with_policy(selected, body):
     return selected
 
 
-def download(library, sid, body):
-    config = library.config()
-    root = library.folder
+def _require_search_source(body):
     disallowed = [k for k in ("subtitle_assumption", "magnet", "torrent_base64") if body.get(k)]
     if disallowed:
         raise TransferError(
@@ -173,6 +172,12 @@ def download(library, sid, body):
                 ],
             },
         )
+
+
+def download(library, sid, body):
+    config = library.config()
+    root = library.folder
+    _require_search_source(body)
     release, origin = body.get("release_id"), body.get("origin_id")
     missing = [
         name

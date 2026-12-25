@@ -694,7 +694,7 @@ def _endings(data_dir, video, media, duration, cues, config, root):
 
 def apply_ending(library, cid, body):
     """只给用户选定的那一段片尾新建字幕。原来的字幕、正片和另一种片尾都不动。"""
-    from .subtitle_only import _LANG_CODES, _write_sidecar, request_scan
+    from .subtitle_only import _suffix, _write_sidecar, request_scan
 
     key = body.get("key")
     with library.guard:
@@ -720,7 +720,8 @@ def apply_ending(library, cid, body):
         except MediaError as exc:
             raise HTTPException(422, exc.message) from exc
         ending = Path(branch["path"])
-        dest = ending.with_name(f"{ending.stem}.{_LANG_CODES.get(item['language'], 'zh')}{ext}")
+        spoken = item["language"] if str(item["language"]).startswith("zh") else "zh"
+        dest = ending.with_name(ending.stem + _suffix(item["name"], spoken))
         _write_sidecar(library.folder, root, dest, part)
         now = library.utcnow()
         with library.store.tx() as run:

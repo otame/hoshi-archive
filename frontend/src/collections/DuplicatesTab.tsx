@@ -269,6 +269,46 @@ function EditionCompareSection({ collection: c }: { collection: CollectionDetail
   );
 }
 
+const MATCHED_BY = { id: "单集编号相同", date: "播出日期相同", title: "单集标题相同" };
+
+/** 同一集在 Plex 里用了别的季号或集序。可能是不同发行版，只列出差异，由人判断。 */
+function RenumberedCopies({ items }: { items: NonNullable<DuplicateAudit["renumbered"]> }) {
+  return (
+    <article className="dup-group" aria-label="其他集号下的同一集">
+      <div className="dup-group-title">
+        <strong>其他集号下的同一集</strong>
+        <span className="muted">仅供参考，可能是不同的发行版，请看过片长和音轨再处理</span>
+      </div>
+      <ul className="dup-files">
+        {items.map((item) => (
+          <li key={item.path} className="dup-file">
+            <div className="dup-file-head">
+              <strong>
+                {episodeLabel(item.key)} ← Plex {item.plex_key}
+              </strong>
+              <code title={item.path}>{item.path}</code>
+              <span className="dup-file-size">{bytes(item.size)}</span>
+            </div>
+            <div className="dup-meta">
+              {[
+                MATCHED_BY[item.matched_by],
+                item.minutes != null && `片长 ${item.minutes} 分钟`,
+                item.own_minutes != null && `片单里的 ${item.own_minutes} 分钟`,
+                !item.own_path && "片单里还没有这一集",
+                item.audio.length > 0 && "音轨：" + item.audio.join("、"),
+                item.embedded_subtitles.length > 0 &&
+                  "内封字幕：" + item.embedded_subtitles.join("、"),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </article>
+  );
+}
+
 /** 片单页的「重复版本」只读检查清单，与「清理源文件」完全分离，不提供任何删除操作。 */
 export function DuplicatesTab({ collection: c }: { collection: CollectionDetail }) {
   const [tick, setTick] = useState(0);
@@ -285,7 +325,7 @@ export function DuplicatesTab({ collection: c }: { collection: CollectionDetail 
             <h2>重复版本检查</h2>
             <p className="muted">
               按作品与季集跨命名扫描媒体库与 Plex 路径，区分硬链接、重复副本和多版本。
-              本页仅为只读检查清单，不会删除或改动任何文件。
+              Plex 里记在别的集号下的同一集另列在后面。本页仅为只读检查清单，不会删除或改动任何文件。
             </p>
           </div>
           <button disabled={loading} onClick={() => setTick((n) => n + 1)}>
@@ -306,7 +346,7 @@ export function DuplicatesTab({ collection: c }: { collection: CollectionDetail 
               <Count label="存在阻断" value={s.blocked_groups} warn={s.blocked_groups > 0} />
             </dl>
             {data.groups.length === 0 ? (
-              <p className="muted">未发现同一集存在多个文件或跨命名重复。</p>
+              <p className="muted">同一集号下没有多个文件或跨命名重复。</p>
             ) : (
               <div className="dup-list">
                 {data.groups.map((g) => (
@@ -314,6 +354,7 @@ export function DuplicatesTab({ collection: c }: { collection: CollectionDetail 
                 ))}
               </div>
             )}
+            {(data.renumbered?.length ?? 0) > 0 && <RenumberedCopies items={data.renumbered || []} />}
           </>
         )}
       </section>

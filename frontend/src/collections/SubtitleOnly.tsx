@@ -8,6 +8,7 @@ import type {
   SubtitleOnlyJson,
   SubtitleOnlyOverview,
   SubtitleOnlyResult,
+  SubtitleRepaired,
 } from "../api/types";
 
 function episodeLabel(ep: SubtitleOnlyEpisode) {
@@ -47,6 +48,7 @@ export function SubtitleOnly({
   const [replace, setReplace] = useState(false);
   const [conflictHint, setConflictHint] = useState("");
   const [result, setResult] = useState<SubtitleOnlyResult | null>(null);
+  const [repaired, setRepaired] = useState<SubtitleRepaired | null>(null);
 
   if (error) {
     return (
@@ -82,6 +84,13 @@ export function SubtitleOnly({
     Boolean(activeKey) &&
     Boolean(effectiveVideo) &&
     (effectiveSource === "upload" ? Boolean(file) : Boolean(draftItemId));
+
+  const repair = (video: string, name: string) =>
+    action.run(async () => {
+      setRepaired(await api<SubtitleRepaired>(`${base}/repair`, "POST", { video_path: video, name }));
+      setTick((n) => n + 1);
+      onChange();
+    });
 
   const submit = () =>
     action.run(async () => {
@@ -149,6 +158,20 @@ export function SubtitleOnly({
             onChange();
           }}
         />
+      )}
+      {data.videos.flatMap((v) => v.unplayable_subtitles.map((name) => (
+        <Notice key={`${v.path}/${name}`} tone="warn">
+          {`${v.relative} 旁边的 ${name} 文件头损坏或是 UTF-16 编码，播放器可能打不开。`}{" "}
+          <button type="button" disabled={disabled || action.busy} onClick={() => repair(v.path, name)}>
+            只修文件头和编码
+          </button>
+        </Notice>
+      )))}
+      {repaired && (
+        <Notice tone="ok">
+          {`已修好 ${repaired.subtitle_relative}，对白和时间不变。原件存为 `}
+          <code>{repaired.backup}</code>
+        </Notice>
       )}
       <div className="subtitle-only-filters">
         <input
@@ -295,7 +318,7 @@ export function SubtitleOnly({
             >
               <option value="">按字幕内容自动识别</option>
               <option value="zh-Hans">简体中文（.zh）</option>
-              <option value="zh-Hant">繁体中文（.chi）</option>
+              <option value="zh-Hant">繁体中文（.zh）</option>
               <option value="zh">中文（.zh）</option>
             </select>
           </label>
@@ -319,6 +342,9 @@ export function SubtitleOnly({
                   result.removed.length ? `，换下 ${result.removed.join("、")}` : ""}`}
             {result.converted_from
               && `。原文件是 ${result.converted_from} 编码，已按原文转成 UTF-8，对白和时间不变`}
+            {result.repaired_head && "。原文件的文件头损坏，已只修文件头，对白和时间不变"}
+            {result.kept.length > 0
+              && `。旁边的 ${result.kept.join("、")} 是同语言、但不是片库写的，没有动，请自行决定留哪份`}
           </Notice>
         )}
         <div className="actions">

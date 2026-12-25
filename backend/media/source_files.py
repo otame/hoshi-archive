@@ -22,6 +22,7 @@ from .core import (
     classify_in,
     confined,
     confirmed_key,
+    confirmed_part,
     episode_key,
     issue,
     probe,
@@ -33,6 +34,7 @@ from .core import (
     token,
     transfer_continuations,
 )
+from .decisions import part_number
 from .publish import (
     _path_key,
     source_roots,
@@ -43,6 +45,7 @@ from .release_assets import (
     same_video_name,
 )
 from .subtitles import (
+    BROKEN_HEAD,
     LIMIT_FILE,
     TEXT,
     bundle_key,
@@ -50,6 +53,7 @@ from .subtitles import (
     inspect_text,
     language,
     purpose,
+    recorded_label,
 )
 
 
@@ -84,7 +88,12 @@ def nearby_subtitles(path, roots, indexed=None, published_db=None, names=()):
                 (_path_key(entry),),
             ).fetchone()
             if record and Path(record["source"]) != entry:
-                label = "/".join(Path(record["source"]).parts[-2:])
+                # 片库按内容保存的那份只有校验值当名字，用它原来的名字；查不到就用成品名。
+                source = Path(record["source"])
+                if recorded := recorded_label(published_db, source):
+                    label = recorded
+                elif not re.fullmatch(r"[0-9a-f]{64}", source.stem):
+                    label = "/".join(source.parts[-2:])
         item = {"language": language(label), "purpose": purpose(label, names)}
         ext = entry.suffix.lower()
         if ext in TEXT:
@@ -94,6 +103,8 @@ def nearby_subtitles(path, roots, indexed=None, published_db=None, names=()):
                 )
             except MediaError as exc:
                 item["invalid"] = exc.message
+            if item.get("broken_head"):
+                item["invalid"] = BROKEN_HEAD + "；在「只补字幕」里修复，或重新上传这份，写入时只改文件头"
         else:
             with entry.open("rb") as stream:
                 head = stream.read(16384)
@@ -543,7 +554,7 @@ def source_entries(
             reason = "manual"
         elif _links_one_episode(a):
             keys, reason = _linked_episode_keys(a, rel, collection, continued)
-        elif scope := a.get("selected"):
+        elif (scope := a.get("selected")) and scope["keys"] != ["movie"]:
             keys, reason = scoped_keys(
                 rel, scope, {**collection, "parts": a.get("parts") or collection.get("parts")},
                 release=a.get("release", ""),
@@ -575,8 +586,14 @@ def source_entries(
                         dur = 0.0
                     if runtime_matches(dur, target.get("runtime")) is False:
                         keys, reason = [], "MAPPING_REQUIRED"
+        part = None
+        if manual and len(keys) == 1:
+            part = (
+                part_number(decisions, keys[0], asset_id, rel)
+                if picked is None else confirmed_part(a.get("selected"), rel)
+            )
         if keys:
-            listed.update(keys=list(keys), mapping=reason)
+            listed.update(keys=list(keys), mapping=reason, **({"part": part} if part else {}))
         if not keys:
             problem = issue(
                 reason if reason.startswith("MAPPING") else "MAPPING_REQUIRED",
@@ -612,6 +629,7 @@ def source_entries(
             "reason": reason,
             "relative": rel,
             "asset_id": asset_id,
+            **({"part": part} if part else {}),
         }
         for key in keys:
             if all(existing["path"] != path for existing in found[key]):

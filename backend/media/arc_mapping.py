@@ -688,7 +688,8 @@ def subtitle_title_conflict(
         return ""
     leaf = PurePosixPath(unicodedata.normalize("NFKC", str(label)).replace("\\", "/")).name
     stem = _strip_sub_suffix(leaf)
-    if not stem:
+    # 片库按内容保存的字幕以校验值命名，不是片名。
+    if not stem or re.fullmatch(r"[0-9a-f]{64}", stem):
         return ""
 
     # If the subtitle shares the exact video stem (plus language/format suffixes only),

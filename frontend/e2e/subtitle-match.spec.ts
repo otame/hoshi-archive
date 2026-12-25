@@ -289,7 +289,7 @@ test("一卷多集章节预排批量确认、特别篇待核与只补 S00 字幕
                 path: "/tv/星轨档案 (2023)/S00/S00E01.mkv",
                 relative: "星轨档案 (2023)/S00/S00E01.mkv",
                 matched_key: "S00E01",
-                existing_subtitles: [],
+                existing_subtitles: [], unplayable_subtitles: [],
               },
             ],
             has_draft: false,
@@ -306,7 +306,7 @@ test("一卷多集章节预排批量确认、特别篇待核与只补 S00 字幕
           subtitle_relative: "星轨档案 (2023)/S00/S00E01.zh.srt",
           language: "zh-Hans",
           replaced: false,
-          removed: [],
+          removed: [], kept: [], repaired_head: false,
           already_present: false,
         },
       });
@@ -556,6 +556,7 @@ test("字幕包按语言整批选择并指定语言，季别没确认时对比�
     key: "S01E04",
     current: { label: "内封 日语", lines: [{ start: 12, text: "おはよう" }], message: "" },
     candidate: { label: "q4", lines: [{ start: 13, text: "早上好" }], message: "" },
+    choices: [],
   } }));
   await page.route("**/subtitle-packs/confirm", (route) => {
     sent = route.request().postDataJSON();

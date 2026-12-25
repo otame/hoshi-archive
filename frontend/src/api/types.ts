@@ -175,6 +175,7 @@ export type LibraryFile = Model<"LibraryFile">;
 export type SeasonPlanCount = Model<"SeasonPlanCount">;
 export type ArcMappingEntry = Model<"ArcMappingEntry">;
 export type PlanTask = Model<"PlanTask">;
+export type PlanApplied = Model<"PlanApplied">;
 export type SubtitleConflict = Model<"SubtitleConflict">;
 export type SubtitleFile = Model<"SubtitleFile">;
 export type SubtitleCandidate = Model<"SubtitleCandidate">;
@@ -221,6 +222,7 @@ export type SubtitleOnlyVideo = Model<"SubtitleOnlyVideo">;
 export type SubtitleOnlyDraftItem = Model<"SubtitleOnlyDraftItem">;
 export type SubtitleOnlyOverview = Model<"SubtitleOnlyOverview">;
 export type SubtitleOnlyResult = Model<"SubtitleOnlyResult">;
+export type SubtitleRepaired = Model<"SubtitleRepaired">;
 export type SubtitleOnlyJson = JsonBodyOf<
   paths["/api/collections/{cid}/subtitle-only"]["post"]
 >;
