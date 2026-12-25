@@ -6,7 +6,7 @@ from pathlib import Path, PurePosixPath
 
 from ..settings_ui import settings_path
 from . import controls
-from .client import QBittorrent, map_path, pure_path
+from .client import QBittorrent, fetch_torrents, map_path, pure_path
 from .cloud_jobs import cleanup_finished, local_path, manifest_digest, stamp, update
 from .openlist import fail
 from .store import boost_waits, db, dumps, load
@@ -213,7 +213,7 @@ def install(root, cfg, row, job, files, qb):
     tid, h = row["id"], row["remote_hash"]
     qb.control("stop", h)
     for _ in range(20):
-        if _remote(qb, row)[0]["state"].startswith(("stopped", "paused")):
+        if _remote(qb, row, fetch_torrents(qb, [h]))[0]["state"].startswith(("stopped", "paused")):
             break
         time.sleep(0.25)
     _, selected = inspect(root, cfg, row, stopped=True)

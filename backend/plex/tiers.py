@@ -260,6 +260,7 @@ def _classify_item_versions(
     stream_cache: dict[str, tuple[str, str]] | None = None,
     fallback_cache: dict[str, tuple[str, str]] | None = None,
     cache_writes: dict[str, tuple[str, str]] | None = None,
+    stale_sigs: set[str] | None = None,
     use_fallback_cache=False,
 ) -> tuple[str, str, bool, list[list[str]]]:
     """Classify each Plex Media version independently and return (tier, reason, needs_enrich, parts_obs).
@@ -317,6 +318,9 @@ def _classify_item_versions(
             if tier == "unknown" and not has_streams:
                 if stream_cache and strict_sig and strict_sig in stream_cache:
                     tier, reason = stream_cache[strict_sig]
+                    # 超过 7 天仍在命中的缓存条目顺带续期，避免第 30 天全库缓存同时过期雪崩。
+                    if stale_sigs and cache_writes is not None and strict_sig in stale_sigs:
+                        cache_writes[strict_sig] = (tier, reason)
                 elif use_fallback_cache and fallback_cache and fb_sig and fb_sig in fallback_cache:
                     tier, reason = fallback_cache[fb_sig]
             if tier == "unknown" and allow_media_fallback:
@@ -442,6 +446,7 @@ class _ItemClassifier:
     stream_cache: dict[str, tuple[str, str]] | None
     fallback_cache: dict[str, tuple[str, str]] | None
     cache_writes: dict[str, tuple[str, str]]
+    stale_sigs: set[str] | None = None
 
     def from_listing(self, row, roots, part_dir_flags=None):
         """Classify a row as the section listing returned it."""
@@ -452,6 +457,7 @@ class _ItemClassifier:
             part_dir_flags=part_dir_flags,
             stream_cache=self.stream_cache,
             cache_writes=self.cache_writes,
+            stale_sigs=self.stale_sigs,
         )
 
     def from_metadata(self, row, fetched_row, roots, part_dir_flags=None):
@@ -466,5 +472,6 @@ class _ItemClassifier:
             stream_cache=self.stream_cache,
             fallback_cache=self.fallback_cache,
             cache_writes=self.cache_writes,
+            stale_sigs=self.stale_sigs,
             use_fallback_cache=(fetched_row is None),
         )

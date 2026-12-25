@@ -166,8 +166,19 @@ def _review(worker, tid):
     demo_mode = worker.mode == "demo"
     with db(worker.root, worker.mode) as conn:
         rows = service.linked_rows(conn, tid=tid, snapshot=True, compact=not demo_mode)
-    scopes = {r["collection"]: lib.collection(r["collection"])
-              for r in rows if lib.runnable(r["collection"])}
+    scopes = {}
+    scope_stamps = {}
+    for r in rows:
+        cid = r["collection"]
+        if cid in scopes:
+            continue
+        col_row = lib.store.one(
+            "SELECT * FROM collections WHERE id=? AND state='active' AND cancelled=0", (cid,)
+        )
+        if col_row is None:
+            continue
+        scopes[cid] = lib.from_row(col_row)
+        scope_stamps[cid] = (col_row["media_revision"], col_row["updated"])
     if not scopes:
         return
     row = next(r for r in rows if r["collection"] in scopes)
@@ -254,9 +265,17 @@ def _review(worker, tid):
             return
         for link in rows:
             cid = link["collection"]
-            if cid in results and (not lib.runnable(cid) or results[cid][0] !=
-                                   service.review_fingerprint(cfg, link, lib.collection(cid))):
+            if cid not in results:
+                continue
+            cur = lib.store.one(
+                "SELECT state, cancelled, media_revision, updated FROM collections WHERE id=?",
+                (cid,),
+            )
+            if not cur or cur["state"] != "active" or cur["cancelled"]:
                 return
+            if (cur["media_revision"], cur["updated"]) != scope_stamps[cid]:
+                if results[cid][0] != service.review_fingerprint(cfg, link, lib.collection(cid)):
+                    return
         now = lib.now()
         if before != _identity(service.linked_rows(conn, tid=tid, snapshot=True, compact=True)):
             return

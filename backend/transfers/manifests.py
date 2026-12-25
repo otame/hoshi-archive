@@ -73,7 +73,14 @@ def fetch(library, cid, tid, encoded=None):
 def _waiting(root, config, cid, tid):
     from . import service
 
-    row = next((r for r in service.list_transfers(root, config, cid) if r["id"] == tid), None)
+    row = next(
+        (
+            r
+            for r in service.list_transfers(root, config, cid, compact=False)
+            if r["id"] == tid
+        ),
+        None,
+    )
     if not row:
         raise TransferError("NOT_FOUND", "片单中未找到此种子", 404)
     if row["raw"] or row["status"] != "metadata":

@@ -402,7 +402,9 @@ def _read_library_full(
     *,
     stream_cache: dict[str, tuple[str, str]] | None = None,
     fallback_cache: dict[str, tuple[str, str]] | None = None,
+    stale_sigs: set[str] | None = None,
     watch: list | None = None,
+    only_sections: set[str] | None = None,
 ):
     base = config["plex_url"].rstrip("/")
     base_roots = known_media_roots(config)
@@ -410,19 +412,30 @@ def _read_library_full(
     works = []
     episodes = 0
     cache_writes: dict[str, tuple[str, str]] = {}
-    classifier = _ItemClassifier(tracking_prefixes, stream_cache, fallback_cache, cache_writes)
+    classifier = _ItemClassifier(
+        tracking_prefixes, stream_cache, fallback_cache, cache_writes, stale_sigs
+    )
 
     with _session(config) as session:
         sections = _sections(session, base)
         section_summaries = [_section_summary(sec) for sec in sections]
+        available_keys = {sec["key"] for sec in section_summaries}
+        # 仅当目标媒体库均仍存在时才走局部同步，否则自动回退全库同步。
+        target_keys = (
+            set(only_sections)
+            if only_sections and set(only_sections) <= available_keys
+            else None
+        )
         # One batch spans every section and both passes, so leftover movies ride with TV episodes.
         batch = _MetadataBatch(session, base, classifier)
 
-        # First pass: list every section. TV episodes are only buffered, so the second pass
+        # First pass: list every selected section. TV episodes are only buffered, so the second pass
         # knows cross-library season counts for the same external ID.
         tv_sections: list[_TvSection] = []
         global_show_seasons: dict[str, set[str]] = defaultdict(set)
         for section, sec_info in zip(sections, section_summaries):
+            if target_keys is not None and sec_info["key"] not in target_keys:
+                continue
             sec_roots = [*base_roots, *sec_info["locations"]]
             if section["type"] == "movie":
                 works += _read_movies(

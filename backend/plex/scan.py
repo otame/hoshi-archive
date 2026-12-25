@@ -29,6 +29,11 @@ _scan_lock = threading.Lock()
 _scan_pending: dict[tuple[str, str], dict] = {}
 
 
+_mounts_lock = threading.Lock()
+_mounts_cache: dict[tuple, tuple[float, list[tuple[str, str]]]] = {}
+_MOUNTS_TTL = 300.0
+
+
 def known_mounts(root, config) -> list[tuple[str, str]]:
     """按上一次同步的 Plex 快照对出的路径对照；还没有快照、读不出来时为空。"""
     try:
@@ -36,7 +41,25 @@ def known_mounts(root, config) -> list[tuple[str, str]]:
         status, works = sync.snapshot(root, config, with_works=True, cached_only=True)
     except (sqlite3.Error, OSError, ValueError):
         return []  # 对照只是帮扫描少扫一点，读不出来照旧扫整个媒体库。
-    return library_mounts(config, works) if status.get("state") == "ready" else []
+    if status.get("state") != "ready":
+        return []
+    key = (
+        str(root),
+        _server_id(config),
+        status.get("updated"),
+        sync._config_hash(config),
+    )
+    now = time.monotonic()
+    with _mounts_lock:
+        cached = _mounts_cache.get(key)
+        if cached is not None and now - cached[0] < _MOUNTS_TTL:
+            return cached[1]
+    mounts = library_mounts(config, works)
+    with _mounts_lock:
+        _mounts_cache[key] = (now, mounts)
+        if len(_mounts_cache) > 8:
+            _mounts_cache.pop(next(iter(_mounts_cache)))
+    return mounts
 
 
 def scan_targets(config, folders, sections, mounts=()) -> list[tuple[str, str | None]]:
@@ -108,19 +131,19 @@ def _refresh_section(session, base, section: str, path: str | None):
         raise PlexError(f"无法连接 Plex，请检查网络、服务器状态及{settings_path('plex_url')}中的地址") from None
 
 
-def scan_folders(config, folders, mounts=()) -> tuple[bool, str]:
-    """Ask Plex to scan the given library folders now. Returns (ok, note)."""
+def _scan_folders_detail(config, folders, mounts=()) -> tuple[bool, str, set[str]]:
+    """Ask Plex to scan the given library folders now. Returns (ok, note, scanned_section_keys)."""
     base = config["plex_url"].rstrip("/")
     try:
         with _session(config) as session:
             sections = [_section_summary(sec) for sec in _sections(session, base)]
             targets = scan_targets(config, folders, sections, mounts)
             if not targets:
-                return False, "Plex 中没有可扫描的电影或剧集库"
+                return False, "Plex 中没有可扫描的电影或剧集库", set()
             for section, path in targets:
                 _refresh_section(session, base, section, path)
     except PlexError as exc:
-        return False, f"未能通知 Plex 扫描新文件：{exc}"
+        return False, f"未能通知 Plex 扫描新文件：{exc}", set()
     names = {sec["key"]: sec["title"] for sec in sections}
     whole = sorted({names.get(key, key) for key, path in targets if path is None})
     partial = [path for _, path in targets if path]
@@ -130,7 +153,13 @@ def scan_folders(config, folders, mounts=()) -> tuple[bool, str]:
         parts.append(f"已请 Plex 扫描 {shown}" + (f" 等 {len(partial)} 个目录" if len(partial) > 3 else ""))
     if whole:
         parts.append(f"已请 Plex 扫描整个媒体库「{'」「'.join(whole)}」")
-    return True, "；".join(parts)
+    return True, "；".join(parts), {key for key, _ in targets}
+
+
+def scan_folders(config, folders, mounts=()) -> tuple[bool, str]:
+    """Ask Plex to scan the given library folders now. Returns (ok, note)."""
+    ok, note, _ = _scan_folders_detail(config, folders, mounts)
+    return ok, note
 
 
 class _ScanCoordinator:
@@ -148,6 +177,7 @@ class _ScanCoordinator:
         self.first_queued: float | None = None
         self.scan_due: float | None = None
         self.followup_dues: list[float] = []
+        self.followup_sections: set[str] | None = None
         self.event = threading.Event()
         self.running = False
 
@@ -205,7 +235,11 @@ class _ScanCoordinator:
 
             if folders is not None:
                 mounts = known_mounts(self.root, config)
-                ok, note = scan_folders(config, folders, mounts)
+                if scan_folders is _ORIG_SCAN_FOLDERS:
+                    ok, note, scanned_sections = _scan_folders_detail(config, folders, mounts)
+                else:
+                    ok, note = scan_folders(config, folders, mounts)
+                    scanned_sections = set()
                 if activity:
                     activity("plex_scan" if ok else "plex_scan_error", note)
                 if ok and _scan_followups:
@@ -218,10 +252,18 @@ class _ScanCoordinator:
                                 t += max(0.0, float(delay))
                                 dues.append(t)
                             self.followup_dues = dues
+                            self.followup_sections = scanned_sections or None
             elif followup_sync:
-                request_sync(self.root, config, activity)
+                with _scan_lock:
+                    target_sections = self.followup_sections
+                if target_sections and request_sync is _ORIG_REQUEST_SYNC:
+                    request_sync(self.root, config, activity, sections=target_sections)
+                else:
+                    request_sync(self.root, config, activity)
 
 
+_ORIG_SCAN_FOLDERS = scan_folders
+_ORIG_REQUEST_SYNC = request_sync
 _scan_coordinators: dict[tuple[str, str], _ScanCoordinator] = {}
 
 

@@ -919,7 +919,8 @@ def linked_rows(conn, *, cid=None, tid=None, snapshot=False, compact=False):
     extra = ",o.info,o.manifest,o.version,r.fingerprint,r.specials" if snapshot else ""
     columns = (
         "t.id,t.title,t.source,t.scope,t.client,t.hashes,t.tag,t.status,t.message,t.progress,"
-        "t.remote_hash,t.tier,t.retention_mode,t.revision,t.release_group,t.submitted"
+        "t.magnet,t.recipe,t.remote_hash,t.tier,t.retention_mode,t.seed_ratio,t.seed_hours,"
+        "t.qb_category,t.revision,t.release_group,t.submitted"
         if compact else "t.*"
     )
     rows = conn.execute(
@@ -948,7 +949,7 @@ def linked_rows(conn, *, cid=None, tid=None, snapshot=False, compact=False):
     return [dict(r) for r in rows]
 
 
-def list_transfers(root, config, cid, *, compact=False):
+def list_transfers(root, config, cid, *, compact=True):
     with db(root, config.get("mode")) as conn:
         return linked_rows(conn, cid=cid, compact=compact)
 
@@ -1004,7 +1005,11 @@ def confirm_manifest(root, config, collection, ident, body=None):
     if collection.get("state", "active") != "active" or collection.get("cancelled"):
         raise TransferError("INACTIVE", "请先恢复片单", 409)
     row = next(
-        (r for r in list_transfers(root, config, collection["id"]) if r["id"] == ident),
+        (
+            r
+            for r in list_transfers(root, config, collection["id"], compact=False)
+            if r["id"] == ident
+        ),
         None,
     )
     if not row:
@@ -1465,7 +1470,11 @@ def load_assets(root, config, collection):
 
 def reconcile(root, config, collection, ident, remote_hash, allow_resubmit):
     row = next(
-        (r for r in list_transfers(root, config, collection["id"]) if r["id"] == ident),
+        (
+            r
+            for r in list_transfers(root, config, collection["id"], compact=False)
+            if r["id"] == ident
+        ),
         None,
     )
     if not row or collection.get("cancelled"):

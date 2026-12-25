@@ -135,6 +135,50 @@ def _observe(conn, row, status, message, remote, now, cfg, retained):
     return refresh, stop
 
 
+def _fetch_torrents(worker, cfg, client):
+    """优先走 qB `/api/v2/sync/maindata?rid=` 增量同步；不支持或出错时自动回退全量列表。"""
+    qb = service.QBittorrent(cfg)
+    if getattr(worker, "_maindata_client", None) != client:
+        worker._maindata_client = client
+        worker._maindata_rid = 0
+        worker._maindata_torrents = {}
+        worker._maindata_supported = None
+    if hasattr(qb, "sync_maindata") and worker._maindata_supported is not False:
+        try:
+            data = qb.sync_maindata(worker._maindata_rid)
+            cache = worker._maindata_torrents
+            if data.get("full_update") or worker._maindata_rid == 0:
+                cache = {
+                    h: {"hash": h, **t}
+                    for h, t in (data.get("torrents") or {}).items()
+                    if isinstance(t, dict)
+                }
+            else:
+                for removed in data.get("torrents_removed") or ():
+                    cache.pop(removed, None)
+                for h, delta in (data.get("torrents") or {}).items():
+                    if not isinstance(delta, dict):
+                        continue
+                    if h in cache:
+                        cache[h] = {**cache[h], **delta, "hash": h}
+                    else:
+                        cache[h] = {"hash": h, **delta}
+            worker._maindata_torrents = cache
+            worker._maindata_rid = int(data.get("rid") or 0)
+            worker._maindata_supported = True
+            return list(cache.values())
+        except TransferError as exc:
+            if exc.code == "UPSTREAM_HTTP" and getattr(exc, "http_status", None) in (404, 405, 501):
+                worker._maindata_supported = False
+            elif exc.code == "INVALID_RESPONSE":
+                worker._maindata_supported = False
+            else:
+                worker._maindata_rid = 0
+                worker._maindata_torrents = {}
+                raise
+    return qb.torrents()
+
+
 def sync(worker):
     """读一次下载器。返回（下次同步前的秒数，有没有需要核对或通知的变化）。"""
     active = worker.active()
@@ -172,9 +216,11 @@ def sync(worker):
         if not linked:
             return 60, False
         with worker.owner.login.watch(cfg):
-            torrents = _index(service.QBittorrent(cfg).torrents())
+            torrents = _index(_fetch_torrents(worker, cfg, client))
         worker.misses = 0
     except TransferError as exc:
+        worker._maindata_rid = 0
+        worker._maindata_torrents = {}
         worker.record_error(exc.code)
         sync_failed(worker.root, linked, exc.code)
         return worker.retry_delay(cfg), False

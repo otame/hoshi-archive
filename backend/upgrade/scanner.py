@@ -29,7 +29,7 @@ from ..release_groups import credited_groups, preferred_name
 from ..settings import known_media_roots
 from ..storage import dump
 from ..transfers import controls, search, season_pack, service
-from ..transfers.client import QBittorrent
+from ..transfers.client import QBittorrent, fetch_torrents
 from ..transfers.sources import digest
 from ..transfers.store import db as transfer_db
 from ..transfers.store import load
@@ -904,7 +904,9 @@ class UpgradeScanner(BackgroundService):
         """洗版下载在 qB 里的任务。只认星轨添加的（带着这个下载的标签）；没有时返回 ``None``。"""
         if config.get("mode") != "live" or row["client"] != service.client_key(config):
             return None
-        return controls.owned_remote(row, QBittorrent(config).torrents())
+        hashes = load(row["hashes"] or "[]")
+        qb = QBittorrent(config)
+        return controls.owned_remote(row, fetch_torrents(qb, hashes or None))
 
     def _files(self, config, found):
         """qB 里这个任务会下载的文件（优先级 0、不下载的不算），和轮询入库时同一套读法。"""

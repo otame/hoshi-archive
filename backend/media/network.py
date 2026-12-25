@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
 
 import requests
 from bs4 import BeautifulSoup
+from requests.adapters import HTTPAdapter
 
 from ..bd_structure import titles_of
 from ..rate_limit import DOMAIN_LIMITER
@@ -872,6 +873,31 @@ def _os_api_target(address):
     )
 
 
+_OS_SESSIONS_LOCK = threading.Lock()
+_OS_SESSIONS: dict[tuple[bool, str], requests.Session] = {}
+
+
+def _os_session(no_env: bool, proxy: str) -> requests.Session:
+    key = (bool(no_env), proxy or "")
+    with _OS_SESSIONS_LOCK:
+        session = _OS_SESSIONS.get(key)
+        if session is not None:
+            return session
+        session = requests.Session()
+        if no_env:
+            session.trust_env = False
+        if proxy:
+            session.proxies.update({"https": proxy, "http": proxy})
+        adapter = HTTPAdapter(pool_connections=8, pool_maxsize=16)
+        session.mount("https://", adapter)
+        session.mount("http://", adapter)
+        if len(_OS_SESSIONS) >= 8:
+            old = _OS_SESSIONS.pop(next(iter(_OS_SESSIONS)))
+            old.close()
+        _OS_SESSIONS[key] = session
+        return session
+
+
 def _os_json(
     method, path, config, *, session_token=None, base_url=None, params=None, **kwargs
 ):
@@ -910,12 +936,7 @@ def _os_json(
         return response
 
     if requests.request is _ORIG_REQUEST:
-        with requests.Session() as session:
-            if routing is not None:
-                session.trust_env = False
-            if proxy:
-                session.proxies.update({"https": proxy})
-            response = _run(session.request)
+        response = _run(_os_session(routing is not None, proxy).request)
     else:
         if proxy and "proxies" not in kwargs:
             kwargs = {**kwargs, "proxies": {"https": proxy}}

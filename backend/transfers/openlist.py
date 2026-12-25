@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from .torrents import TransferError, magnet_payload
 from .transport import base_url, origin
@@ -21,6 +22,23 @@ TOOL = "115 Cloud"
 TASK = "task/offline_download/"
 UA = "HoshiArchive/1.0"
 _LOCK = threading.Lock()
+_CONFIG_LOCK = threading.Lock()
+_CONFIG_CACHE: dict[str, tuple[tuple[int, int, int, int], dict]] = {}
+_HTTP_LOCK = threading.Lock()
+_HTTP_SESSION: requests.Session | None = None
+
+
+def _api_session() -> requests.Session:
+    global _HTTP_SESSION
+    with _HTTP_LOCK:
+        if _HTTP_SESSION is None:
+            session = requests.Session()
+            session.trust_env = False
+            adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+            session.mount("http://", adapter)
+            session.mount("https://", adapter)
+            _HTTP_SESSION = session
+        return _HTTP_SESSION
 
 
 def fail(message, code="CLOUD115", status=409, *, field=None):
@@ -32,14 +50,28 @@ def retry():
 
 
 def read(root):
+    path = Path(root) / "openlist.json"
+    key = str(path)
     try:
-        data = json.loads((Path(root) / "openlist.json").read_text(encoding="utf-8"))
+        st = path.stat()
+        sig = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        with _CONFIG_LOCK:
+            cached = _CONFIG_CACHE.get(key)
+            if cached is not None and cached[0] == sig:
+                return dict(cached[1])
+        data = json.loads(path.read_text(encoding="utf-8"))
         if not all(
             isinstance(data.get(k), str) and data[k] for k in ("id", "url", "token", "folder")
         ):
             raise ValueError
+        with _CONFIG_LOCK:
+            _CONFIG_CACHE[key] = (sig, dict(data))
+            if len(_CONFIG_CACHE) > 16:
+                _CONFIG_CACHE.pop(next(iter(_CONFIG_CACHE)))
         return data
     except FileNotFoundError:
+        with _CONFIG_LOCK:
+            _CONFIG_CACHE.pop(key, None)
         return {}
     except (ValueError, AttributeError, OSError):
         fail("无法读取 OpenList 连接配置，请检查状态目录", field="url")
@@ -51,7 +83,10 @@ def _save(root, config):
         tmp = Path(f.name)
     try:
         tmp.write_text(json.dumps(config), encoding="utf-8")
-        os.replace(tmp, Path(root) / "openlist.json")
+        target = Path(root) / "openlist.json"
+        os.replace(tmp, target)
+        with _CONFIG_LOCK:
+            _CONFIG_CACHE.pop(str(target), None)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -112,21 +147,23 @@ def configure(root, body, *, save):
 
 
 def disconnect(root):
+    target = Path(root) / "openlist.json"
     with _LOCK:
-        (Path(root) / "openlist.json").unlink(missing_ok=True)
+        target.unlink(missing_ok=True)
+        with _CONFIG_LOCK:
+            _CONFIG_CACHE.pop(str(target), None)
     return public({})
 
 
 def _request(url, method, **kwargs):
     try:
-        with requests.Session() as session:
-            session.trust_env = False
-            with session.request(
-                method, url, timeout=(6, 25), allow_redirects=False, **kwargs
-            ) as response:
-                if response.status_code == 200:
-                    return response.json()
-                return {"code": response.status_code}
+        session = _api_session()
+        with session.request(
+            method, url, timeout=(6, 25), allow_redirects=False, **kwargs
+        ) as response:
+            if response.status_code == 200:
+                return response.json()
+            return {"code": response.status_code}
     except (requests.RequestException, ValueError):
         retry()
 

@@ -1,6 +1,6 @@
 """本地索引库 plex.sqlite3：表结构、迁移、连接，以及 meta 表的读写。"""
 
-from ..db import add_column_if_missing, open_migrated, plex_path
+from ..db import add_column_if_missing, open_migrated, plex_path, transaction
 
 # One row per playable Plex item. `parent_key` is the show for an episode and empty for a
 # movie; `last` is the final episode number of a file that holds several.
@@ -63,11 +63,25 @@ def _migrate_plex_v4(conn):
             conn.execute(statement)
 
 
+_PLEX_MIGRATIONS = {2: _migrate_plex_v2, 3: _migrate_plex_v3, 4: _migrate_plex_v4}
+
+
 def _db(root):
     return open_migrated(
         plex_path(root),
         _PLEX_BASE_SCHEMA,
-        migrations={2: _migrate_plex_v2, 3: _migrate_plex_v3, 4: _migrate_plex_v4},
+        migrations=_PLEX_MIGRATIONS,
+        base_version=1,
+        timeout=15,
+    )
+
+
+def database(root):
+    """线程复用池化的 plex.sqlite3 事务连接，避免反复关库触发 WAL checkpoint。"""
+    return transaction(
+        plex_path(root),
+        _PLEX_BASE_SCHEMA,
+        migrations=_PLEX_MIGRATIONS,
         base_version=1,
         timeout=15,
     )

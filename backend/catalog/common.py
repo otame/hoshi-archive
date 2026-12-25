@@ -106,7 +106,7 @@ def _connection_error(service):
 # 好几次。这几个元数据接口的普通读取改用留着的连接，握手只做一次，回复也请对方压缩。
 _POOLED_HOSTS = {"api.themoviedb.org", "api.bgm.tv", "api4.thetvdb.com"}
 _POOL_IDLE = 30.0
-_POOL_PER_KEY = 4
+_POOL_PER_KEY = 12
 _pool_lock = threading.Lock()
 _pool = {}
 # 留着的连接被对方（或代理）关掉时会这样失败，换新连接重试一次是安全的：都是只读请求。

@@ -455,6 +455,8 @@ def start(root, config, collection, body):
 def get(root, config, ident, collection=None):
     cutoff = int(time.time()) - 180
     with db(root, config.get("mode")) as conn:
+        # BEGIN 开启只读 WAL 快照，确保 searches 与 results 读自同一提交视图且不获取写锁。
+        conn.execute("BEGIN", ())
         search = conn.execute("SELECT * FROM searches WHERE id=?", (ident,)).fetchone()
         if not search:
             raise TransferError("NOT_FOUND", "搜索记录不存在", 404)

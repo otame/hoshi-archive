@@ -12,6 +12,7 @@ from ..transfers.client import (
     QBittorrent,
     actual_files,
     awaiting_metadata,
+    fetch_torrents,
     lookup,
     map_path,
     pure_path,
@@ -1119,9 +1120,10 @@ def retire(library, tid, status, *, next_delay=None):
     if current:
         # Never ask qB to delete files, even for an exclusive download.
         qb.control("delete", current["hash"])
-        torrents = qb.torrents()
-        if lookup(torrents, load(row["hashes"]), row["tag"]):
+        remaining = fetch_torrents(qb, [current["hash"], *load(row["hashes"])])
+        if lookup(remaining, load(row["hashes"]), row["tag"]):
             _flag("正在等待下载器移除任务", "CLEANUP_PENDING")
+        torrents = [t for t in torrents if t.get("hash") != current["hash"]]
     # A long publication must not leave us relying on a stale directory listing
     # or holding a command lock while waiting. Retry with a fresh qB list.
     if not library.work.acquire(blocking=False):
