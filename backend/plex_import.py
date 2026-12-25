@@ -975,6 +975,11 @@ class PlexImporter:
             if status.get("state") != "ready":
                 status, found, mounts = self._plex(config, cached_only=False)
             plex_ms = round((time.perf_counter() - t0) * 1000, 1)
+            if status.get("state") != "ready":
+                # Plex 连不上或还没同步好时清单是空的，不能拿它换掉已有的快照。
+                with self.lock:
+                    self._refresh_state.update(state="error", stage="done", finished=time.time())
+                return
 
             with self.lock:
                 self._refresh_state["stage"] = "paths"

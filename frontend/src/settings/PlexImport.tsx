@@ -922,6 +922,11 @@ export default function PlexImport({
               {data.refresh.total || "…"} 项。
             </Notice>
           )}
+          {data.refresh?.state === "error" && (data.snapshot_updated ?? 0) > 0 && (
+            <Notice tone="error">
+              上次刷新没有完成，下面仍是之前的清单。请确认 Plex 能连上、媒体库已同步，再点「后台刷新快照」。
+            </Notice>
+          )}
         </div>
       )}
       {data && data.plex.state !== "ready" && (

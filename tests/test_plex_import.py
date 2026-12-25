@@ -1470,6 +1470,10 @@ def test_adoption_overview_paginates_caches_searches_when_plex_slow_and_rejects_
     cfg = app.state.library.config()
     server = plex_mod._server_id(cfg)
     cfg_hash = plex_mod.sync._config_hash(cfg)
+    # 保存设置会马上去连这个连不上的地址；等它失败完，免得结果写在下面放好的清单后面。
+    deadline = time_mod.time() + 20
+    while plex_mod.sync._running and time_mod.time() < deadline:
+        time_mod.sleep(0.02)
 
     # 放入 2,600 个条目（仅前几条在磁盘建文件用于提交测试，其余作为大规模分页样本）。
     real_file = _video(tv / "星图样本-0001 (2025)" / "S01" / "Sample - S01E01.mkv", "sample-1")
@@ -1530,6 +1534,19 @@ def test_adoption_overview_paginates_caches_searches_when_plex_slow_and_rejects_
     assert [u["status"] for u in full["units"]].count("ready") == 1
     assert "checking" not in {u["status"] for u in full["units"]}
     assert set(checked_here) == {"plex-import-refresh"}
+
+    # 核对时 Plex 连不上：说明没刷新成，原来的清单照旧，不换成空的。
+    def plex_error(message):
+        with closing(plex_mod._db(app.state.library.folder)) as conn, conn:
+            conn.execute("UPDATE library SET error=?,attempted=? WHERE server=?", (message, time_mod.time(), server))
+
+    plex_error("无法连接 Plex")
+    assert client.post("/api/plex/import/refresh").status_code == 202
+    app.state.plex_importer._refresh_thread.join(20)
+    kept = client.get("/api/plex/import", params=everything).json()
+    assert kept["refresh"]["state"] == "error" and kept["snapshot_id"] == full["snapshot_id"]
+    assert len(kept["units"]) == 2600
+    plex_error("")
     app.state.plex_importer.invalidate_snapshot()
 
     # 首次打开按作品分页快速返回，带 snapshot_id、更新时间与四阶段耗时。
