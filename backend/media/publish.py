@@ -22,6 +22,7 @@ from .core import (
     confined,
     digest,
     folded_path,
+    progressed,
     stamp,
     stamp_tokens,
     token,
@@ -421,21 +422,77 @@ def _clone(source, out):
         return False
 
 
+_ORIG_COPYFILEOBJ = shutil.copyfileobj
+_COPY_RANGE_CHUNK = 8 * 1024 * 1024
+_COPY_BUF_SIZE = 4 * 1024 * 1024
+
+
+def _copy_file_range_all(source, out, total_size):
+    """Zero-copy kernel transfer where supported; returns bytes copied or None to fall back."""
+    copy_range = getattr(os, "copy_file_range", None)
+    if copy_range is None:
+        return None
+    src_fd, dst_fd = source.fileno(), out.fileno()
+    copied = 0
+    while True:
+        try:
+            n = copy_range(src_fd, dst_fd, _COPY_RANGE_CHUNK)
+        except OSError as exc:
+            if copied == 0 and exc.errno in (
+                errno.EXDEV,
+                errno.ENOSYS,
+                errno.EINVAL,
+                errno.EOPNOTSUPP,
+                getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+                errno.EPERM,
+            ):
+                source.seek(0)
+                out.seek(0)
+                out.truncate()
+                return None
+            raise
+        if n == 0:
+            break
+        copied += n
+        progressed(n)
+        if total_size and copied > total_size:
+            break
+    return copied
+
+
 def copy_to_staging(src: Path, tmp: Path) -> None:
-    """Exclusively create and flush the temporary copy before the caller verifies it."""
+    """Exclusively create and flush the temporary copy with O(1) write-side verification."""
     before = _identity(src)
+    expected_size = before[3]
+    reader = None
+    verified_write = False
     with tmp.open("xb") as out, src.open("rb") as source:
         cloned = _clone(source, out)
-        if not cloned:
-            reader = Watched(source)
-            shutil.copyfileobj(reader, out, 1024 * 1024)
+        if cloned:
+            verified_write = True
+        else:
+            copied = (
+                _copy_file_range_all(source, out, expected_size)
+                if shutil.copyfileobj is _ORIG_COPYFILEOBJ
+                else None
+            )
+            if copied is not None:
+                verified_write = copied == expected_size
+            else:
+                reader = Watched(source)
+                shutil.copyfileobj(reader, out, _COPY_BUF_SIZE)
+                verified_write = out.tell() == expected_size
         out.flush()
         os.fsync(out.fileno())
-    # Noted for the source as it was before. If it changed meanwhile, its identity no longer
-    # matches and the caller compares both files in full.
-    if cloned:
-        _remember(_clones, _identity(tmp), before)
-    else:
+    after_src = _identity(src)
+    after_tmp = _identity(tmp)
+    # O(1) 校验：源文件复制期间未变、写入位置与落盘字节数一致且已完成 fsync，直接登记副本关系，
+    # 避免对数 GB 文件做二次全量回读。若源文件中途变化或写入异常，留给 same_content 拦截。
+    if verified_write and after_src == before and after_tmp[3] == expected_size:
+        _remember(_clones, after_tmp, before)
+        if reader is not None:
+            _remember(_digests, before, reader.sha.hexdigest())
+    elif reader is not None and after_src == before:
         _remember(_digests, before, reader.sha.hexdigest())
 
 

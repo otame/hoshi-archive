@@ -29,6 +29,7 @@ from .core import (
     persistent_probe_cache,
     plan_caches,
     plex_path,
+    preprobe,
     probe,
     runtime_matches,
     stamp,
@@ -2371,6 +2372,24 @@ def _build_plan_inner(data_dir, config, collection, assets, decisions=None):
         key_arc=key_arc,
         ignored_extras=ignored,
         held_subtitles=held_subtitles(assets, indexed, bundles, waiting),
+    )
+    # 对尚未命中的多个源视频并行预探测，减少整季首次规划等待时间。
+    preprobe(
+        [
+            opt["path"]
+            for key in targets
+            for opt in found.get(key, ())
+            if opt.get("path")
+            and not (
+                (prev := ctx.reported.get(key))
+                and prev.get("status") == "published"
+                and prev.get("published")
+                and not prev.get("issues")
+                and prev.get("source") == str(opt["path"])
+            )
+        ],
+        config,
+        data_dir=data_dir,
     )
     rows, files, swaps = [], [], []
     for key, target in targets.items():

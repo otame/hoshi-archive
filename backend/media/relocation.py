@@ -334,7 +334,7 @@ def _moved_paths(values, old_key, new):
     return moved if moved != values else None
 
 
-def _rewrite_ledger(db, cid, old, new, signature, current):
+def _rewrite_ledger(db, cid, old, new, signature, current, *, relocate_proofs=True):
     """Point every record of `old` at `new`."""
     old_key, new_key = _path_key(old), _path_key(new)
     before, after = token(list(signature)), token(current)
@@ -375,7 +375,8 @@ def _rewrite_ledger(db, cid, old, new, signature, current):
     db.execute(
         "UPDATE replaced SET dest=? WHERE collection=? AND dest=?", (str(new), cid, str(old))
     )
-    _relocate_proofs(db, {str(old): str(new)})
+    if relocate_proofs:
+        _relocate_proofs(db, {str(old): str(new)})
 
 
 def _tidy(folder, stop):
@@ -409,6 +410,7 @@ def _tidy(folder, stop):
 def _run(data_dir, config, cid, moves, new_root):
     """Settle every journalled file not yet done; returns how many took a copy."""
     copied = 0
+    moved_map = {}
     for old, new, signature in moves:
         with database(data_dir) as db:
             row = db.execute(f"SELECT done FROM {JOURNAL} WHERE old=?", (str(old),)).fetchone()
@@ -418,8 +420,13 @@ def _run(data_dir, config, cid, moves, new_root):
         copied += was_copied
         with database(data_dir) as db:
             db.execute("BEGIN IMMEDIATE")
-            _rewrite_ledger(db, cid, old, new, signature, current)
+            _rewrite_ledger(db, cid, old, new, signature, current, relocate_proofs=False)
             db.execute(f"UPDATE {JOURNAL} SET done=1 WHERE old=?", (str(old),))
+        moved_map[str(old)] = str(new)
+    if moved_map:
+        with database(data_dir) as db:
+            db.execute("BEGIN IMMEDIATE")
+            _relocate_proofs(db, moved_map)
     return copied
 
 

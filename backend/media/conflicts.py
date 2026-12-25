@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ..release_groups import credited_groups
 from .adoption import adopt
-from .core import MediaError, persistent_probe_cache, probe, source_matches, stamp, token
+from .core import MediaError, persistent_probe_cache, preprobe, probe, source_matches, stamp, token
 from .decisions import record_mappings, record_subtitle_choices
 from .ledger import classify_source_text
 from .plan_summary import describe_tracks
@@ -168,14 +168,19 @@ def compare(data_dir, config, collection, key=None):
                 item = _entry(data_dir, config, collection, rows)
             except OSError:
                 item = None  # 目录暂时读不到：下一次再看。
-            if item is None:
-                continue
+            if item is not None:
+                items.append(item)
+        if len(items) > 1 or (items and key is not None):
+            paths = [it["existing"]["path"] for it in items]
+            if key is not None:
+                paths.extend(it["incoming"]["path"] for it in items)
+            preprobe(paths, config, data_dir=data_dir)
+        for item in items:
             # 保留一个坏文件，这一集就两头落空：下载已经忽略，现有的又通不过核验。
             if not _inspect(item["existing"], config, roots) and not item["keep_blocked"]:
                 item["keep_blocked"] = "现有文件读不出视频内容，可能已经损坏"
             if key is not None:
                 _inspect(item["incoming"], config, roots)
-            items.append(item)
         return items
 
 

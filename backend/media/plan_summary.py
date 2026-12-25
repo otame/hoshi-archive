@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from ..bd_structure import fold_title
-from .core import MediaError, probe
+from .core import MediaError, preprobe, probe
 from .release_assets import SIDECARS
 
 # 特典名里说明内容和编号的那一段：NCOP1、Menu 03、Digest 2……
@@ -238,6 +238,16 @@ def summarize(plan, config):
     conflicts = {r["key"] for r in rows if r.get("conflict") or r.get("subtitle_conflicts")}
     arc_mappings = list(plan.get("arc_mappings") or ())
     seasons, paused = _season_counts(rows, arc_mappings)
+    preprobe(
+        [
+            p
+            for f in videos.values()
+            if f.get("replaces")
+            for p in (f.get("source"), *(r.get("dest") for r in f["replaces"]))
+            if p
+        ],
+        config,
+    )
     replacements = [
         _replacement(key, f, companions.get(key, ()), config)
         for key, f in videos.items()

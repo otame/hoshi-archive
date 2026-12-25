@@ -10,6 +10,7 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import lru_cache
@@ -962,7 +963,7 @@ def _probe_db_write(data_dir, cache_key, value):
 
 def probe(path, config, *, require_video=True, include_data_hash=False):
     st = Path(path).stat()
-    signature = (0, st.st_ino, st.st_size, st.st_mtime_ns)
+    signature = tuple(stamp(path))
     exe = media_executable("ffprobe", config)
     data_hash = bool(include_data_hash)
     if st.st_ino:
@@ -1048,3 +1049,58 @@ def _clear_probe_cache():
 
 
 _cached_probe.cache_clear = _clear_probe_cache
+
+
+def preprobe(paths, config, *, data_dir=None, max_workers=4):
+    """Warm `_probe_lru` and persistent `probe_cache` in parallel for uncached video files."""
+    if not paths:
+        return
+    try:
+        exe = media_executable("ffprobe", config)
+    except MediaError:
+        return
+    uncached = []
+    seen = set()
+    for raw in paths:
+        if not raw:
+            continue
+        p = Path(raw)
+        key_str = str(p)
+        if key_str in seen:
+            continue
+        seen.add(key_str)
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        mem_key = (
+            (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, exe, False)
+            if st.st_ino
+            else (str(p.resolve()), st.st_size, st.st_mtime_ns, exe, False)
+        )
+        with _probe_lru_lock:
+            if mem_key in _probe_lru:
+                continue
+        uncached.append(p)
+    if len(uncached) < 2:
+        return
+    workers = min(max_workers, os.cpu_count() or 2, len(uncached))
+    if workers < 2:
+        return
+    active_data_dir = data_dir if data_dir is not None else getattr(_probe_store, "data_dir", None)
+    callback = getattr(_probed, "callback", None)
+
+    def one(path):
+        try:
+            if active_data_dir is not None:
+                with persistent_probe_cache(active_data_dir):
+                    probe(path, config, require_video=False)
+            else:
+                probe(path, config, require_video=False)
+            if callback is not None:
+                callback(str(path))
+        except (MediaError, OSError):
+            pass
+
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ffprobe") as pool:
+        list(pool.map(one, uncached))

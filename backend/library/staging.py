@@ -14,7 +14,7 @@ from ..media import staging
 from ..media.core import watching
 
 # 写文件时每隔多久看一次要不要停下。
-CHECK_SECONDS = 0.25
+CHECK_SECONDS = 1.0
 # 有等着入库的成品或等重试的任务时，多久核对一次片单是否已暂停或删除。
 PENDING = 15
 IDLE = 300

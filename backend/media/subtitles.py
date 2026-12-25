@@ -11,6 +11,7 @@ import stat
 import struct
 import subprocess
 import tempfile
+import time
 import unicodedata
 import zipfile
 import zlib
@@ -24,6 +25,7 @@ from .core import (
     PASSWORD_CODES,
     WRONG_OR_DAMAGED,
     MediaError,
+    _probe_store,
     infer_keys,
     media_executable,
     password_needed,
@@ -48,7 +50,7 @@ _AFTERWORD = re.compile(
     re.I,
 )
 # How much of an episode is read to tell what an unlabelled embedded track contains.
-SAMPLE_SECONDS = 180
+SAMPLE_SECONDS = 90
 
 _OPERATIONS_BASE_SCHEMA = """
   CREATE TABLE IF NOT EXISTS subtitles (collection TEXT, id TEXT, item TEXT, PRIMARY KEY(collection,id));
@@ -892,12 +894,35 @@ def coverage_text(found, duration):
 def sample_tracks(path, indexes, duration, config):
     """Some dialogue from embedded text tracks, as {stream index: [line]}. Reads one or two
     short windows instead of the whole file; empty where a track cannot be read."""
-    return dict(
-        _sampled_tracks(
-            str(path), tuple(stamp(path)), tuple(indexes), float(duration or 0),
-            media_executable("ffmpeg", config),
-        )
-    )
+    sig = tuple(stamp(path))
+    idx_tuple = tuple(indexes)
+    exe = media_executable("ffmpeg", config)
+    data_dir = getattr(_probe_store, "data_dir", None)
+    db_key = None
+    if data_dir is not None:
+        db_key = token(["sample-tracks-v1", sig[1], sig[2], sig[3], idx_tuple, exe])
+        try:
+            with database(data_dir) as db:
+                row = db.execute(
+                    "SELECT payload FROM probe_cache WHERE cache_key=?", (db_key,)
+                ).fetchone()
+            if row:
+                parsed = json.loads(row["payload"])
+                if isinstance(parsed, dict):
+                    return {int(k): v for k, v in parsed.items()}
+        except Exception:
+            pass
+    result = dict(_sampled_tracks(str(path), sig, idx_tuple, float(duration or 0), exe))
+    if data_dir is not None and db_key is not None:
+        try:
+            with database(data_dir) as db:
+                db.execute(
+                    "INSERT OR REPLACE INTO probe_cache(cache_key, payload, updated) VALUES(?,?,?)",
+                    (db_key, json.dumps(result, ensure_ascii=False, separators=(",", ":")), time.time()),
+                )
+        except Exception:
+            pass
+    return result
 
 
 def extract_track(path, index, form, config):
@@ -922,19 +947,87 @@ def extract_track(path, index, form, config):
     return ext, raw
 
 
+def _parse_srt_lines(text):
+    blocks = re.findall(r"-->[^\n]*\n(.+?)(?=\n\s*\n|\Z)", text.replace("\r", ""), re.S)
+    lines = [re.sub(r"<[^>]+>|\{[^}]*\}", "", b).strip() for b in blocks]
+    return list(dict.fromkeys(filter(None, lines)))
+
+
+def _stream_single_track(exe, resolved, start, track_index, limit=20):
+    """Stream one track via pipe:1 and terminate ffmpeg as soon as `limit` lines arrive."""
+    command = [
+        exe, "-nostdin", "-v", "error", "-protocol_whitelist", "file",
+        "-ss", f"{start:.0f}", "-t", str(SAMPLE_SECONDS), "-i", resolved,
+        "-map", f"0:{track_index}", "-c:s", "srt", "-f", "srt", "pipe:1",
+    ]
+    lines = []
+    seen = set()
+    try:
+        proc = subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        )
+    except OSError:
+        return lines
+    buf = ""
+    deadline = time.monotonic() + 60
+    try:
+        assert proc.stdout is not None
+        while time.monotonic() < deadline:
+            raw = proc.stdout.readline()
+            if not raw:
+                break
+            chunk = raw.decode("utf-8", "replace").replace("\r", "")
+            buf += chunk
+            if chunk == "\n":
+                for line in _parse_srt_lines(buf):
+                    if line not in seen:
+                        seen.add(line)
+                        lines.append(line)
+                buf = ""
+                if len(lines) >= limit:
+                    proc.terminate()
+                    break
+        if buf:
+            for line in _parse_srt_lines(buf):
+                if line not in seen:
+                    seen.add(line)
+                    lines.append(line)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=3)
+        if proc.stdout is not None:
+            proc.stdout.close()
+    return lines
+
+
 @lru_cache(maxsize=512)
 def _sampled_tracks(path, signature, indexes, duration, exe):
     found = {}
+    resolved = str(Path(path).resolve())
     # Past the opening, then past the middle for an episode that starts out quiet.
     starts = (duration * 0.25, duration * 0.6) if duration > 2 * SAMPLE_SECONDS else (0,)
     for start in starts:
         wanted = [i for i in indexes if len(found.get(i, ())) < 20]
         if not wanted:
             break
+        if len(wanted) == 1:
+            idx = wanted[0]
+            got = _stream_single_track(exe, resolved, start, idx, limit=20)
+            if got:
+                existing = found.setdefault(idx, [])
+                for line in got:
+                    if line not in existing:
+                        existing.append(line)
+            continue
         with tempfile.TemporaryDirectory() as folder:
             command = [
                 exe, "-nostdin", "-v", "error", "-protocol_whitelist", "file",
-                "-ss", f"{start:.0f}", "-t", str(SAMPLE_SECONDS), "-i", str(Path(path).resolve()),
+                "-ss", f"{start:.0f}", "-t", str(SAMPLE_SECONDS), "-i", resolved,
             ]
             for i in wanted:
                 command += ["-map", f"0:{i}", "-c:s", "srt", "-f", "srt", str(Path(folder, f"{i}.srt"))]
@@ -947,9 +1040,7 @@ def _sampled_tracks(path, signature, indexes, duration, exe):
                     text = Path(folder, f"{i}.srt").read_text("utf-8", "replace")
                 except OSError:
                     continue
-                blocks = re.findall(r"-->[^\n]*\n(.+?)(?=\n\s*\n|\Z)", text.replace("\r", ""), re.S)
-                lines = [re.sub(r"<[^>]+>|\{[^}]*\}", "", b).strip() for b in blocks]
-                found.setdefault(i, []).extend(dict.fromkeys(filter(None, lines)))
+                found.setdefault(i, []).extend(_parse_srt_lines(text))
     return tuple(found.items())
 
 

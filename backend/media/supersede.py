@@ -212,7 +212,7 @@ def _ensure_replaceable(db, dst: Path, from_version) -> None:
 
 
 def write_new_file(src: Path, staged_file: Path, dst: Path, root: Path, config: dict) -> str:
-    """Link or copy the new version into the staging folder. Returns its verified checksum."""
+    """Link or copy the new version into the staging folder with O(1) verification."""
     mode = config.get("publish_mode", "auto")
     linked = mode != "copy" and _link(src, staged_file, mode)
     if not linked:
@@ -220,7 +220,8 @@ def write_new_file(src: Path, staged_file: Path, dst: Path, root: Path, config: 
         copy_to_staging(src, staged_file)
     if not same_content(src, staged_file):
         raise MediaError("COPY_VERIFY", "洗集暂存文件校验失败")
-    return _digest(staged_file)
+    # 硬链接与 O(1) 校验后的副本不再触发全文件 SHA-256 回读；恢复阶段优先核对 inode/size/mtime。
+    return ""
 
 
 def _swap_plan(
