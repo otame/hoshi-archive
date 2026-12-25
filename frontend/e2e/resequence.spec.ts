@@ -160,6 +160,8 @@ test("多个文件抢同一集时列出旁证，整包重排放在前面，保�
       extras: [], parts: { S01E02: parts },
     });
   } finally {
+    // 保存后页面还会重读详情；先撤掉拦截再删片单，免得处理函数读到 404。
+    await page.unrouteAll({ behavior: "ignoreErrors" });
     await request.delete("/api/collections/" + id).catch(() => {});
   }
 });
