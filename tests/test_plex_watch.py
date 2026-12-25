@@ -321,6 +321,14 @@ def test_a_followed_show_counts_what_plex_has_and_what_is_not_out_yet():
     assert state(date(2026, 10, 26))["unreleased"] == 1
     # 不在追更的片单不会自己等来发布。
     assert "unreleased" not in state(date(2026, 10, 25), lifecycle="collecting")
+    # 分两段播的季，后半段还没定档：集表里排在最后、没有日期的集也是没播出，隔多久都一样。
+    c["targets"][5]["date"] = ""
+    assert state(date(2026, 10, 26))["unaired"] == 1
+    assert state(date(2027, 3, 1))["unaired"] == 1
+    assert "unaired" not in state(date(2026, 10, 26), lifecycle="collecting")
+    # 后面有已定档的集，说明只是漏填了日期，不能当成没播出。
+    c["targets"][4]["date"], c["targets"][5]["date"] = "", "2026-10-25"
+    assert "unaired" not in state(date(2026, 10, 26))
 
 
 def test_done_means_everything_expected_is_in_the_library_and_reviewed():

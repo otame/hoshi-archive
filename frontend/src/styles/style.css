@@ -248,7 +248,7 @@ button.back:hover:not(:disabled) {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-input:not([type="checkbox"]):not([type="file"]),
+input:not([type="checkbox"], [type="radio"]):not([type="file"]),
 textarea,
 select {
   min-height: 38px;
@@ -268,11 +268,11 @@ select {
     background-color 0.16s,
     box-shadow 0.16s;
 }
-input:not([type="checkbox"]):hover,
+input:not([type="checkbox"], [type="radio"]):hover,
 select:hover {
   border-color: var(--accent-rim);
 }
-input:not([type="checkbox"]):not([type="file"]):focus,
+input:not([type="checkbox"], [type="radio"]):not([type="file"]):focus,
 textarea:focus,
 select:focus {
   border-color: var(--accent);
@@ -282,7 +282,7 @@ input::placeholder {
   color: var(--muted);
   opacity: 0.85;
 }
-input:read-only:not([type="checkbox"]):not([type="file"]) {
+input:read-only:not([type="checkbox"], [type="radio"]):not([type="file"]) {
   color: var(--muted);
   background: var(--raised);
 }

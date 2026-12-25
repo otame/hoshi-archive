@@ -7356,7 +7356,7 @@ export interface components {
             total: number;
             /**
              * Unaired
-             * @description stages.waiting 里还没到播出日期的有几集
+             * @description stages.waiting 里还没播出的有几集；追更中，排在已定档的集后面、还没有日期的也算
              */
             unaired?: number | null;
             /**

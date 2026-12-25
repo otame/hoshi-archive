@@ -734,6 +734,8 @@ test("账户管理：按档位创建访问令牌，明文只显示一次，撤�
   await expect(card.getByRole("radio", { name: "只读" })).toBeChecked();
   await card.getByLabel("令牌名称").fill("家里的 Claude");
   await card.getByRole("radio", { name: "可操作" }).check();
+  // 选中的单选项不套文本框的聚焦光圈。
+  await expect(card.getByRole("radio", { name: "可操作" })).toHaveCSS("box-shadow", "none");
   await card.getByLabel("有效期").selectOption({ label: "不过期" });
   await card.getByRole("button", { name: "创建令牌" }).click();
   await expect(card.getByLabel("令牌", { exact: true })).toHaveValue("hoshi_fictional-wxyz");

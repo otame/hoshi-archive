@@ -1009,7 +1009,7 @@ class Readiness(Shape):
     stages: dict[str, int]
     done: bool
     requested: RequestedEpisodes | None = Field(None, description="整季的进度仍看 ready 和 total")
-    unaired: int | None = Field(None, description="stages.waiting 里还没到播出日期的有几集")
+    unaired: int | None = Field(None, description="stages.waiting 里还没播出的有几集；追更中，排在已定档的集后面、还没有日期的也算")
     unreleased: int | None = Field(
         None, description="追更中，stages.waiting 里播出不超过 14 天、可能还没有发布的有几集"
     )

@@ -1052,6 +1052,12 @@
   align-items: flex-start;
   gap: 8px;
 }
+.token-scopes input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 3px 0 0;
+}
 .token-scopes small {
   display: block;
   font-size: 12.5px;
