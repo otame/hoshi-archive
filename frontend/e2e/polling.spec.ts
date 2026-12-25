@@ -90,19 +90,36 @@ test("海报墙更新进度在后台停止追问，切回前台立刻续上", as
     .toBeGreaterThan(whileHidden + 1);
 });
 
-test("片库读取迟迟没有回来时说明看到的是什么时候的状态", async ({ page }) => {
+test("片库内容没变时不提醒读取较慢，读取迟迟没有回来才说明看到的是什么时候的状态", async ({ page }) => {
+  const collected = "2026-10-01T08:30:00+08:00";
   let slow = false;
   await page.route("**/api/collections", async (route) => {
     if (slow) return; // 一直不回应
+    // 片单没有变化：服务端照常很快回应，只是不带内容，也就没有新的 collected_at。
+    if (route.request().headers()["if-none-match"]) return route.fulfill({ status: 304 });
     const response = await route.fetch();
-    await route.fulfill({ response, json: { ...(await response.json()), collected_at: "2026-10-01T08:30:00+08:00" } });
+    await route.fulfill({ response, json: { ...(await response.json()), collected_at: collected } });
   });
   await page.clock.install();
   await page.goto("/#/collections");
   await expect(page.getByRole("heading", { name: "片库" }).first()).toBeVisible();
   const note = page.getByText(/片库读取较慢，现在显示的是 .+ 的状态/);
+  // 五次轮询合计超过 12 秒，每次都等到 304 再往下走。
+  for (let i = 0; i < 5; i++) {
+    const unchanged = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === "/api/collections" && r.status() === 304,
+    );
+    await page.clock.fastForward(3500);
+    await unchanged;
+  }
   await expect(note).toHaveCount(0);
   slow = true;
   await page.clock.fastForward(13_000);
   await expect(note).toBeVisible();
+  // 写的是最后一次读到的时间，不是内容上次变化的时间。
+  const changed = await page.evaluate(
+    (at) => new Date(at).toLocaleTimeString("zh-CN", { hour12: false }),
+    collected,
+  );
+  await expect(note).not.toContainText(changed);
 });
