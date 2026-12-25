@@ -76,7 +76,7 @@ class ApiError(SettingsLocation):
     detail: str | CodedDetail = Field(
         description="给用户看的中文说明；部分下载接口在这里给出 code 和 message"
     )
-    code: str | None = Field(None, description="部分接口附带的错误代码")
+    code: str | None = Field(None, description="错误代码，能区分原因时才有，例如 INACTIVE、PLAN_STALE")
 
 
 # create_app 传给 FastAPI(responses=...)：422 的 detail 是一句中文（见 backend/schemas/errors.py），

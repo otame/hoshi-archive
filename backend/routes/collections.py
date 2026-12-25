@@ -29,10 +29,12 @@ from ..db import (
     plex_path,
     transfer_path,
 )
+from ..projection import Fields, project
 from ..schemas import requests as rq
 from ..schemas import responses as rs
 from ..schemas import uploads
 from ..schemas.base import returns
+from ..schemas.errors import CodedError, inactive
 from ..settings import known_media_roots
 
 router = APIRouter()
@@ -128,7 +130,7 @@ def _collections_cache(app_state):
 
 
 @router.get("/collections", responses=returns(rs.CollectionList))
-def collections(request: Request):
+def collections(request: Request, fields: Fields = None):
     timing = Timing(request)
     library = request.app.state.library
     collected = library.utcnow()
@@ -138,7 +140,7 @@ def collections(request: Request):
     cached = None
     if stamp_before is not None:
         with cache_lock:
-            entry = request.app.state._collections_cache
+            entry = request.app.state._collections_cache if fields is None else None
             if entry is not None and entry[0] == stamp_before:
                 cached = entry
     if cached is not None:
@@ -171,6 +173,8 @@ def collections(request: Request):
     except (CatalogError, sqlite3.Error, KeyError, TypeError, ValueError):
         log.warning("片库换海报语言失败", exc_info=True)
     timing.mark("posters")
+    if fields is not None:
+        return timing.json({"collected_at": collected, "items": project(items, fields)})
     # 直接给 JSON 字节响应并缓存 items 序列化结果与 ETag：跳过 FastAPI jsonable_encoder 与重复序列化。
     items_bytes = json.dumps(
         items, ensure_ascii=False, separators=(",", ":")
@@ -204,6 +208,8 @@ def _origin(request):
     """历史里写明操作从哪来。网页带固定标记，其他一律算接口调用，附上客户端名。"""
     if request.headers.get("X-Hoshi-Client") == "browser":
         return "来自网页操作"
+    if token := getattr(request.state, "access_token", None):
+        return f"来自访问令牌「{token['name']}」"
     agent = re.sub(r"[^\w./ -]", "", request.headers.get("User-Agent", "")).split(" ")[0][:40]
     return f"来自接口调用（{agent}）" if agent else "来自接口调用"
 
@@ -339,9 +345,9 @@ def subtitle_candidate_preview(request: Request, cid: str, candidate_id: str):
 
 
 @router.get("/collections/{cid}", responses=returns(rs.CollectionDetail))
-def detail(request: Request, cid: str):
+def detail(request: Request, cid: str, fields: Fields = None):
     timing, c = _detail_payload(request, cid)
-    return timing.json(c)
+    return timing.json(project(c, fields))
 
 
 @router.post("/collections/{cid}/refresh", responses=returns(rs.CollectionDetail))
@@ -378,7 +384,7 @@ def episode_relink_overview(request: Request, cid: str, key: str):
             library.folder, library._config_for(c), c, key, plex_files=plex_files
         )
     except MediaError as exc:
-        raise HTTPException(422, exc.message) from None
+        raise CodedError(422, exc.code, exc.message) from None
 
 
 @router.post(
@@ -412,7 +418,7 @@ def episode_relink_apply(
             )
         except MediaError as exc:
             status = 409 if exc.code in {"RELINK_TAKEN", "RELINK_MISMATCH"} else 422
-            raise HTTPException(status, exc.message) from None
+            raise CodedError(status, exc.code, exc.message) from None
         stamp = library.utcnow()
         with library.store.tx() as run:
             run(
@@ -837,7 +843,7 @@ def retry(request: Request, cid: str):
     with library.guard:
         c = library.collection(cid)
         if c["cancelled"] or c["state"] != "active":
-            raise HTTPException(409, "请先恢复片单，再重新检查")
+            raise inactive("请先恢复片单，再重新检查")
         library.downloads.login.clear()
         library.staging.retry(cid)
         library.wake(cid, audit=("retry", "已安排重新检查下载、字幕和入库进度"))
@@ -859,7 +865,7 @@ def cancel(request: Request, cid: str):
         202: {"model": rs.PlanTask, "description": "片库正在整理，预览已排队"},
     },
 )
-def preview(request: Request, cid: str):
+def preview(request: Request, cid: str, fields: Fields = None):
     """生成入库预览。整理繁忙时返回 202 和任务号，用下面的接口查询；同一张片单不会重复排队。"""
     timing = Timing(request)
     library = request.app.state.library
@@ -869,7 +875,7 @@ def preview(request: Request, cid: str):
     if job.error is not None:
         raise job.error
     if job.finished.is_set():
-        return timing.json(job.plan)
+        return timing.json(project(job.plan, fields))
     body = library.plan_jobs.describe(job)
     response = timing.json(body, 202)
     if body.get("retry_after"):
@@ -909,7 +915,7 @@ def subtitles(
     library = request.app.state.library
     c = library.collection(cid)
     if c["cancelled"] or c["state"] != "active":
-        raise HTTPException(409, "请先恢复片单")
+        raise inactive()
     if isinstance(payload, uploads.Upload):
         result = _import_uploaded_subtitle(library, c, payload)
     else:

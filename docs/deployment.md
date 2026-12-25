@@ -131,4 +131,4 @@ docker compose run --rm archive python -m backend.reset_password
 docker compose up -d
 ```
 
-应用内更新过的安装会自动换用当前版本的程序执行。重置后即可使用 `.env` 中的 `ANIMEBD_ADMIN_PASSWORD` 登录。
+应用内更新过的安装会自动换用当前版本的程序执行。重置后即可使用 `.env` 中的 `ANIMEBD_ADMIN_PASSWORD` 登录。所有浏览器需要重新登录，已有的访问令牌也会全部撤销。

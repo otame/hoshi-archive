@@ -397,7 +397,7 @@ def test_alembic_0007_dirty_rows_and_half_migrated_recovery(tmp_path):
         conn.exec_driver_sql("ALTER TABLE collections ADD COLUMN owner_key TEXT")
         command.upgrade(cfg, "head")
         ver = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
-        assert ver == "0016"
+        assert ver == "0017"
         indexes = {
             r[0]
             for r in conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='index'").all()

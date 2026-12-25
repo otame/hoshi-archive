@@ -1,6 +1,7 @@
 """Forget the password chosen in the web settings. Run on the host, with the app stopped.
 
-The next start accepts ANIMEBD_ADMIN_PASSWORD again and every browser has to sign in.
+The next start accepts ANIMEBD_ADMIN_PASSWORD again and every browser has to sign in;
+access tokens are revoked too.
 """
 
 import argparse
@@ -22,6 +23,7 @@ def reset(folder):
             changed = run("DELETE FROM admin_password").rowcount
             run("DELETE FROM browser_sessions")
             run("DELETE FROM known_devices")
+            run("DELETE FROM access_tokens")
         return bool(changed)
     finally:
         store.engine.dispose()
@@ -50,9 +52,9 @@ def main():
     _run_active(state)
     changed = reset(folder)
     print(
-        "已清除网页中设置的密码，所有登录与已记录设备已失效。"
+        "已清除网页中设置的密码，所有登录、已记录设备与访问令牌已失效。"
         if changed
-        else "网页中没有设置过密码，已清除现有登录会话与已记录设备。"
+        else "网页中没有设置过密码，已清除现有登录会话、已记录设备与访问令牌。"
     )
     if not os.environ.get("ANIMEBD_ADMIN_PASSWORD"):
         print("请先设置 ANIMEBD_ADMIN_PASSWORD，再启动应用。")

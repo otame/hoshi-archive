@@ -14,6 +14,7 @@ from ..bd_structure import fold_title, titles_of
 from ..orders import follows_broadcast
 from ..release_groups import credited_groups
 from ..release_titles import MOVIE, names_work, release_revision, year_conflict_detail
+from ..schemas.errors import inactive
 from ..transfers.season_pack import bonus_material, seasons_in
 from .arc_mapping import map_subtitle_pack, subtitle_title_conflict
 from .core import PASSWORD_CODES, MediaError, infer_keys, source_keys, token
@@ -1214,7 +1215,7 @@ def confirm(library, cid, draft_id, choices, overrides, keep_old=(), languages=N
     with library.guard:
         c = library.collection(cid)
         if c["cancelled"] or c.get("state") != "active":
-            raise HTTPException(409, "请先恢复片单")
+            raise inactive()
         draft = latest(library.folder, cid)
         if not draft or draft["id"] != draft_id:
             raise HTTPException(409, "预览已更换，请重新打开当前匹配结果")

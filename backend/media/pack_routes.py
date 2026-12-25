@@ -13,6 +13,7 @@ from ..schemas import requests as rq
 from ..schemas import responses as rs
 from ..schemas import uploads
 from ..schemas.base import returns
+from ..schemas.errors import inactive
 from . import network, pack_review, pack_sources
 from .core import MediaError
 from .subtitles import import_subtitles
@@ -113,7 +114,7 @@ def find_now(request: Request, cid: str):
     """马上去 VCB 字幕论坛和喵萌奶茶屋找一次整季字幕包（后台进行）。"""
     c = request.app.state.library.collection(cid)
     if c["cancelled"] or c.get("state") != "active":
-        raise HTTPException(409, "请先恢复片单")
+        raise inactive()
     return request.app.state.subtitle_autofill.request(cid)
 
 
@@ -189,7 +190,7 @@ def preview(
     lib = request.app.state.library
     c = lib.collection(cid)
     if c["cancelled"] or c.get("state") != "active":
-        raise HTTPException(409, "请先恢复片单")
+        raise inactive()
     password = _password(password_field)
     if isinstance(payload, uploads.Upload):
         if payload.too_large:

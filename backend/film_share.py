@@ -6,6 +6,7 @@ from fastapi import HTTPException
 
 from .media.core import film_matches
 from .release_titles import film_query
+from .schemas.errors import inactive
 from .selection import resolve
 from .storage import dump, json_dict
 from .transfers import service
@@ -82,7 +83,7 @@ def share(library, cid, body):
     with library.working(), library.guard:
         c = library.collection(cid)
         if c["cancelled"] or c["state"] != "active":
-            raise HTTPException(409, "请先恢复片单")
+            raise inactive()
         if ident not in _waiting(c):
             raise HTTPException(409, "下载文件已变化，请刷新后重新选择")
         other = library.find_by_owner(

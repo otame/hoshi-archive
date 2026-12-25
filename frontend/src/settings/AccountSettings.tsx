@@ -41,7 +41,7 @@ export default function AccountSettings({ enabled }: { enabled: boolean }) {
           <h2>登录凭据</h2>
           <small>
             {enabled
-              ? "修改密码后，其他浏览器需要重新登录。"
+              ? "修改密码后，其他浏览器需要重新登录；访问令牌不受影响，请在下面单独撤销。"
               : "当前启用了本机免登录访问。"}
           </small>
         </div>

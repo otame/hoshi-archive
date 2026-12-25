@@ -59,6 +59,7 @@ PANEL_FIELDS = {
     ("system", "update"): (),
     ("system", "source"): ("update_channel", "update_mirror"),
     ("account", "password"): ("current_password", "new_password", "confirm_password"),
+    ("account", "tokens"): (),
 }
 _TARGETS = {field: target for target, fields in PANEL_FIELDS.items() for field in fields}
 _PANEL_LABELS = {

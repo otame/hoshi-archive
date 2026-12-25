@@ -31,6 +31,9 @@ type JsonBodyOf<Operation> = Operation extends {
 export type Settings = Model<"SettingsView">;
 export type PathMapping = Model<"PathMapping">;
 export type U2Status = Model<"U2Status">;
+export type AccessToken = Model<"AccessToken">;
+export type AccessTokenList = Model<"AccessTokenList">;
+export type AccessTokenCreated = Model<"AccessTokenCreated">;
 export type U2Captcha = Model<"U2Captcha">;
 export type U2Login = Model<"U2Login">;
 

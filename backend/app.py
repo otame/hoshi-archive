@@ -8,15 +8,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import __version__
+from . import __version__, operations
 from .activity import router as activity_router
 from .auth import install_auth
 from .clock import AdjustableClock
 from .db import release_connections
 from .library import Library
 from .schemas.base import ERRORS
-from .schemas.errors import SettingsError, settings_error, validation_error
+from .schemas.errors import SettingsError, http_error, settings_error, validation_error
 from .settings_ui import settings_metadata
 
 
@@ -162,6 +163,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     # 请求校验失败（422）：detail 是一句指明字段的中文，不是 FastAPI 默认的英文错误列表。
     app.add_exception_handler(RequestValidationError, validation_error)
     app.add_exception_handler(SettingsError, settings_error)
+    app.add_exception_handler(StarletteHTTPException, http_error)
 
     @app.exception_handler(catalog.CatalogError)
     async def catalog_error(_, exc):
@@ -183,6 +185,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
 
     # 注册顺序就是匹配顺序：同一方法下路径能重叠的接口（例如 GET /api/collections/scopes
     # 和 GET /api/collections/{cid}）要保持先后不变。
+    operations.install(app)
     app.include_router(catalog.router, prefix="/api")
     app.include_router(scheduler.router, prefix="/api")
     app.include_router(activity_router, prefix="/api")

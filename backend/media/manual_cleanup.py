@@ -13,6 +13,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
+from ..schemas.errors import CodedError
 from ..settings_ui import settings_path
 from ..storage import dump as dump_report
 from ..transfers import cloud_jobs, controls
@@ -603,7 +604,7 @@ def run(library, raw_ids, expected, keep=None):
             return {**saved["result"], "repeated": True}
         result, jobs = _inspect(library, ids)
         if result["token"] != expected:
-            raise HTTPException(409, "下载内容已有变化，请重新确认要清理的文件")
+            raise CodedError(409, "CLEANUP_STALE", "下载内容已有变化，请重新确认要清理的文件")
         if not jobs:
             raise HTTPException(409, "没有可清理的源文件")
         spared = {
@@ -611,7 +612,7 @@ def run(library, raw_ids, expected, keep=None):
             if token([job["tid"], f["path"]]) in keep
         }
         if len(spared) != len(set(keep)):
-            raise HTTPException(409, "要保留的文件已有变化，请重新预览")
+            raise CodedError(409, "CLEANUP_STALE", "要保留的文件已有变化，请重新预览")
         for job in jobs:
             job["owners"] = _owners(library.folder, mode, job["tid"])
             # A pack the preview keeps stays even when it could be collected by now.

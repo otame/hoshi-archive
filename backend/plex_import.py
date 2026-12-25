@@ -59,7 +59,7 @@ from .release_seasons import stretches
 from .schemas import requests as rq
 from .schemas import responses as rs
 from .schemas.base import returns
-from .schemas.errors import SettingsError
+from .schemas.errors import CodedError, SettingsError
 from .settings_ui import settings_path
 from .storage import compute_collection_identity, dump
 from .upgrade import rules as upgrade_rules
@@ -1666,7 +1666,7 @@ def season_remap_preview(request: Request, payload: rq.SeasonRemapPreviewRequest
             first_episode=body.get("first_episode"),
         )
     except MediaError as exc:
-        raise HTTPException(422, exc.message) from None
+        raise CodedError(422, exc.code, exc.message) from None
 
 
 @router.post(
@@ -1681,7 +1681,7 @@ def season_remap_apply(request: Request, payload: rq.SeasonRemapApplyRequest):
         return inventory_reorg.apply_season_remap(_importer(request), payload.raw())
     except MediaError as exc:
         status_code = 409 if exc.code in {"REMAP_STALE", "REMAP_CONFLICT", "REORG_CONFLICT"} else 422
-        raise HTTPException(status_code, exc.message) from None
+        raise CodedError(status_code, exc.code, exc.message) from None
 
 
 @router.get("/plex/import/pairing", responses=returns(rs.InventoryPairingOverview))
@@ -1692,7 +1692,7 @@ def pairing_overview(request: Request, unit_id: str = Query(..., min_length=1)):
     try:
         return inventory_reorg.inspect_pairing(_importer(request), unit_id)
     except MediaError as exc:
-        raise HTTPException(422, exc.message) from None
+        raise CodedError(422, exc.code, exc.message) from None
 
 
 @router.post(
@@ -1706,7 +1706,7 @@ def pairing_preview(request: Request, payload: rq.InventoryPairingPreviewRequest
     try:
         return inventory_reorg.preview_pairing(_importer(request), payload.raw())
     except MediaError as exc:
-        raise HTTPException(422, exc.message) from None
+        raise CodedError(422, exc.code, exc.message) from None
 
 
 @router.post(
@@ -1721,7 +1721,7 @@ def pairing_apply(request: Request, payload: rq.InventoryPairingApplyRequest):
         return inventory_reorg.apply_pairing(_importer(request), payload.raw())
     except MediaError as exc:
         status_code = 409 if exc.code in {"PAIRING_STALE", "PAIRING_CONFLICT", "REORG_CONFLICT"} else 422
-        raise HTTPException(status_code, exc.message) from None
+        raise CodedError(status_code, exc.code, exc.message) from None
 
 
 @router.post(
@@ -1745,7 +1745,7 @@ def pairing_undo(request: Request, payload: rq.InventoryReorgUndoRequest):
             if exc.code in {"UNDO_CONFLICT", "UNDO_CHANGED", "UNDO_ALREADY", "PAIRING_CONFLICT"}
             else 422
         )
-        raise HTTPException(status_code, exc.message) from None
+        raise CodedError(status_code, exc.code, exc.message) from None
 
 
 @router.get("/plex/import/other-videos")
@@ -1757,7 +1757,7 @@ def other_videos_overview(request: Request, unit_id: str = Query(..., min_length
     try:
         return _importer(request).other_scans.read(unit_id)
     except MediaError as exc:
-        raise HTTPException(409 if exc.code == "SCAN_BUSY" else 422, exc.message) from None
+        raise CodedError(409 if exc.code == "SCAN_BUSY" else 422, exc.code, exc.message) from None
 
 
 @router.delete("/plex/import/other-videos")
@@ -1774,7 +1774,7 @@ def other_videos_preview(request: Request, payload: rq.OtherExtractPreviewReques
     try:
         return other_extract.preview_other_extract(_importer(request), payload.raw())
     except MediaError as exc:
-        raise HTTPException(422, exc.message) from None
+        raise CodedError(422, exc.code, exc.message) from None
 
 
 @router.post("/plex/import/other-videos/apply")
@@ -1786,4 +1786,4 @@ def other_videos_apply(request: Request, payload: rq.OtherExtractApplyRequest):
         return other_extract.apply_other_extract(_importer(request), payload.raw())
     except MediaError as exc:
         status_code = 409 if exc.code in {"EXTRACT_STALE", "EXTRACT_CONFLICT", "REORG_CONFLICT"} else 422
-        raise HTTPException(status_code, exc.message) from None
+        raise CodedError(status_code, exc.code, exc.message) from None

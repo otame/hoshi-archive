@@ -1259,6 +1259,7 @@ class PlanTask(Shape):
     last_progress_at: str | None = Field(None, description="本单最后一次进展时间")
     status: int | None = Field(None, description="失败时的 HTTP 状态码")
     message: str | None = Field(None, description="失败的原因")
+    code: str | None = Field(None, description="失败的原因代码，例如 PLAN_STALE")
     plan: EntryPlan | None = None
     applied: PlanApplied | None = Field(None, description="排队的入库确认执行完的结果")
 
@@ -2731,3 +2732,52 @@ class EditionCompareReport(Shape):
     mismatched_files: list[EditionFileComparison]
     episodes: list[EditionEpisodeRow]
     advisory: str
+
+
+class Operation(Shape):
+    name: str = Field(description="稳定的接口名称，等于 OpenAPI 的 operationId")
+    method: str
+    path: str
+    group: str
+    effect: Literal["read", "write", "destructive"] = Field(description="影响程度，含义见 effects")
+    access: Literal["read", "operate", "full", "login"] = Field(
+        description="需要的访问令牌档位；login 只能登录网页操作"
+    )
+    summary: str
+
+
+class OperationIndex(Shape):
+    guide: str = Field(description="调用说明：认证、常用流程、排队与重试、出错")
+    scope: Literal["read", "operate", "full", "login"] = Field(
+        description="当前凭据的档位，用密码登录时是 login"
+    )
+    groups: dict[str, str]
+    effects: dict[str, str]
+    items: list[Operation]
+
+
+class OperationDetail(Shape):
+    name: str
+    method: str
+    path: str
+    operation: dict[str, Any] = Field(description="这个接口在 OpenAPI 里的定义")
+    schemas: dict[str, Any] = Field(description="定义里引用到的模型")
+
+
+class AccessToken(Shape):
+    id: str
+    name: str
+    scope: Literal["read", "operate", "full"]
+    hint: str = Field(description="令牌的最后四个字符，用来辨认")
+    created: float
+    expires: float | None = Field(None, description="到期时间，不过期时为空")
+    last_used: float | None = Field(None, description="最近使用的大致时间，误差在一小时内")
+
+
+class AccessTokenList(Shape):
+    items: list[AccessToken]
+
+
+class AccessTokenCreated(Shape):
+    token: str = Field(description="令牌明文，只返回这一次")
+    item: AccessToken

@@ -13,6 +13,8 @@ router = APIRouter()
 LABELS = {
     "startup": "服务启动",
     "settings": "设置已保存",
+    "token_created": "创建访问令牌",
+    "token_revoked": "撤销访问令牌",
     "created": "创建片单",
     "scope": "调整入库范围",
     "scope_review": "入库范围待核对",

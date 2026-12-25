@@ -1,14 +1,16 @@
 import base64
+import hashlib
 import socket
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 import uvicorn
 from fastapi.testclient import TestClient
 
-from backend import auth
+from backend import auth, operations
 from backend.app import create_app
 
 pytestmark = pytest.mark.integration
@@ -134,11 +136,120 @@ def test_loopback_without_password_keeps_its_existing_behavior(tmp_path, monkeyp
         }
         assert client.get("/api/settings").status_code == 200
         assert client.post("/api/auth/password", json={}).status_code == 409
+        assert client.post("/api/auth/tokens", json={"name": "a", "scope": "read"}).status_code == 409
         assert not client.post("/api/auth/login", json={}).cookies
         assert (
             client.get("/api/auth/session", headers={"Host": "nas.invalid"}).status_code
             == 403
         )
+
+
+@pytest.fixture
+def owner(tmp_path, monkeypatch):
+    """已登录的管理员，和一个按档位建令牌、返回请求头的函数。"""
+    monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", "token-owner-password")
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
+        login = {"username": "admin", "password": "token-owner-password"}
+        client.post("/api/auth/login", json=login).raise_for_status()
+
+        def issue(scope, **extra):
+            body = {"name": f"{scope} agent", "scope": scope, **extra}
+            reply = client.post("/api/auth/tokens", json=body)
+            assert reply.status_code == 200, reply.text
+            assert reply.headers["Cache-Control"] == "no-store"
+            return {"Authorization": "Bearer " + reply.json()["token"]}, reply.json()["item"]["id"]
+
+        yield client, issue
+
+
+def test_token_scopes_are_enforced_by_the_server(owner):
+    client, issue = owner
+    read, operate, full = (issue(scope)[0] for scope in ("read", "operate", "full"))
+    work = {
+        "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900001"},
+        "keys": [f"S01E{i:02d}" for i in range(1, 13)],
+    }
+
+    def refused(method, path, headers, needed, **kwargs):
+        reply = client.request(method, path, headers=headers, **kwargs)
+        assert reply.status_code == 403, reply.text
+        assert (reply.json()["code"], reply.json()["required"]) == ("TOKEN_SCOPE", needed)
+
+    # 客户端同时带着管理员的 Cookie：令牌的权限不会因此变大。
+    index = client.get("/api/operations", headers=read)
+    assert index.json()["scope"] == "read" and client.get("/api/operations").json()["scope"] == "login"
+    assert client.head("/openapi.json", headers=read).status_code != 403
+    refused("POST", "/api/collections", read, "operate", json=work)
+    made = client.post("/api/collections", headers=operate, json=work)
+    assert made.status_code == 200, made.text
+    cid = made.json()["id"]
+    assert client.get(f"/api/collections/{cid}", headers=read).status_code == 200
+    assert client.post(f"/api/collections/{cid}/pause", headers=operate).status_code == 200
+    history = client.get("/api/activity").json()["items"]
+    assert any("来自访问令牌「operate agent」" in item["detail"] for item in history)
+    refused("DELETE", f"/api/collections/{cid}", operate, "full")
+    # 只看不改的接口里，会把已保存密钥发往指定地址的，也要完全控制。
+    refused("POST", "/api/settings/test", operate, "full", json={"service": "qb"})
+    refused("PUT", "/api/settings", operate, "full", json={})
+    refused("GET", "/api/not-listed", operate, "full")
+    assert client.put("/api/settings", headers=full, json={}).status_code == 200
+    assert client.delete(f"/api/collections/{cid}", headers=full).status_code == 200
+    refused("GET", "/api/auth/tokens", full, "login")
+    refused("POST", "/api/auth/tokens", full, "login", json={"name": "x", "scope": "full"})
+    refused("POST", "/api/auth/password", full, "login", json={})
+
+    # 目录里标的档位就是拦截用的档位，而且不低于影响程度要求的。
+    floor = {"read": 0, "write": 1, "destructive": 2}
+    rank = {"read": 0, "operate": 1, "full": 2, "login": 3}
+    for item in index.json()["items"]:
+        path = item["path"].replace("{", "").replace("}", "")
+        enforced = operations.required_access(item["method"], path)
+        assert rank[enforced] >= rank[item["access"]] >= floor[item["effect"]], item["name"]
+
+
+def test_tokens_are_hashed_expire_and_can_be_revoked(owner):
+    client, issue = owner
+    store = client.app.state.library.store
+    headers, ident = issue("read")
+    token = headers["Authorization"].removeprefix("Bearer ")
+    row = store.one("SELECT * FROM access_tokens WHERE id=?", (ident,))
+    assert row["token_key"] == hashlib.sha256(token.encode()).hexdigest()
+    listed = client.get("/api/auth/tokens")
+    assert token not in listed.text and row["token_key"] not in listed.text
+    assert token not in client.get("/api/activity").text
+    assert 89 < (listed.json()["items"][0]["expires"] - time.time()) / 86400 <= 90
+    for body in ({"name": " ", "scope": "read"}, {"name": "a", "scope": "root"}, {"name": "a"}):
+        assert client.post("/api/auth/tokens", json=body).status_code == 422
+
+    # 换了密码、清掉 Cookie 以后令牌照常可用；并发请求不会像 Basic 那样被限次。
+    change = {"current_password": "token-owner-password", "new_password": "another-password",
+              "confirm_password": "another-password"}
+    assert client.post("/api/auth/password", json=change).status_code == 200
+    cookie = client.cookies[auth.COOKIE]
+    client.cookies.clear()
+    with ThreadPoolExecutor(20) as pool:
+        replies = pool.map(lambda _: client.get("/api/health", headers=headers).status_code, range(20))
+        assert set(replies) == {200}
+    assert store.one("SELECT last_used FROM access_tokens WHERE id=?", (ident,))["last_used"]
+    session = client.get("/api/auth/session", headers=headers).json()
+    assert session == {"required": True, "authenticated": True, "scope": "read"}
+
+    def rejected(value):
+        reply = client.get("/api/health", headers={"Authorization": "Bearer " + value})
+        return reply.status_code == 401 and reply.json().get("code") == "TOKEN_INVALID"
+
+    assert rejected("hoshi_made-up")
+    client.cookies.set(auth.COOKIE, cookie)
+    # 反向代理自己加的 Bearer 不是访问令牌，不影响网页登录。
+    assert client.get("/api/health", headers={"Authorization": "Bearer proxy"}).status_code == 200
+    with store.tx() as run:
+        run("UPDATE access_tokens SET expires=? WHERE id=?", (time.time() - 1, ident))
+    assert rejected(token)
+    lasting, second = issue("read", expires_days=None)
+    assert client.get("/api/health", headers=lasting).status_code == 200
+    assert client.delete(f"/api/auth/tokens/{second}").status_code == 200
+    assert rejected(lasting["Authorization"].removeprefix("Bearer "))
+    assert client.delete(f"/api/auth/tokens/{second}").status_code == 404
 
 
 @pytest.mark.slow

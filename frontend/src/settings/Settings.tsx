@@ -1,5 +1,6 @@
 import { ReactNode, useRef, useState } from "react";
 import "./settings.css";
+import AccessTokens from "./AccessTokens";
 import AccountSettings from "./AccountSettings";
 import { Frame, Notice } from "../components/ui";
 import { Data } from "../api/client";
@@ -253,9 +254,12 @@ function SettingsForm({
           {View ? (
             <View form={form} />
           ) : (
-            <div id="settings-panel-password" data-panel="password">
-              <AccountSettings enabled={accountEnabled} />
-            </div>
+            <>
+              <div id="settings-panel-password" data-panel="password">
+                <AccountSettings enabled={accountEnabled} />
+              </div>
+              <AccessTokens enabled={accountEnabled} />
+            </>
           )}
         </div>
       </div>
