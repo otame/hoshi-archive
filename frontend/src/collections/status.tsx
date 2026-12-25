@@ -146,8 +146,11 @@ export function settledFault(c: CollectionBase): string {
   return c.subscription?.last_error ? "追更规则异常" : "";
 }
 
-/** 没到「每一集就绪」，但眼下没有要做的：点名要的集都到了，或者剩下的都还没播出。 */
-export function restingAs(c: CollectionBase): "topped" | "unaired" | null {
+/**
+ * 没到「每一集就绪」，但眼下没有要做的：点名要的集都到了，或者剩下的都只能等——还没播出，
+ * 或者正在追更、刚播出不久，字幕组还没发。追更暂停时等不来新的发布，不算后一种。
+ */
+export function restingAs(c: CollectionBase): "topped" | "upcoming" | null {
   if (statusTone(c) === "warn" || c.cancelled || controlNames[c.state]) return null;
   const r = c.readiness;
   if (!r) return null;
@@ -156,7 +159,8 @@ export function restingAs(c: CollectionBase): "topped" | "unaired" | null {
     (sum, [stage, count]) => sum + (stage === "ready" || stage === "library" ? 0 : count),
     0,
   );
-  return r.unaired && r.unaired === open ? "unaired" : null;
+  const upcoming = (r.unaired || 0) + (trackingPaused(c) ? 0 : r.unreleased || 0);
+  return upcoming && upcoming === open ? "upcoming" : null;
 }
 
 // 就绪的不贴胶囊：它由就绪标记来说（列表里跟在片名后面，片单页里在状态行开头），

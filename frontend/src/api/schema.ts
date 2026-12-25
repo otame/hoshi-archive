@@ -7132,6 +7132,11 @@ export interface components {
              * @description stages.waiting 里还没到播出日期的有几集
              */
             unaired?: number | null;
+            /**
+             * Unreleased
+             * @description 追更中，stages.waiting 里播出不超过 14 天、可能还没有发布的有几集
+             */
+            unreleased?: number | null;
             watch?: components["schemas"]["WatchState"] | null;
         } & {
             [key: string]: unknown;

@@ -442,15 +442,25 @@ test("已经能看、但还有问题要处理的作品放在未就绪", async ({
   });
   const topped = partly("topped", "补齐的作品", { requested: { done: 2, total: 2, keys: [] } });
   const airing = partly("airing", "没播完的作品", { unaired: 1 });
+  // 追更里刚播出、字幕组还没发的也只要等；订阅停了或者出错，等不来，仍要人看。
+  const followed = (id: string, title: string, subscription: object) => ({
+    ...partly(id, title, { stages: { library: 5, ready: 4, waiting: 3 }, unaired: 2, unreleased: 1 }),
+    kind: "tracking", lifecycle: "tracking",
+    subscription: { enabled: true, status: "active", last_error: "", ...subscription },
+  });
+  const subbing = followed("subbing", "等字幕组的作品", {});
+  const halted = followed("halted", "暂停追更的作品", { enabled: false, status: "paused" });
+  const broken = followed("broken", "订阅出错的作品", { last_error: "连不上" });
   await page.route("**/api/collections", (route) =>
-    route.fulfill({ json: { items: [film, shelf[0], topped, airing] } }));
+    route.fulfill({ json: { items: [film, shelf[0], topped, airing, subbing, halted, broken] } }));
   await page.goto("/#/collections");
   const pending = page.getByRole("region", { name: "未就绪" });
-  await expect(pending.getByRole("link")).toHaveCount(1);
+  await expect(pending.getByRole("link")).toHaveCount(3);
+  await expect(pending.getByRole("link", { name: /暂停追更的作品|订阅出错的作品/ })).toHaveCount(2);
   await expect(pending.getByRole("link", { name: /换碟的电影/ }).locator(".poster-flag.is-warn")).toHaveText("待处理");
   await expect(page.getByRole("region", { name: "已就绪" }).getByRole("link")).toHaveCount(1);
   await expect(page.getByRole("region", { name: "本次已补齐" }).getByRole("link", { name: /补齐的作品/ })).toHaveCount(1);
-  await expect(page.getByRole("region", { name: "等待播出" }).getByRole("link", { name: /没播完的作品/ })).toHaveCount(1);
+  await expect(page.getByRole("region", { name: "等待更新" }).getByRole("link", { name: /没播完的作品|等字幕组的作品/ })).toHaveCount(2);
 });
 
 test("同一季后面单独播出的一段还没开始收，不拦着已经收齐的算就绪", async ({ page }) => {

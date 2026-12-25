@@ -302,6 +302,27 @@ def test_filling_in_one_episode_leaves_the_rest_of_the_season_alone(tmp_path):
     assert state("retired")["stages"] == {"library": 2, "waiting": 2}
 
 
+def test_a_followed_show_counts_what_plex_has_and_what_is_not_out_yet():
+    # 元数据站并成一季、只订了后半季：Plex 里的前半季不缺，刚播出的在等字幕组发布。
+    c = collection({1: {}, 2: {}, 3: DONE, 4: {}, 5: {}, 6: {}}, lifecycle="tracking")
+    aired = ["2024-10-03", "2024-10-10", "2026-10-04", "2026-10-11", "2026-10-25", "2026-11-01"]
+    for target, day in zip(c["targets"], aired, strict=True):
+        target["date"] = day
+    by_id = {("tv", "tmdb:900001"): [{"kind": "tv", "rating_key": "1", "seasons": {"1": [1, 2, 3]}}]}
+
+    def state(day, **extra):
+        return readiness.describe({**c, **extra}, by_id=by_id, today=day)
+
+    airing = state(date(2026, 10, 25))
+    assert airing["stages"] == {"waiting": 3, "library": 2, "ready": 1}
+    assert (airing["ready"], airing["done"]) == (3, False)
+    # 播出当天到第 14 天都算在等发布；再往后多半是漏了，和其他缺的一样要人看。
+    assert (airing["unaired"], airing["unreleased"]) == (1, 2)
+    assert state(date(2026, 10, 26))["unreleased"] == 1
+    # 不在追更的片单不会自己等来发布。
+    assert "unreleased" not in state(date(2026, 10, 25), lifecycle="collecting")
+
+
 def test_done_means_everything_expected_is_in_the_library_and_reviewed():
     assert readiness.describe(collection({1: DONE, 2: DONE}))["done"] is True
     # A show still being followed is never "done", however far it has got.

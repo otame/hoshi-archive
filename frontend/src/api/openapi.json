@@ -10136,6 +10136,18 @@
             "description": "stages.waiting 里还没到播出日期的有几集",
             "title": "Unaired"
           },
+          "unreleased": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "追更中，stages.waiting 里播出不超过 14 天、可能还没有发布的有几集",
+            "title": "Unreleased"
+          },
           "watch": {
             "anyOf": [
               {
