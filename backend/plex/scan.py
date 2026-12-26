@@ -26,7 +26,6 @@ _scan_followups = (30.0, 150.0)
 # More folders than this in one section and a full section scan is cheaper.
 _scan_max_paths = 8
 _scan_lock = threading.Lock()
-_scan_pending: dict[tuple[str, str], dict] = {}
 
 
 _mounts_lock = threading.Lock()
@@ -134,6 +133,7 @@ def _refresh_section(session, base, section: str, path: str | None):
 def _scan_folders_detail(config, folders, mounts=()) -> tuple[bool, str, set[str]]:
     """Ask Plex to scan the given library folders now. Returns (ok, note, scanned_section_keys)."""
     base = config["plex_url"].rstrip("/")
+    scanned = set()
     try:
         with _session(config) as session:
             sections = [_section_summary(sec) for sec in _sections(session, base)]
@@ -142,8 +142,9 @@ def _scan_folders_detail(config, folders, mounts=()) -> tuple[bool, str, set[str
                 return False, "Plex 中没有可扫描的电影或剧集库", set()
             for section, path in targets:
                 _refresh_section(session, base, section, path)
+                scanned.add(section)
     except PlexError as exc:
-        return False, f"未能通知 Plex 扫描新文件：{exc}", set()
+        return False, f"未能通知 Plex 扫描新文件：{exc}", scanned
     names = {sec["key"]: sec["title"] for sec in sections}
     whole = sorted({names.get(key, key) for key, path in targets if path is None})
     partial = [path for _, path in targets if path]
@@ -153,7 +154,7 @@ def _scan_folders_detail(config, folders, mounts=()) -> tuple[bool, str, set[str
         parts.append(f"已请 Plex 扫描 {shown}" + (f" 等 {len(partial)} 个目录" if len(partial) > 3 else ""))
     if whole:
         parts.append(f"已请 Plex 扫描整个媒体库「{'」「'.join(whole)}」")
-    return True, "；".join(parts), {key for key, _ in targets}
+    return True, "；".join(parts), scanned
 
 
 def scan_folders(config, folders, mounts=()) -> tuple[bool, str]:
@@ -177,7 +178,7 @@ class _ScanCoordinator:
         self.first_queued: float | None = None
         self.scan_due: float | None = None
         self.followup_dues: list[float] = []
-        self.followup_sections: set[str] | None = None
+        self.followup_sections: set[str] = set()
         self.event = threading.Event()
         self.running = False
 
@@ -192,8 +193,6 @@ class _ScanCoordinator:
         # 滑动合并短时间内的连续入库，最多延后 3 倍防抖窗口，防止持续写入把扫描饿死。
         cap = self.first_queued + max(debounce * 3.0, debounce)
         self.scan_due = min(now + debounce, cap)
-        # 新目录将触发新一轮扫描，取消旧一轮尚未执行的跟进同步。
-        self.followup_dues.clear()
         self.event.set()
 
     def run(self):
@@ -219,51 +218,42 @@ class _ScanCoordinator:
 
             now = time.monotonic()
             folders = None
-            followup_sync = False
+            target_sections = None
             with _scan_lock:
-                if self.folders and self.scan_due is not None and now >= self.scan_due:
+                if self.followup_dues and now >= self.followup_dues[0]:
+                    self.followup_dues.pop(0)
+                    target_sections = self.followup_sections.copy()
+                    if not self.followup_dues:
+                        self.followup_sections.clear()
+                    config, activity = self.config, self.activity
+                elif self.folders and self.scan_due is not None and now >= self.scan_due:
                     folders = sorted(self.folders)
                     self.folders.clear()
                     self.scan_due = None
                     self.first_queued = None
-                    self.followup_dues.clear()
-                    config, activity = self.config, self.activity
-                elif self.followup_dues and now >= self.followup_dues[0]:
-                    self.followup_dues.pop(0)
-                    followup_sync = True
                     config, activity = self.config, self.activity
 
             if folders is not None:
                 mounts = known_mounts(self.root, config)
-                if scan_folders is _ORIG_SCAN_FOLDERS:
-                    ok, note, scanned_sections = _scan_folders_detail(config, folders, mounts)
-                else:
-                    ok, note = scan_folders(config, folders, mounts)
-                    scanned_sections = set()
+                ok, note, scanned_sections = _scan_folders_detail(config, folders, mounts)
                 if activity:
                     activity("plex_scan" if ok else "plex_scan_error", note)
-                if ok and _scan_followups:
+                if scanned_sections and _scan_followups:
                     with _scan_lock:
-                        # 若扫描期间又收到新目录，留待下一轮扫描后再排跟进同步。
-                        if not self.folders:
-                            t = time.monotonic()
-                            dues = []
-                            for delay in _scan_followups:
-                                t += max(0.0, float(delay))
-                                dues.append(t)
-                            self.followup_dues = dues
-                            self.followup_sections = scanned_sections or None
-            elif followup_sync:
-                with _scan_lock:
-                    target_sections = self.followup_sections
-                if target_sections and request_sync is _ORIG_REQUEST_SYNC:
-                    request_sync(self.root, config, activity, sections=target_sections)
-                else:
-                    request_sync(self.root, config, activity)
+                        # 只合并成功通知的库。保留已有的首次跟进期限，连续入库时也会及时同步。
+                        self.followup_sections.update(scanned_sections)
+                        t = time.monotonic()
+                        dues = []
+                        for delay in _scan_followups:
+                            t += max(0.0, float(delay))
+                            dues.append(t)
+                        if self.followup_dues:
+                            dues[0] = min(dues[0], self.followup_dues[0])
+                        self.followup_dues = dues
+            elif target_sections:
+                request_sync(self.root, config, activity, sections=target_sections)
 
 
-_ORIG_SCAN_FOLDERS = scan_folders
-_ORIG_REQUEST_SYNC = request_sync
 _scan_coordinators: dict[tuple[str, str], _ScanCoordinator] = {}
 
 

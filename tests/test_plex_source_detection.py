@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import threading
 from contextlib import closing, contextmanager
 from urllib.parse import parse_qs, urlsplit
 
@@ -92,6 +93,58 @@ def rich_plex_server():
 
     with serve_http(Handler) as base:
         yield base, state
+
+
+def _sync_plex(root, config, sections=None):
+    done = threading.Event()
+    plex.sync.request_sync(root, config, lambda *_: done.set(), sections=sections)
+    assert done.wait(5)
+    status, works = plex.snapshot(root, config, with_works=True, cached_only=True)
+    assert status["state"] == "ready"
+    return works
+
+
+@pytest.mark.integration
+def test_partial_sync_rechecks_season_folder_evidence_across_sections(tmp_path):
+    with rich_plex_server() as (base, state):
+        cfg = {"plex_url": base, "plex_token": state["auth"]}
+        state["sections"][1].update(type="show", title="续作")
+        state["shows"]["2"] = [{**state["shows"]["1"][0], "ratingKey": "200"}]
+        part = {
+            "exists": 1, "container": "mp4", "file": "/media/TV Shows/[VCB-Studio] 星轨/S01/E01.mp4",
+            "Stream": [{"streamType": 1, "codec": "h264"}, {"streamType": 2, "codec": "aac"}],
+        }
+        state["episodes"]["1"] = [{
+            "ratingKey": "101", "grandparentRatingKey": "100", "parentIndex": 1, "index": 1,
+            "Media": [{"container": "mp4", "audioCodec": "aac", "Part": [part]}],
+        }]
+        first, = _sync_plex(tmp_path, cfg)
+        assert first["season_tiers"]["1"]["1"] == "bd"
+
+        # 同一 TMDB 剧在另一个库里多了一季，第一季的剧名目录不能再作为 BD 证据。
+        state["episodes"]["2"] = [{
+            "ratingKey": "201", "grandparentRatingKey": "200", "parentIndex": 2, "index": 1,
+            "Media": [{"Part": [{"exists": 1, "file": "/media/Movies/星轨/S02/E01.mkv"}]}],
+        }]
+        updated = _sync_plex(tmp_path, cfg, {"2"})
+        assert next(w for w in updated if w["section_key"] == "1")["season_tiers"]["1"]["1"] == "web"
+        refreshed = _sync_plex(tmp_path, cfg, {"1"})
+        assert next(w for w in refreshed if w["section_key"] == "1")["season_tiers"]["1"]["1"] == "web"
+
+
+@pytest.mark.integration
+def test_partial_sync_drops_removed_section_and_its_watch_state(tmp_path):
+    with rich_plex_server() as (base, state):
+        cfg = {"plex_url": base, "plex_token": state["auth"]}
+        state["movies"]["2"] = [{
+            "ratingKey": "300", "title": "旧电影", "viewCount": 1,
+            "Media": [{"Part": [{"exists": 1, "file": "/media/Movies/Film.mkv"}]}],
+        }]
+        assert len(_sync_plex(tmp_path, cfg)) == 1
+        assert plex.watch_index(tmp_path, cfg)["300"]["movie"]["watched"]
+        state["sections"].pop()
+        assert _sync_plex(tmp_path, cfg, {"1"}) == []
+        assert plex.watch_index(tmp_path, cfg) == {}
 
 
 def test_enhanced_group_and_encode_signature_classification():

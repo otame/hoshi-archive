@@ -397,6 +397,36 @@ def _finish_shows(shows: dict[str, dict]) -> tuple[list[dict], int]:
     return kept, episodes
 
 
+@dataclass
+class _PartialRefresh:
+    """刷新所依赖的完整快照。需要补读全库时清空 keys，写入时也按全量处理。"""
+
+    keys: set[str]
+    sections: list[dict]
+    works: list[dict]
+    attempted: float
+
+    def include_cached_seasons(self, fresh: dict[str, set[str]]) -> bool:
+        """为片源分级补上其他库的季。若其他库的单季/多季判定也变了，必须重读那些库。"""
+        previous: dict[str, set[str]] = defaultdict(set)
+        retained: dict[str, set[str]] = defaultdict(set)
+        for work in self.works:
+            if work["kind"] != "tv":
+                continue
+            for gid in work["ids"]:
+                previous[gid].update(work["seasons"])
+                if work["section_key"] not in self.keys:
+                    retained[gid].update(work["seasons"])
+        if any(
+            (len(previous[gid]) > 1) != (len(seasons | fresh.get(gid, set())) > 1)
+            for gid, seasons in retained.items()
+        ):
+            return False
+        for gid, seasons in retained.items():
+            fresh[gid].update(seasons)
+        return True
+
+
 def _read_library_full(
     config,
     *,
@@ -404,7 +434,7 @@ def _read_library_full(
     fallback_cache: dict[str, tuple[str, str]] | None = None,
     stale_sigs: set[str] | None = None,
     watch: list | None = None,
-    only_sections: set[str] | None = None,
+    partial: _PartialRefresh | None = None,
 ):
     base = config["plex_url"].rstrip("/")
     base_roots = known_media_roots(config)
@@ -420,12 +450,9 @@ def _read_library_full(
         sections = _sections(session, base)
         section_summaries = [_section_summary(sec) for sec in sections]
         available_keys = {sec["key"] for sec in section_summaries}
-        # 仅当目标媒体库均仍存在时才走局部同步，否则自动回退全库同步。
-        target_keys = (
-            set(only_sections)
-            if only_sections and set(only_sections) <= available_keys
-            else None
-        )
+        # 其他库也可能新增、删除、改名或搬家。发生变化时不能拼接旧快照。
+        if partial and (partial.sections != section_summaries or not partial.keys < available_keys):
+            partial.keys.clear()
         # One batch spans every section and both passes, so leftover movies ride with TV episodes.
         batch = _MetadataBatch(session, base, classifier)
 
@@ -433,12 +460,11 @@ def _read_library_full(
         # knows cross-library season counts for the same external ID.
         tv_sections: list[_TvSection] = []
         global_show_seasons: dict[str, set[str]] = defaultdict(set)
-        for section, sec_info in zip(sections, section_summaries):
-            if target_keys is not None and sec_info["key"] not in target_keys:
-                continue
+
+        def read_section(section, sec_info):
             sec_roots = [*base_roots, *sec_info["locations"]]
             if section["type"] == "movie":
-                works += _read_movies(
+                movies = _read_movies(
                     session,
                     base,
                     section["key"],
@@ -448,12 +474,24 @@ def _read_library_full(
                     batch=batch,
                     watch=watch,
                 )
+                works.extend(movies)
             else:
                 shows = _read_show_headers(session, base, section["key"], sec_info)
                 listed = _read_show_episodes(
                     session, base, section["key"], shows, global_show_seasons, watch
                 )
                 tv_sections.append(_TvSection(sec_roots, shows, listed))
+
+        deferred = []
+        for section, sec_info in zip(sections, section_summaries, strict=True):
+            if partial and partial.keys and sec_info["key"] not in partial.keys:
+                deferred.append((section, sec_info))
+            else:
+                read_section(section, sec_info)
+        if partial and deferred and tv_sections and not partial.include_cached_seasons(global_show_seasons):
+            partial.keys.clear()
+            for section, sec_info in deferred:
+                read_section(section, sec_info)
 
         # Second pass: classify buffered TV episodes; a section's shows are final once its batch is flushed.
         for tv in tv_sections:
