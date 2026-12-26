@@ -44,7 +44,10 @@ def disk(tmp_path, monkeypatch):
         return {"code": 200, "data": data}
 
     monkeypatch.setattr(openlist, "_request", request)
-    monkeypatch.setattr(openlist, "stream", lambda url, *a, **kw: [list(files.values())[int(url[-1])]])
+    def stream(url, offset, size, **kwargs):
+        yield list(files.values())[int(url[-1])][offset:]
+
+    monkeypatch.setattr(openlist, "stream", stream)
     with TestClient(app) as client:
         yield client, "/api/collections/" + c["id"] + "/baidu", app.state.baidu_worker, c, files
 
@@ -126,14 +129,16 @@ def test_only_confirmed_public_hash_is_submitted(monkeypatch):
 
 def test_interrupted_pack_recovers_without_publishing_partial_files(disk, monkeypatch):
     client, route, worker, c, _ = disk
-    calls = []
+    offsets = []
     real = openlist.stream
 
-    def interrupted(url, *args, **kwargs):
-        calls.append(url)
-        if len(calls) == 2:
+    def interrupted(url, offset, size, **kwargs):
+        offsets.append(offset)
+        if len(offsets) == 2:
+            # 没有修改时间的字幕在重试前被同名等长替换。不能续用旧文件开头。
+            yield b"old"
             raise OSError("interrupted")
-        return real(url, *args, **kwargs)
+        yield from real(url, offset, size, **kwargs)
 
     monkeypatch.setattr(openlist, "stream", interrupted)
     assert client.post(route, json={"path": "Show"}).is_success
@@ -143,8 +148,11 @@ def test_interrupted_pack_recovers_without_publishing_partial_files(disk, monkey
     saved = next(baidu_jobs.jobs(lib.folder))
     baidu_jobs.save(lib.folder, {**saved, "due": 0})
     baidu_jobs.BaiduWorker(lib)._step()
-    assert len(service.load_assets(lib.folder, lib.config(), c)["assets"]) == 2
-    assert len(calls) == 3
+    assets = service.load_assets(lib.folder, lib.config(), c)["assets"]
+    assert len(assets) == 2
+    assert offsets == [0, 0, 0]
+    assert {Path(a["path"]).name: Path(a["path"]).read_bytes() for a in assets} == FILES
+    assert not list(Path(lib.config()["download_root"]).rglob("*.part"))
 
 
 def test_stop_during_download_preserves_unrelated_file(disk, monkeypatch, tmp_path):
@@ -164,6 +172,7 @@ def test_stop_during_download_preserves_unrelated_file(disk, monkeypatch, tmp_pa
     worker._step()
     assert list(directory.iterdir()) == [foreign]
     assert foreign.read_bytes() == b"keep"
+    assert not list(tmp_path.rglob("*.part"))
     assert not client.get(route).json()["jobs"][0]["active"]
 
 
@@ -288,8 +297,23 @@ def test_managed_mount_shows_dependency_on_115_without_accepting_edits(disk, mon
     assert client.get(endpoint).json()["uses_115"]
 
 
+def _remote_version(monkeypatch):
+    version = {"modified": "2026-01-01T00:00:00Z"}
+    query = baidu.Disk.query
+
+    def versioned(self, route, path, **kwargs):
+        data = query(self, route, path, **kwargs)
+        for row in data.get("content", [data]):
+            row.update(version)
+        return data
+
+    monkeypatch.setattr(baidu.Disk, "query", versioned)
+    return version
+
+
 def test_interrupted_baidu_file_resumes_from_part_offset(disk, monkeypatch):
     client, route, worker, c, files = disk
+    _remote_version(monkeypatch)
     files.clear()
     payload = VIDEO
     files["Show S01E01.mkv"] = payload
@@ -315,3 +339,67 @@ def test_interrupted_baidu_file_resumes_from_part_offset(disk, monkeypatch):
     assets = service.load_assets(lib.folder, lib.config(), c)["assets"]
     assert len(assets) == 1 and Path(assets[0]["path"]).read_bytes() == payload
     assert not list(Path(lib.config()["download_root"]).rglob("*.part"))
+
+
+def test_baidu_rechecks_remote_version_before_publishing(disk, monkeypatch, tmp_path):
+    client, route, worker, _, files = disk
+    files.pop("Show S01E01.chs.srt")
+    version = _remote_version(monkeypatch)
+
+    def changed(*args, **kwargs):
+        yield VIDEO
+        version["modified"] = "2026-01-02T00:00:00Z"
+
+    monkeypatch.setattr(openlist, "stream", changed)
+    assert client.post(route, json={"path": "Show"}).is_success
+    worker._step()
+    assert "云端文件发生变化" in client.get(route).text
+    assert not list(tmp_path.rglob("*.part"))
+    assert not list((tmp_path / "download").rglob("*.mkv"))
+
+
+def test_stop_after_baidu_interruption_discards_only_owned_partial(disk, monkeypatch, tmp_path):
+    client, route, worker, *_ = disk
+    _remote_version(monkeypatch)
+
+    def interrupted(*args, **kwargs):
+        yield VIDEO[:64]
+        raise OSError("connection lost")
+
+    monkeypatch.setattr(openlist, "stream", interrupted)
+    job = client.post(route, json={"path": "Show"}).json()
+    worker._step()
+    part = next(tmp_path.rglob("*.part"))
+    other = part.with_name("other.part")
+    other.write_bytes(b"keep")
+    assert client.delete(route + "/" + job["id"]).is_success
+    assert not part.exists()
+    assert other.read_bytes() == b"keep"
+
+
+def test_baidu_never_adopts_or_removes_replaced_partial(disk, monkeypatch, tmp_path):
+    client, route, worker, c, files = disk
+    _remote_version(monkeypatch)
+    files.pop("Show S01E01.chs.srt")
+    offsets = []
+
+    def interrupted(url, offset, size, **kwargs):
+        offsets.append(offset)
+        if len(offsets) == 1:
+            yield VIDEO[:64]
+            raise OSError("connection lost")
+        yield VIDEO[offset:]
+
+    monkeypatch.setattr(openlist, "stream", interrupted)
+    assert client.post(route, json={"path": "Show"}).is_success
+    worker._step()
+    part = next(tmp_path.rglob("*.part"))
+    part.rename(part.with_suffix(".backup"))
+    part.write_bytes(b"unrelated")
+    saved = next(baidu_jobs.jobs(worker.lib.folder))
+    baidu_jobs.save(worker.lib.folder, {**saved, "due": 0})
+    worker._step()
+    assert part.read_bytes() == b"unrelated"
+    assert offsets == [0, 0]
+    assets = service.load_assets(worker.lib.folder, worker.lib.config(), c)["assets"]
+    assert Path(assets[0]["path"]).read_bytes() == VIDEO
