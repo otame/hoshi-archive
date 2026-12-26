@@ -412,6 +412,8 @@ def _run(data_dir, config, cid, moves, new_root):
     copied = 0
     moved_map = {}
     for old, new, signature in moves:
+        # done 只表示单文件台账已提交。中断后需用完整日志重放最后的批量凭据更新。
+        moved_map[str(old)] = str(new)
         with database(data_dir) as db:
             row = db.execute(f"SELECT done FROM {JOURNAL} WHERE old=?", (str(old),)).fetchone()
         if row and row["done"]:
@@ -422,7 +424,6 @@ def _run(data_dir, config, cid, moves, new_root):
             db.execute("BEGIN IMMEDIATE")
             _rewrite_ledger(db, cid, old, new, signature, current, relocate_proofs=False)
             db.execute(f"UPDATE {JOURNAL} SET done=1 WHERE old=?", (str(old),))
-        moved_map[str(old)] = str(new)
     if moved_map:
         with database(data_dir) as db:
             db.execute("BEGIN IMMEDIATE")

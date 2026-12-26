@@ -21,7 +21,7 @@ from tracking_fixtures import (
 from backend import selection
 from backend.clock import ManualClock
 from backend.library import Library
-from backend.media import relocation
+from backend.media import relocation, retirement
 from backend.media.publish import _path_key
 from backend.media.subtitles import database
 from backend.tracking import season_end, service
@@ -339,6 +339,12 @@ def test_moving_to_another_disk_copies_and_verifies(tmp_path, monkeypatch):
 def test_an_interrupted_move_is_finished_before_the_collection_is_processed(tmp_path, monkeypatch):
     client, library, clock = _app(tmp_path)
     cid = _finished_show(client, library)
+    videos = _videos(tmp_path / "Bangumi")
+    proof = {
+        "outputs": {str(p): relocation.stamp(p) for p in videos},
+        "destinations": {"source": [str(p) for p in videos]},
+    }
+    retirement._receipt(library.folder, cid, "source-proof:t", proof, "done")
     settle = relocation._settle
     calls = []
 
@@ -361,6 +367,9 @@ def test_an_interrupted_move_is_finished_before_the_collection_is_processed(tmp_
     tv = Path(library.config()["tv_root"])
     assert len(_videos(tv)) == 6 and not _videos(tmp_path / "Bangumi")
     assert relocation.pending(library.folder, cid) is None
+    moved = retirement._stored(library.folder, cid, "source-proof:t")
+    assert set(moved["outputs"]) == {str(p) for p in _videos(tv)}
+    assert moved["destinations"]["source"] == [str(p) for p in _videos(tv)]
     assert library.collection(cid)["library_root"] == library.config()["tv_root"]
     report = library.collection(cid)["report"]
     assert all(r["published"] for r in report["rows"]) and not report.get("issues")
