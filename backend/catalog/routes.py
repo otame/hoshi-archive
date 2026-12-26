@@ -113,11 +113,13 @@ def episodes(
     extra_groups = None
     effective_order = order
     if order == "preferred":
-        extra_groups = (
-            _call(episode_groups, config, provider, kind, source_id)
-            if provider == "tmdb" and kind == "tv"
-            else []
-        )
+        extra_groups = []
+        if provider == "tmdb" and kind == "tv":
+            try:
+                extra_groups = episode_groups(config, provider, kind, source_id)
+            except (CatalogError, KeyError, TypeError, sqlite3.Error):
+                # 默认集序可以退回播出顺序。显式指定的剧集组仍需按原集号读取。
+                log.debug("暂时无法读取剧集组，使用播出集序", exc_info=True)
         effective_order = _preferred_order(lib_obj, provider, kind, source_id, extra_groups)
     t_groups = time.perf_counter()
     work = _call(get_work, config, provider, kind, source_id)

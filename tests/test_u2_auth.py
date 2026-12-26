@@ -65,6 +65,8 @@ def u2_server(monkeypatch, tmp_path):
         def do_POST(self):
             assert self.path == "/takelogin.php"
             assert self.headers["Cookie"] == "PHPSESSID=test-challenge"
+            if self.headers.get("Content-Type") != "application/x-www-form-urlencoded":
+                return self.send_error(415)
             body = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
             posts.append(body)
             if body["captcha"] == ["ABCD"]:
