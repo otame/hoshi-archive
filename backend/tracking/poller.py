@@ -496,32 +496,36 @@ class RssPoller(BackgroundService):
             poll = poll._replace(collection=self.library.collection(poll.collection_id))
         pending_items = []
         wake_status = None
-        for (feed_copy, item), decision in zip(collected, decisions, strict=False):
-            verdict = decision["verdict"]
-            reason = decision["reason"]
-            transfer_id = None
-            if verdict in rule_mod.SUBMIT_VERDICTS:
+        try:
+            for (feed_copy, item), decision in zip(collected, decisions, strict=False):
+                verdict = decision["verdict"]
+                reason = decision["reason"]
+                if verdict not in rule_mod.SUBMIT_VERDICTS:
+                    tally.skipped += 1
+                    pending_items.append((item, decision, verdict, reason, None))
+                    continue
                 try:
                     transfer = self._submit_episode(
                         poll.collection, poll.sub, feed_copy, item, decision, poll.config
                     )
-                    transfer_id = transfer["id"]
-                    tally.count_submit(verdict, poll.now)
-                    _note_submission(inputs, item, decision, transfer)
-                    self._announce_hit(poll.collection_id, verdict, decision, item)
-                    if wake_status != "ready":
-                        wake_status = transfer.get("status")
                 except TransferError as exc:
-                    verdict = "submit_error"
                     reason = mask_feed_url(exc.message)
                     tally.errors.append(reason)
-            else:
-                tally.skipped += 1
-            pending_items.append((item, decision, verdict, reason, transfer_id))
-        if pending_items:
-            self._record_feed_items_batch(poll, pending_items)
-        if tally.total_submitted > 0 and self.mode != "demo":
-            self.library.wake_transfer(poll.collection_id, wake_status)
+                    pending_items.append((item, decision, "submit_error", reason, None))
+                    continue
+                # 下载意图已在独立的传输库提交。下一集若中断，重试时它会被判为在途，
+                # 必须在继续之前记住这次命中及其主备来源。
+                tally.count_submit(verdict, poll.now)
+                if wake_status not in {"ready", "waiting_files"}:
+                    wake_status = transfer.get("status")
+                self._record_feed_item(poll, item, decision, verdict, reason, transfer["id"])
+                _note_submission(inputs, item, decision, transfer)
+                self._announce_hit(poll.collection_id, verdict, decision, item)
+            if pending_items:
+                self._record_feed_items_batch(poll, pending_items)
+        finally:
+            if tally.total_submitted > 0 and self.mode != "demo":
+                self.library.wake_transfer(poll.collection_id, wake_status)
         return tally
 
     def _drop_replaced_downloads(self, poll: _PollRound, inputs: _RuleInputs | None) -> None:

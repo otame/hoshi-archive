@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import threading
 import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -438,6 +439,69 @@ def test_direct_resume_verify_publish_and_cleanup_without_qb(setup, tmp_path, mo
     assert next((tmp_path / "tv").rglob("*.mkv")).read_bytes() == VIDEO
     assert [f.name for f in directory.iterdir()] == ["unrelated"]
     assert not part.parent.exists()
+
+
+def test_direct_jobs_share_two_streams_and_keep_identical_files_separate(setup, monkeypatch):
+    lib, c, *_ = setup
+    other = service.submit(lib.folder, lib.config(), c, {
+        **BODY, "downloader": "115", "magnet": MAGNET.replace(HASH, "cd" * 20)
+    })
+    tids = [direct(lib, c), other["id"]]
+    files = [
+        {"name": f"{i}.mkv", "size": len(VIDEO), "sha1": hashlib.sha1(VIDEO).hexdigest()}
+        for i in (1, 2)
+    ]
+    folders = {}
+    for tid in tids:
+        cloud_jobs.update(lib.folder, tid, phase="sync", manifest=json.dumps(files), total=2 * len(VIDEO))
+        folders[cloud_jobs.job_for(lib.folder, tid)["folder"]] = tid
+
+    started = threading.Event()
+    release = threading.Event()
+    overlap = threading.Event()
+    active = set()
+    lock = threading.Lock()
+
+    # 观察第二个文件开流时库里已有的回执，避免只检查最终文件、漏掉过期清单覆盖。
+    committed = {}
+
+    def stream(request, *args, **kwargs):
+        folder, name = request
+        if name == "2.mkv":
+            job = cloud_jobs.job_for(lib.folder, folders[folder])
+            committed[folder] = [f["name"] for f in json.loads(job["manifest"]) if f.get("stamp")]
+        with lock:
+            if folder in active or len(active) >= 2:
+                overlap.set()
+            active.add(folder)
+            if len(active) == 2:
+                started.set()
+        assert release.wait(5)
+        yield VIDEO
+        with lock:
+            active.discard(folder)
+
+    monkeypatch.setattr(openlist.Client, "download_url", lambda self, folder, item: (folder, item["name"]))
+    monkeypatch.setattr(openlist, "stream", stream)
+    worker = CloudWorker(lib)
+    worker.start()
+    try:
+        assert started.wait(5)
+        assert not overlap.wait(0.2)
+        release.set()
+        deadline = time.monotonic() + 5
+        for tid in tids:
+            while (job := cloud_jobs.job_for(lib.folder, tid))["phase"] != "ready":
+                assert time.monotonic() < deadline, job
+                time.sleep(0.01)
+            directory, completed = cloud_jobs.direct_files(job, lib.config())
+            assert len(completed) == 2 and job["done"] == job["total"] == 2 * len(VIDEO)
+            assert [(directory / f["name"]).read_bytes() for f in files] == [VIDEO, VIDEO]
+        assert not overlap.is_set()
+        assert committed == {folder: ["1.mkv"] for folder in folders}
+    finally:
+        release.set()
+        worker.close()
 
 
 def test_worker_reclaims_only_completed_boost_staging(setup):

@@ -2,6 +2,7 @@
 
 import errno
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -530,7 +531,15 @@ def test_old_version_keeps_its_place_while_the_new_copy_is_made(lib, monkeypatch
 
     # 等待、出错和复制期间，同名的旧正片和它的字幕都留在原处。
     copy = publish.copy_to_staging
-    monkeypatch.setattr(publish, "copy_to_staging", lambda src, tmp: copy(src, tmp) or tmp.write_bytes(b"xx"))
+
+    def damaged_copy(src, tmp):
+        copy(src, tmp)
+        st = tmp.stat()
+        tmp.write_bytes(b"xx")
+        # 文件系统的时间精度可能不足以区分连续两次等长写入。
+        os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+    monkeypatch.setattr(publish, "copy_to_staging", damaged_copy)
     first = publish_once()["staging"]
     assert first[0] == "S01E01" and first[1].startswith("extra:")
     assert {p: p.read_bytes() for p in dest.parent.iterdir()} == old_files

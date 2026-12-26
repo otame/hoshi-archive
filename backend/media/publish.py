@@ -144,7 +144,24 @@ def remember_copy(src, copy):
     _remember(_clones, _identity(copy), _identity(src))
 
 
-def same_content(src, dest):
+def _same_samples(src, dest, size):
+    # 同一时间刻度内的等长改写不会改变文件身份。暂存副本首次交付时再核对
+    # 开头、中间和结尾，每端最多读取 12 KiB，避免对大文件做第二次全量读取。
+    block = 4096
+    with src.open("rb", buffering=0) as source, dest.open("rb", buffering=0) as copy:
+        if size <= 3 * block:
+            data = source.read(size)
+            return len(data) == size and data == copy.read(size)
+        for offset in (0, (size - block) // 2, size - block):
+            source.seek(offset)
+            copy.seek(offset)
+            data = source.read(block)
+            if len(data) != block or data != copy.read(block):
+                return False
+    return True
+
+
+def same_content(src, dest, *, staged=False):
     try:
         if not dest.is_file() or dest.is_symlink():
             return False
@@ -154,7 +171,7 @@ def same_content(src, dest):
         if ours[3] != theirs[3]:
             return False
         if _known_same(ours, theirs):
-            return True
+            return not staged or _same_samples(src, dest, ours[3])
         return _digest(src) == _digest(dest)
     except FileNotFoundError:
         return False
@@ -514,7 +531,7 @@ def _publish_copy(data_dir, config, root, src, dst, expected):
                 if not same_content(src, tmp):
                     tmp.unlink(missing_ok=True)
                     copy_to_staging(src, tmp)
-                if not same_content(src, tmp):
+                if not same_content(src, tmp, staged=True):
                     raise MediaError("COPY_VERIFY", "复制后校验失败")
             with database(data_dir) as db:
                 # Keep the final check and the rename serialized between collections.
@@ -657,7 +674,7 @@ def _replace_owned_subtitle(data_dir, config, root, src, dst, expected, mode, ap
             linked = mode != "copy" and _link(src, tmp, mode)
             if not linked:
                 copy_to_staging(src, tmp)
-            if not same_content(src, tmp):
+            if not same_content(src, tmp, staged=True):
                 raise MediaError("COPY_VERIFY", "复制后校验失败")
             with database(data_dir) as db:
                 db.execute("BEGIN IMMEDIATE")

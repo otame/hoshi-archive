@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from ..settings_ui import settings_metadata, settings_path
 from .client import PlexError, _machine, _server_id
 from .paths import canonical_path
-from .reading import _read_library_full
+from .reading import _PartialRefresh, _read_library_full
 from .store import _meta_get, _meta_set, database
 from .watch import _watch_changed
 
@@ -82,25 +82,26 @@ def _load_stream_caches(
     return strict, fallback, stale_sigs
 
 
-def _load_existing_snapshot(root, server, cfg_hash) -> tuple[list[dict] | None, str]:
+def _load_existing_snapshot(root, server, request: _SyncRequest) -> tuple[_PartialRefresh | None, str]:
     """读取当前可用的已有作品快照和缓存的 machineIdentifier。"""
     try:
         with database(root) as conn:
             machine = _meta_get(conn, "machine:" + server)
+            if not request.sections:
+                return None, machine
             row = conn.execute(
-                "SELECT updated, error, works, schema_version, config_hash FROM library WHERE server=?",
-                (server,),
+                """SELECT attempted, sections, works FROM library
+                   WHERE server=? AND updated>0 AND error='' AND schema_version=?
+                     AND config_hash=? AND attempted>?""",
+                (server, PLEX_SCHEMA_VERSION, request.cfg_hash, time.time() - _interval),
             ).fetchone()
-            if (
-                row
-                and row["updated"]
-                and not row["error"]
-                and int(row["schema_version"] or 0) == PLEX_SCHEMA_VERSION
-                and str(row["config_hash"] or "") == cfg_hash
-            ):
+            if row:
                 works = json.loads(row["works"])
-                if isinstance(works, list):
-                    return works, machine
+                sections = json.loads(row["sections"])
+                if isinstance(works, list) and isinstance(sections, list):
+                    return _PartialRefresh(
+                        set(request.sections), sections, works, row["attempted"]
+                    ), machine
             return None, machine
     except (sqlite3.Error, ValueError, TypeError):
         return None, ""
@@ -198,12 +199,7 @@ def _sync(root, server, request):
     failure = ""
     try:
         strict_cache, fallback_cache, stale_sigs = _load_stream_caches(root, server)
-        existing_works, cached_machine = _load_existing_snapshot(root, server, request.cfg_hash)
-        partial_sections = (
-            set(request.sections)
-            if request.sections and existing_works is not None
-            else None
-        )
+        partial, cached_machine = _load_existing_snapshot(root, server, request)
         watch: list = []
         works, counts, sections, cache_writes = _read_library_full(
             config,
@@ -211,21 +207,21 @@ def _sync(root, server, request):
             fallback_cache=fallback_cache,
             stale_sigs=stale_sigs,
             watch=watch,
-            only_sections=partial_sections,
+            partial=partial,
         )
-        available_keys = {sec["key"] for sec in sections}
-        used_partial = bool(partial_sections and partial_sections <= available_keys)
+        if partial and not partial.keys:
+            partial = None
         scope_keys: set[str] | None = None
-        if used_partial and existing_works is not None:
+        if partial:
             scope_keys = {
                 str(w.get("rating_key") or "")
-                for w in existing_works
-                if str(w.get("section_key") or "") in partial_sections and w.get("rating_key")
+                for w in partial.works
+                if str(w.get("section_key") or "") in partial.keys and w.get("rating_key")
             }
             kept = [
                 w
-                for w in existing_works
-                if str(w.get("section_key") or "") not in partial_sections
+                for w in partial.works
+                if str(w.get("section_key") or "") not in partial.keys
             ]
             works = kept + works
             episodes = sum(
@@ -248,7 +244,8 @@ def _sync(root, server, request):
                 (
                     server,
                     now,
-                    now,
+                    # updated 标识快照版本，attempted 用于全库刷新和失败重试计时。
+                    partial.attempted if partial else now,
                     json.dumps(counts),
                     json.dumps(works, ensure_ascii=False),
                     json.dumps(sections, ensure_ascii=False),
@@ -262,7 +259,7 @@ def _sync(root, server, request):
                        VALUES(?,?,?,?,?)""",
                     [(server, sig, t, r, now) for sig, (t, r) in cache_writes.items()],
                 )
-            if not used_partial:
+            if not partial:
                 # Prune stream_cache entries older than 30 days for this server.
                 conn.execute(
                     "DELETE FROM stream_cache WHERE server=? AND updated < ?",

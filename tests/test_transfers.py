@@ -256,6 +256,8 @@ def qb_http(tmp_path):
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             if self.path.endswith("/auth/login"):
+                if self.headers.get("Content-Type") != "application/x-www-form-urlencoded":
+                    return self.answer(b"", code=415)
                 state["logins"] = state.get("logins", 0) + 1
                 reply = state.get("login_reply", b"Ok.")
                 if reply != b"Fails.":

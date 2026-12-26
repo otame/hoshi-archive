@@ -220,13 +220,13 @@ def _references(path, signature):
             del linked[saved_linked:]
             del editions[saved_editions:]
 
-        # 无有效 SeekHead：回退到原始顺序扫描，跳过片头已扫过的 Info/Chapters 偏移。
+        # 从第一个 Cluster 顺扫，片头结果仍在。通过无效索引读到的片尾结果已撤销，
+        # 即使其偏移记在 visited_targets 中也需要重读。
         stream.seek(first_cluster_pos)
         while stream.tell() < seg_end:
             if not remaining:
                 raise MediaError("PROBE_FAILED", "MKV 元数据超过核验上限")
             remaining -= 1
-            pos = stream.tell()
             element = _vint(stream, True)
             length = _vint(stream)
             if element == _CLUSTER and length is None:
@@ -234,8 +234,7 @@ def _references(path, signature):
             limit = seg_end if length is None else stream.tell() + length
             if limit > seg_end:
                 raise ValueError
-            if element in (_INFO, _CHAPTERS) and pos not in visited_targets:
-                visited_targets.add(pos)
+            if element in (_INFO, _CHAPTERS):
                 scan_subtree(stream, limit, 2)
             stream.seek(limit)
 

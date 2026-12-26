@@ -491,7 +491,7 @@ def test_specials_under_group_without_s00_adopt_and_verify_without_switching_ord
     assert not _plex_ordering_compatible({"show_ordering": "tmdb_" + WHOLE.removeprefix("group:")}, "tmdb", "aired", season=1)
 
 
-def test_preferred_order_resolves_in_single_episodes_call_with_server_timing(tmp_path):
+def test_preferred_order_resolves_in_single_episodes_call_with_server_timing(tmp_path, monkeypatch):
     client = TestClient(create_app(tmp_path, "demo", start_worker=False))
     # 尚未创建片单时，order=preferred 解析为 aired，并随集表返回剧集组与 Server-Timing。
     initial = client.get(EPISODES, params={"order": "preferred"})
@@ -505,6 +505,20 @@ def test_preferred_order_resolves_in_single_episodes_call_with_server_timing(tmp
     ref = {"provider": "tmdb", "kind": "tv", "source_id": "900001"}
     created = client.post("/api/collections", json={"work_ref": ref, "order": SPLIT, "keys": keys(2, 1, 6)})
     assert created.status_code == 200
+
+    # 剧集组服务故障时仍能按播出顺序打开作品，恢复后继续沿用这张片单的集序。
+    def unavailable(*args):
+        raise CatalogError("剧集组暂不可用", 502)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("backend.catalog.routes.episode_groups", unavailable)
+        assert client.get("/api/works/tmdb/tv/900001/episode-groups").status_code == 502
+        response = client.get(EPISODES, params={"order": "preferred"})
+        assert response.status_code == 200
+        fallback = response.json()
+        assert fallback["order"] == fallback["preferred_order"] == "aired"
+        assert fallback["items"] == body["items"] and fallback["episode_groups"] == []
+
     resolved = client.get(EPISODES, params={"order": "preferred"}).json()
     assert resolved["order"] == SPLIT and resolved["preferred_order"] == SPLIT
     assert resolved["episode_group"]["name"] == "分段放送"

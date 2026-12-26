@@ -471,6 +471,34 @@ def test_interrupted_poll_retries_unprocessed_items_with_previous_validators(env
     assert len(transfer_service.list_transfers(library.folder, library.config(), cid)) == 2
 
 
+def test_interrupted_submission_keeps_first_hit_and_retries_only_the_rest(env, monkeypatch):
+    app, client, library = env
+    cid = _subscribe(client)["collection"]["id"]
+    poller = app.state.rss_poller
+    submit = poller._submit_episode
+    accepted = []
+
+    def interrupt_second(*args):
+        if accepted:
+            raise RuntimeError("第二集提交中断")
+        transfer = submit(*args)
+        accepted.append(transfer["id"])
+        return transfer
+
+    with monkeypatch.context() as patch:
+        patch.setattr(poller, "_submit_episode", interrupt_second)
+        assert poller.poll_subscription(cid)["status"] == "error"
+    assert [r["transfer_id"] for r in _feed_items(library) if r["verdict"] == "submit"] == accepted
+    assert not _sub_row(library, cid)["feeds"][0]["etag"]
+
+    recovered = poller.poll_subscription(cid)
+    assert recovered["status"] == "active" and recovered["submitted"] == 1
+    transfers = transfer_service.list_transfers(library.folder, library.config(), cid)
+    hits = [r for r in _feed_items(library) if r["verdict"] == "submit"]
+    assert len(hits) == len(transfers) == 2
+    assert {r["transfer_id"] for r in hits} == {t["id"] for t in transfers}
+
+
 def test_unexpected_error_before_fetch_keeps_all_stored_feeds(env, monkeypatch):
     app, client, library = env
     cid = _subscribe(client, feeds=(FEED_A, FEED_B))["collection"]["id"]

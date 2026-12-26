@@ -160,10 +160,13 @@ class Disk(openlist.Client):
                     yield item, row["size"], row["modified"]
 
     def fetch(self, path, size, modified, output, active, *, offset=0):
-        data = self.query("get", path)
-        if data["is_dir"] or int(data["size"]) != size or data.get("modified") != modified:
-            fail("云端文件发生变化，请稍后重试")
-        url = data.get("raw_url")
+        def check():
+            data = self.query("get", path)
+            if data["is_dir"] or int(data["size"]) != size or data.get("modified") != modified:
+                fail("云端文件发生变化，请稍后重试")
+            return data
+
+        url = check().get("raw_url")
         if not url or size <= 0:
             fail("无法获取百度网盘下载地址或文件为空")
         total = max(0, int(offset))
@@ -181,6 +184,7 @@ class Disk(openlist.Client):
             output.write(chunk)
         if total != size:
             fail("文件未下载完整")
+        check()
 
 
 def forum_share(address, config):

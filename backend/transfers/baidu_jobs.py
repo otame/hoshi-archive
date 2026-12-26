@@ -5,12 +5,16 @@ import hashlib
 import json
 import os
 import secrets
+import stat
 import tempfile
 import threading
 import time
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from ..background import BackgroundService
+from ..media.cleanup import _unlink_recorded
+from ..media.core import MediaError
 from . import baidu, cloud_jobs
 from .torrents import TransferError
 
@@ -151,6 +155,7 @@ def stop(lib, cid, ident):
             if job["id"] == ident:
                 if ident in RUNNING:
                     RUNNING[ident].set()
+                _discard_partial(job)
                 job.update(active=False, message="已停止回传，保留已导入文件")
                 save(lib.folder, job)
                 return public(job)
@@ -163,6 +168,80 @@ def local(job, name):
     if path.resolve() != path:
         baidu.fail("本地目录包含符号链接")
     return path
+
+
+def _part_dir(job):
+    folder = Path(job["root"]) / ".hoshi-baidu" / ".parts"
+    if folder.resolve() != folder:
+        baidu.fail("本地临时目录包含符号链接")
+    return folder
+
+
+def _stamp(st):
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+
+
+def _owned_part(job):
+    record = job.get("partial")
+    if not record or Path(record["file"]).name != record["file"]:
+        return None
+    path = _part_dir(job) / record["file"]
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and _stamp(st) == record["stamp"]:
+        return path
+
+
+def _discard_partial(job):
+    with suppress(OSError, MediaError, TransferError):
+        if path := _owned_part(job):
+            _unlink_recorded(Path(job["root"]), path, job["partial"]["stamp"])
+    job.pop("partial", None)
+
+
+@contextmanager
+def _partial_file(job, name, size, modified, active):
+    # 只有来源版本和本地文件身份都能核对时才续传。无记录的旧临时文件原样保留。
+    versioned = bool(modified) and not str(modified).startswith("0001-01-01")
+    record = job.get("partial")
+    path = _owned_part(job)
+    if (versioned and path and record["name"] == name and record["size"] == size
+            and record["modified"] == modified and 0 < record["stamp"][2] < size):
+        tmp = path.open("r+b")
+        st = os.fstat(tmp.fileno())
+        if st.st_nlink != 1 or _stamp(st) != record["stamp"]:
+            tmp.close()
+            baidu.fail("本地临时文件已变化")
+        job.pop("partial")
+    else:
+        _discard_partial(job)
+        folder = _part_dir(job)
+        folder.mkdir(parents=True, exist_ok=True)
+        tmp = tempfile.NamedTemporaryFile(dir=folder, suffix=".part", delete=False)
+        path = Path(tmp.name)
+
+    keep = False
+    stamp = None
+    try:
+        with tmp:
+            try:
+                yield tmp, tmp.seek(0, os.SEEK_END)
+            except OSError:
+                keep = versioned and active()
+                raise
+            finally:
+                # 异常中断时也要按文件描述符核对身份。磁盘故障时保留现场及原错误。
+                with suppress(OSError):
+                    tmp.flush()
+                    stamp = _stamp(os.fstat(tmp.fileno()))
+    finally:
+        if stamp and keep and active() and 0 < stamp[2] < size:
+            job["partial"] = dict(name=name, size=size, modified=modified, file=path.name, stamp=stamp)
+        elif stamp:
+            with suppress(OSError, MediaError):
+                _unlink_recorded(Path(job["root"]), path, stamp)
 
 
 def assets(root, config, cid):
@@ -241,10 +320,13 @@ class BaiduWorker(BackgroundService):
             job["message"] = "暂未发现可导入文件，将继续检查"
             job["_empty_listing"] = True
             return
+
+        def active():
+            return not (cancel.is_set() or self.stopped.is_set())
+
         complete = {}
-        parts_dir = Path(job["root"]) / ".hoshi-baidu" / ".parts"
         for remote, size, modified in listing:
-            if cancel.is_set() or self.stopped.is_set():
+            if not active():
                 return
             name = Path(remote).name if job["single"] else remote.removeprefix(job["path"] + "/")
             dest = local(job, name)
@@ -263,56 +345,28 @@ class BaiduWorker(BackgroundService):
             dest.parent.mkdir(parents=True, exist_ok=True)
             if dest.exists():
                 baidu.fail("本地存在未登记的同名文件，已停止写入")
-            parts_dir.mkdir(parents=True, exist_ok=True)
-            part_key = hashlib.sha256(
-                f"{job['id']}\n{name}\n{size}\n{modified}".encode()
-            ).hexdigest()[:24]
-            part = parts_dir / f"{part_key}.part"
-            if part.is_symlink():
-                baidu.fail("本地临时目录包含符号链接")
-            offset = 0
-            if part.is_file():
-                psize = part.stat().st_size
-                if 0 < psize < size:
-                    offset = psize
-                else:
-                    part.unlink(missing_ok=True)
-            keep_part = False
-            try:
-                mode = "r+b" if offset else "wb"
-                with part.open(mode) as tmp:
-                    if offset:
-                        tmp.seek(offset)
-                    disk.fetch(
-                        remote,
-                        size,
-                        modified,
-                        tmp,
-                        lambda: not (cancel.is_set() or self.stopped.is_set()),
-                        offset=offset,
-                    )
-                    tmp.flush()
-                    os.fsync(tmp.fileno())
+            with _partial_file(job, name, size, modified, active) as (tmp, offset):
+                disk.fetch(remote, size, modified, tmp, active, offset=offset)
+                tmp.flush()
+                os.fsync(tmp.fileno())
                 with LOCK:
                     if cancel.is_set() or not self.current(job):
                         return
+                    part = Path(tmp.name)
+                    st = os.fstat(tmp.fileno())
+                    if (st.st_nlink != 1 or st.st_size != size or part.resolve() != part
+                            or cloud_jobs.stamp(part) != _stamp(st)):
+                        baidu.fail("本地临时文件已变化")
                     # 先记下临时文件的身份，重启后只认自己已完成的硬链接。
-                    entry = dict(size=size, modified=modified, stamp=cloud_jobs.stamp(part))
+                    entry = dict(size=size, modified=modified, stamp=_stamp(st))
                     job["pending"][name] = entry
                     job["message"] = f"回传中，已下载 {len(job['pending'])} 个文件"
                     save(self.lib.folder, job)
                     os.link(part, dest)
                     complete[name] = entry
-            except OSError:
-                # 瞬时网络/IO 中断保留 .part 供下次断点续传；取消或明确截断错误立即清理。
-                if not (cancel.is_set() or self.stopped.is_set()):
-                    keep_part = True
-                raise
-            finally:
-                if not keep_part:
-                    part.unlink(missing_ok=True)
         if complete.keys() != job["pending"].keys():
             baidu.fail("下载期间云端清单发生变化")
+        _discard_partial(job)
         job["files"].update(complete)
         job["pending"].clear()
         if job["subtitles"]:

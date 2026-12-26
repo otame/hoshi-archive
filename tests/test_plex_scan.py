@@ -1,10 +1,12 @@
 """After publishing, Plex is asked to scan just the folders that changed."""
 
 import os
+import threading
 import time
 import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -355,34 +357,36 @@ def test_burst_scan_requests_coalesce_followup_syncs(tmp_path, monkeypatch):
     monkeypatch.setattr(plex.scan, "_scan_debounce", 0.05)
     monkeypatch.setattr(plex.scan, "_scan_followups", (0.12, 0.12))
     scans, syncs = [], []
+    first_scanned = threading.Event()
     cfg = {**config(), "plex_url": "http://burst.test:32400", "plex_token": "tok"}
     # 前面的用例入库后，后台线程可能到这时才扫描；只记这条用例自己发起的。
     monkeypatch.setattr(plex.scan, "known_mounts", lambda root, cfg: [])
-    monkeypatch.setattr(
-        plex.scan,
-        "scan_folders",
-        lambda used, folders, mounts=(): (
-            used["plex_url"] != cfg["plex_url"] or scans.append(tuple(folders)) or True, "ok"
-        ),
-    )
-    monkeypatch.setattr(
-        plex.scan, "request_sync",
-        lambda root, used, act=None: syncs.append(1) if root == tmp_path else None,
-    )
 
-    # 第一次扫描完成后，在跟进同步尚未到期前再次入库，旧一轮跟进同步应被重置。
-    plex.request_scan(tmp_path, cfg, ["/data/TV Shows/ShowA"])
-    wait(lambda: len(scans) == 1, timeout=5)
-    plex.request_scan(tmp_path, cfg, ["/data/TV Shows/ShowB"])
+    def scan(used, folders, mounts=()):
+        if used["plex_url"] == cfg["plex_url"]:
+            scans.append(tuple(folders))
+        return True, "ok", {key for key, _ in plex.scan_targets(used, folders, [TV, MOVIES])}
+
+    def sync(root, used, act=None, *, sections=None):
+        if root == tmp_path:
+            syncs.append(sections)
+
+    monkeypatch.setattr(plex.scan, "_scan_folders_detail", scan)
+    monkeypatch.setattr(plex.scan, "request_sync", sync)
+
+    # 第一次扫描完成后，在跟进同步尚未到期前再次入库，两次扫描共用一组跟进。
+    plex.request_scan(tmp_path, cfg, ["/data/TV Shows/ShowA"], lambda *_: first_scanned.set())
+    assert first_scanned.wait(5)
+    plex.request_scan(tmp_path, cfg, ["/data/Movies/FilmB"])
     wait(lambda: len(scans) == 2, timeout=5)
     wait(lambda: len(syncs) == 2, timeout=5)
     time.sleep(0.2)
-    assert scans == [("/data/TV Shows/ShowA",), ("/data/TV Shows/ShowB",)]
-    assert len(syncs) == 2
+    assert scans == [("/data/TV Shows/ShowA",), ("/data/Movies/FilmB",)]
+    assert syncs == [{"1", "2"}, {"1", "2"}]
 
 
 @pytest.mark.integration
-def test_section_scoped_sync_reads_only_scanned_section_and_preserves_others(tmp_path):
+def test_section_scoped_sync_reads_only_scanned_section_and_preserves_others(tmp_path, monkeypatch):
     """扫描跟进同步仅拉取被扫描的媒体库并保留其余媒体库的作品和计数。"""
     listed = {
         ("1", "2"): [
@@ -408,6 +412,8 @@ def test_section_scoped_sync_reads_only_scanned_section_and_preserves_others(tmp
         ],
     }
     with plex_server({"tv": "/data/TV", "movie": "/data/Movies"}, listed) as (base, state):
+        now = time.time()
+        monkeypatch.setattr(plex.sync, "time", SimpleNamespace(time=lambda: now))
         cfg = {**config(), "plex_url": base, "plex_token": state["auth"]}
         plex.sync.snapshot(tmp_path, cfg, force=True)
         wait(
@@ -429,6 +435,7 @@ def test_section_scoped_sync_reads_only_scanned_section_and_preserves_others(tmp
                 "Media": [{"Part": [{"exists": 1, "file": "/data/Movies/NewFilm.mkv"}]}],
             }
         )
+        now += 600
         plex.sync.request_sync(tmp_path, cfg, sections={"2"})
         wait(
             lambda: (s := plex.sync.snapshot(tmp_path, cfg, cached_only=True)[0])["updated"]
@@ -444,3 +451,10 @@ def test_section_scoped_sync_reads_only_scanned_section_and_preserves_others(tmp
         new_paths = state["paths"][before_paths:]
         assert any(p.startswith("/library/sections/2/") for p in new_paths)
         assert not any(p.startswith("/library/sections/1/") for p in new_paths)
+
+        # 局部读取不延后全库的 15 分钟刷新期限。
+        listed[("1", "4")].clear()
+        now += 301
+        assert plex.snapshot(tmp_path, cfg)[0]["syncing"]
+        wait(lambda: not plex.snapshot(tmp_path, cfg, cached_only=True)[0]["syncing"])
+        assert plex.snapshot(tmp_path, cfg, cached_only=True)[0]["counts"]["episodes"] == 0

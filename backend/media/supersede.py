@@ -219,7 +219,7 @@ def write_new_file(
     linked = not copy and mode != "copy" and _link(src, staged_file, mode)
     if not linked:
         copy_to_staging(src, staged_file)
-    if not same_content(src, staged_file):
+    if not same_content(src, staged_file, staged=True):
         raise MediaError("COPY_VERIFY", "洗集暂存文件校验失败")
     # 硬链接与 O(1) 校验后的副本不再触发全文件 SHA-256 回读；恢复阶段优先核对 inode/size/mtime。
     return ""

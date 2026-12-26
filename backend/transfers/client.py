@@ -79,7 +79,7 @@ class _LoginHttp(Http):
                     data=urlencode(
                         {"username": self.username, "password": self.password}
                     ).encode(),
-                    headers=self.login_headers,
+                    headers={**self.login_headers, "Content-Type": "application/x-www-form-urlencoded"},
                 ).strip()
                 if raw.lower() == b"fails.":
                     raise self._refused()

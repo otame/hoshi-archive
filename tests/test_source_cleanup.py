@@ -148,6 +148,25 @@ def test_fonts_are_collected_once_before_the_source_is_removed(setup):  # noqa: 
     assert report["fonts"] == {"files": 3, "problems": []}
 
 
+def test_font_source_survives_loss_of_collected_font_during_unlinks(setup, monkeypatch):  # noqa: F811
+    lib, root, qb, add, refresh = setup
+    source = member(qb, root, "Fonts/Title.ttf")
+    dest = font_dir(lib) / "Title.ttf"
+    cid, _ = add()
+    unlink = retirement._unlink_recorded
+
+    def lose_output(base, path, signature):
+        unlink(base, path, signature)
+        if path == root / "Show S01E01.mkv":
+            dest.unlink()
+
+    monkeypatch.setattr(retirement, "_unlink_recorded", lose_output)
+    report = refresh(cid)
+    assert qb.commands == ["delete"] and not (root / "Show S01E01.mkv").exists()
+    assert source.is_file()
+    assert report["source_cleanup"]["status"] == "protected"
+
+
 def single_episodes(lib, qb, broken=()):
     """每集一个下载，各带一个同名字体包；整季还缺第 4 集，入库前要预览。"""
     folder = Path(lib.config()["download_root"])

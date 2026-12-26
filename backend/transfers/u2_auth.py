@@ -162,7 +162,7 @@ def _account_cookie(root, payload, config):
     }
     _http(config, jar).send(
         BASE + "/takelogin.php", data=urlencode(form).encode("ascii"),
-        headers={"Origin": BASE, "Referer": _PORTAL},
+        headers={"Origin": BASE, "Referer": _PORTAL, "Content-Type": "application/x-www-form-urlencoded"},
     )
     # 保留站点为实际访问地址设置的非过期 Cookie，不保存表单或登录页。
     req = Request(BASE + "/index.php")

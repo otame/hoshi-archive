@@ -11,6 +11,7 @@ import stat
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 import unicodedata
 import zipfile
@@ -51,6 +52,7 @@ _AFTERWORD = re.compile(
 )
 # How much of an episode is read to tell what an unlabelled embedded track contains.
 SAMPLE_SECONDS = 90
+SAMPLE_TIMEOUT = 60
 
 _OPERATIONS_BASE_SCHEMA = """
   CREATE TABLE IF NOT EXISTS subtitles (collection TEXT, id TEXT, item TEXT, PRIMARY KEY(collection,id));
@@ -894,13 +896,16 @@ def coverage_text(found, duration):
 def sample_tracks(path, indexes, duration, config):
     """Some dialogue from embedded text tracks, as {stream index: [line]}. Reads one or two
     short windows instead of the whole file; empty where a track cannot be read."""
-    sig = tuple(stamp(path))
+    st = Path(path).stat()
+    sig = (st.st_dev, st.st_ino or str(Path(path).resolve()), st.st_size, st.st_mtime_ns)
+    duration = float(duration or 0)
     idx_tuple = tuple(indexes)
     exe = media_executable("ffmpeg", config)
     data_dir = getattr(_probe_store, "data_dir", None)
     db_key = None
     if data_dir is not None:
-        db_key = token(["sample-tracks-v1", sig[1], sig[2], sig[3], idx_tuple, exe])
+        # v1 可能留下 ffmpeg 失败时写入的空结果。
+        db_key = token(["sample-tracks-v2", sig, idx_tuple, duration, exe])
         try:
             with database(data_dir) as db:
                 row = db.execute(
@@ -912,7 +917,11 @@ def sample_tracks(path, indexes, duration, config):
                     return {int(k): v for k, v in parsed.items()}
         except Exception:
             pass
-    result = dict(_sampled_tracks(str(path), sig, idx_tuple, float(duration or 0), exe))
+    try:
+        result = dict(_sampled_tracks(str(path), sig, idx_tuple, duration, exe))
+    except (OSError, subprocess.SubprocessError):
+        # 在 LRU 外处理错误，临时失败不能写入内存或持久化缓存。
+        return {}
     if data_dir is not None and db_key is not None:
         try:
             with database(data_dir) as db:
@@ -962,46 +971,33 @@ def _stream_single_track(exe, resolved, start, track_index, limit=20):
     ]
     lines = []
     seen = set()
-    try:
-        proc = subprocess.Popen(
-            command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-        )
-    except OSError:
-        return lines
     buf = ""
-    deadline = time.monotonic() + 60
-    try:
-        assert proc.stdout is not None
-        while time.monotonic() < deadline:
-            raw = proc.stdout.readline()
-            if not raw:
-                break
-            chunk = raw.decode("utf-8", "replace").replace("\r", "")
-            buf += chunk
-            if chunk == "\n":
-                for line in _parse_srt_lines(buf):
-                    if line not in seen:
-                        seen.add(line)
-                        lines.append(line)
-                buf = ""
-                if len(lines) >= limit:
-                    proc.terminate()
-                    break
-        if buf:
-            for line in _parse_srt_lines(buf):
-                if line not in seen:
-                    seen.add(line)
-                    lines.append(line)
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        # 等一行字幕时可能一直没有输出，超时必须能独立于管道读取生效。
+        timeout = threading.Timer(SAMPLE_TIMEOUT, proc.kill)
+        timeout.start()
+        try:
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                chunk = raw.decode("utf-8", "replace").replace("\r", "")
+                buf += chunk
+                if chunk == "\n":
+                    for line in _parse_srt_lines(buf):
+                        if line not in seen:
+                            seen.add(line)
+                            lines.append(line)
+                    buf = ""
+                    if len(lines) >= limit:
+                        return lines
+            if code := proc.wait():
+                raise subprocess.CalledProcessError(code, command)
+            if buf:
+                lines.extend(line for line in _parse_srt_lines(buf) if line not in seen)
+        finally:
+            timeout.cancel()
+            timeout.join()
+            if proc.poll() is None:
                 proc.kill()
-                proc.wait(timeout=3)
-        if proc.stdout is not None:
-            proc.stdout.close()
     return lines
 
 
@@ -1031,15 +1027,9 @@ def _sampled_tracks(path, signature, indexes, duration, exe):
             ]
             for i in wanted:
                 command += ["-map", f"0:{i}", "-c:s", "srt", "-f", "srt", str(Path(folder, f"{i}.srt"))]
-            try:
-                subprocess.run(command, capture_output=True, timeout=60, check=False)
-            except (OSError, subprocess.SubprocessError):
-                break
+            subprocess.run(command, capture_output=True, timeout=SAMPLE_TIMEOUT, check=True)
             for i in wanted:
-                try:
-                    text = Path(folder, f"{i}.srt").read_text("utf-8", "replace")
-                except OSError:
-                    continue
+                text = Path(folder, f"{i}.srt").read_text("utf-8", "replace")
                 found.setdefault(i, []).extend(_parse_srt_lines(text))
     return tuple(found.items())
 

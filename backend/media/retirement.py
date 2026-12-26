@@ -12,7 +12,6 @@ from ..transfers.client import (
     QBittorrent,
     actual_files,
     awaiting_metadata,
-    fetch_torrents,
     lookup,
     map_path,
     pure_path,
@@ -206,6 +205,8 @@ def _proof(folder, collection, plan, assets, tid, fonts=None, config=None):
     for name, signature in fonts["covered"].items():
         if name in members:
             covered[name] = signature
+            if collected := fonts.get("loose", {}).get(name):
+                destinations[name] = [collected]
     if any(name in members for name in fonts["covered"]):
         if config and config.get("font_root"):
             ensure_root(folder, config["font_root"], register=False)
@@ -390,14 +391,16 @@ def _check_outputs(proofs):
 
 
 def _check_member_outputs(proofs, source):
-    # `_remove()` 在拿 `library.work` 锁后已通过 `_check_mounts()` 核验全部入库成品和字体，
-    # 此处仅逐项核对当前源文件直接对应的成品，避免对字体/字幕/压缩包重复 O(N*M) 全量扫盘。
+    # 其他程序仍可在清理期间移动成品。逐项核验直接对应的成品，压缩包和旧回执
+    # 可能没有完整的逐项映射，此时按整份回执复核，避免删掉最后一份源文件。
     for proof in proofs:
         targets = proof["destinations"].get(source)
         if targets:
             for name in targets:
                 if not same_stamp(_snapshot(Path(name)), proof["outputs"][name]):
                     _flag("对应的入库成品已变化，已保留下载源文件", "CLEANUP_CHANGED")
+        elif Path(source).suffix.lower() in SIDECARS | FONT_SUFFIXES or archive_part(source):
+            _check_outputs([proof])
 
 
 def _check_scope(config, content, remote_hash, torrents):
@@ -1168,10 +1171,10 @@ def retire(library, tid, status, *, next_delay=None):
     if current:
         # Never ask qB to delete files, even for an exclusive download.
         qb.control("delete", current["hash"])
-        remaining = fetch_torrents(qb, [current["hash"], *load(row["hashes"])])
-        if lookup(remaining, load(row["hashes"]), row["tag"]):
+        # 移除期间其他任务可能已接管同一目录，必须用最新的全量列表复核目录归属。
+        torrents = qb.torrents()
+        if lookup(torrents, load(row["hashes"]), row["tag"]):
             _flag("正在等待下载器移除任务", "CLEANUP_PENDING")
-        torrents = [t for t in torrents if t.get("hash") != current["hash"]]
     # A long publication must not leave us relying on a stale directory listing
     # or holding a command lock while waiting. Retry with a fresh qB list.
     if not library.work.acquire(blocking=False):

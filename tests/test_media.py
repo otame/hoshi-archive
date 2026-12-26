@@ -4,6 +4,7 @@ import multiprocessing
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -1053,6 +1054,45 @@ def test_mkv_retries_temporary_read_error_and_finds_ordered_chapters_at_the_end(
         + _element(bytes.fromhex("18538067"), bad_seek + many_clusters + chapters)
     )
     assert matroska.external_segments(str(broken), tuple(stamp(broken))) == (uid.hex(),)
+
+    # 第一项已经读到了 Chapters，随后 Cues 越界，回退时仍须重新读到外部依赖。
+    bad_cues = _seek(0x1C53BB6B, 0xFFFFFFFF)
+    mixed = _element(
+        bytes.fromhex("114d9b74"), _seek(0x1043A770, chapters_offset + len(bad_cues)) + bad_cues
+    )
+    broken.write_bytes(
+        _element(bytes.fromhex("1a45dfa3"), b"")
+        + _element(bytes.fromhex("18538067"), mixed + many_clusters + chapters)
+    )
+    assert matroska.external_segments(str(broken), tuple(stamp(broken))) == (uid.hex(),)
+
+
+def test_silent_subtitle_sampler_is_stopped_and_retry_caches_only_success(library, monkeypatch):
+    from backend.media import core, subtitles
+
+    data, cfg, _, video = library
+    path = video(1)["path"]
+    popen = subprocess.Popen
+    children = []
+    scripts = iter(["import time; time.sleep(5)", f"import sys; sys.stdout.buffer.write({SRT!r})"])
+
+    def sample(command, **kwargs):
+        proc = popen([sys.executable, "-c", next(scripts)], **kwargs)
+        children.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", sample)
+    with core.persistent_probe_cache(data):
+        # 同一轨首次读取时进程静默，必须被终止，且不能把这次非零退出当作空字幕缓存。
+        with monkeypatch.context() as patch:
+            patch.setattr(subtitles, "SAMPLE_TIMEOUT", 0.1)
+            assert subtitles.sample_tracks(path, [1], 120, cfg) == {}
+        [child] = children
+        assert child.returncode is not None and child.returncode != 0
+        assert subtitles.sample_tracks(path, [1], 120, cfg) == {1: ["测试对白。"]}
+        subtitles._sampled_tracks.cache_clear()
+        assert subtitles.sample_tracks(path, [1], 120, cfg) == {1: ["测试对白。"]}
+        assert len(children) == 2
 
 
 def _mkvmerge_subtitles(config, path, scripts):
