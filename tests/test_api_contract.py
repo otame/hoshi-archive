@@ -5,8 +5,10 @@ import os
 import re
 import subprocess
 import sys
+import time
 import types
 import typing
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated
@@ -17,6 +19,7 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from backend.app import create_app
+from backend.clock import AdjustableClock
 from backend.schemas import requests as rq
 from backend.schemas import responses as rs
 from backend.schemas import uploads
@@ -55,7 +58,11 @@ def drain(library):
 @pytest.fixture(scope="module")
 def seeded(tmp_path_factory, request):
     """演示数据：一张下载并整理完的收藏片单，一张拉过订阅源的追番片单。"""
-    app = create_app(tmp_path_factory.mktemp("contract"), "demo", start_worker=False)
+    # 虚构的当季番在 2026 年 10 月开播：把日期固定在那个秋天，首页货架才不随真实日期变空。
+    autumn = AdjustableClock(datetime(2026, 11, 7, 12).timestamp() - time.time())
+    app = create_app(
+        tmp_path_factory.mktemp("contract"), "demo", start_worker=False, clock=autumn
+    )
     request.addfinalizer(app.state.library.close)
     client = TestClient(app)
     library = app.state.library
