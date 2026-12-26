@@ -209,6 +209,24 @@ def test_overlapping_download_keeps_both_sources(setup):
     assert (root / "Scans/scan.jpg").exists()
 
 
+def test_new_download_in_pack_during_delete_ack_stops_local_unlink(setup, monkeypatch):
+    _, root, qb, add, refresh = setup
+    cid, _ = add()
+    send = qb.control
+
+    def command(action, torrent):
+        send(action, torrent)
+        if action == "delete":
+            qb.jobs.append({"hash": "bb" * 20, "content_path": str(root / "Scans")})
+
+    monkeypatch.setattr(qb, "control", command)
+    report = refresh(cid)
+    assert qb.commands == ["delete"]
+    assert (root / "Scans/scan.jpg").is_file() and (root / "Show S01E01.mkv").is_file()
+    assert report["transfers"][0]["status"] == "blocked"
+    assert "人工核对" in report["source_cleanup"]["message"]
+
+
 def test_lost_ack_restamps_everything_and_preserves_a_replaced_source(setup):
     lib, root, qb, add, refresh = setup
     cid, _ = add()

@@ -548,7 +548,7 @@ def collect(data_dir, config, collection, assets, *, dry_run=False):
     ``packages`` says what became of each font file or pack: ``collected``, ``pending`` (a dry
     run found nothing against collecting it) or ``failed`` with the reason. The worker, the
     cleanup preview and the cleanup itself all read it, so they cannot disagree."""
-    covered, outputs, packages, added = {}, {}, [], 0
+    covered, outputs, loose, packages, added = {}, {}, {}, [], 0
     roots = source_roots(data_dir, config)
     folder = _FontFolder(data_dir, config, roots, register=not dry_run)
     known_cache = {}
@@ -618,6 +618,8 @@ def collect(data_dir, config, collection, assets, *, dry_run=False):
                 _receipt(data_dir, cid, rid, files, "done")
                 added += newly_added
             covered[str(path)] = signature
+            if suffix in FONT_SUFFIXES:
+                loose[str(path)] = next(iter(files.values()))
             package.update(
                 status="collected",
                 fonts=len(files),
@@ -636,6 +638,7 @@ def collect(data_dir, config, collection, assets, *, dry_run=False):
     return {
         "covered": covered,
         "outputs": outputs,
+        "loose": loose,
         "problems": [f"{p['relative']}：{p['reason']}" for p in packages if p["reason"]],
         "packages": packages,
         "directory": folder.error.message if folder.error else "",
