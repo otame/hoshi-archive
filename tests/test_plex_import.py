@@ -196,6 +196,7 @@ def test_adoption_lists_seasons_and_movies_and_leaves_every_file_alone(tmp_path)
         job = _adopt(client, ["1:tmdb:tv:900001:1", "2:tmdb:movie:900002:movie"])
         assert (job["imported"], job["episodes"], job["skipped"]) == (2, 13, [])
         _drain(library, rounds=8)
+        assert not library.store.all("SELECT seq FROM audit WHERE action='published'")
         # 原有的文件一个都没动。认领的作品也补字幕：演示模式的在线字幕只有第 11 集对得上，
         # 补上的中文字幕写在正片旁边。
         after = _tree(tv, movies)
@@ -853,6 +854,7 @@ def test_a_collection_registers_the_episodes_plex_already_has(tmp_path):
         _drain(library, rounds=6)
         versions = ledger.active_versions(library.folder, cid)
         assert sorted(versions) == keys[:6]
+        assert not library.store.all("SELECT seq FROM audit WHERE action='published'")
         assert sum("原样登记进片单" in m for m in _history(client, cid)) == 2
 
 

@@ -418,6 +418,63 @@ def test_a_long_season_is_written_while_other_collections_go_on(setup, monkeypat
     assert lib.staging.progress(season) is None
 
 
+def test_staged_publication_survives_restart_and_unchanged_final_pass(setup, monkeypatch):  # noqa: F811
+    from backend import media
+    from backend.library import Library
+
+    lib, root, qb, _, _ = setup
+    cid, _, _ = _season_download(lib, root, qb, 2)
+    apply = media.apply_plan
+
+    def still_staging(*args, **kwargs):
+        result = apply(*args, **kwargs)
+        result["staging"].append("extra:bonus")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(media, "apply_plan", still_staging)
+        patch.setattr(lib.staging, "thread", idle_thread())
+        patch.setitem(lib.default, "publish_mode", "copy")
+        assert lib._work_once()
+        lib.staging._step()
+        assert lib._work_once()
+        assert lib.collection(cid)["report"]["publishing"] == KEYS[:1]
+        lib.staging._step()
+        assert lib._work_once()
+        assert lib.collection(cid)["report"]["publishing"] == KEYS[:2]
+        assert not lib.store.all("SELECT seq FROM audit WHERE action='published'")
+    lib.close()
+    restarted = Library(lib.folder, "live", clock=lib.clock)
+    restarted.refresh_collection(cid)
+    restarted.refresh_collection(cid)
+    assert not restarted.collection(cid)["report"].get("publishing")
+    assert restarted.collection(cid)["report"]["subtitles_pending"] == ["S01E02"]
+    [entry] = restarted.store.all("SELECT detail FROM audit WHERE action='published'")
+    assert entry["detail"] == "新入库 S01E01–S01E02（2 集），片单 2/2；1 集还缺字幕"
+    restarted.close()
+
+
+def test_published_files_are_announced_once_after_report_rollback(setup, monkeypatch):  # noqa: F811
+    lib, _, _, add, _ = setup
+    cid, _ = add()
+    log = lib.log
+
+    def interrupt(run, cid, action, detail, **kwargs):
+        log(run, cid, action, detail, **kwargs)
+        if action == "published":
+            raise OSError("写入报告中断")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lib, "log", interrupt)
+        assert lib._work_once()
+    assert lib.collection(cid)["failure"] == "OSError"
+    assert not lib.store.all("SELECT seq FROM audit WHERE action='published'")
+    lib.refresh_collection(cid)
+    lib.refresh_collection(cid)
+    [entry] = lib.store.all("SELECT detail FROM audit WHERE action='published'")
+    assert entry["detail"] == "新入库 S01E01，片单 1/1"
+
+
 def test_a_file_staged_during_a_pass_still_wakes_its_collection(setup, monkeypatch):  # noqa: F811
     from backend.media import staging
 

@@ -1,8 +1,22 @@
+import { useState } from "react";
+import { ActivityPager, useActivityPage } from "../activity/ActivityPager";
+import { Notice } from "../components/ui";
 import { api } from "../api/client";
 import type { useAction } from "../api/load";
 import { Icon } from "../components/icons";
 import type { CollectionDetail } from "../api/types";
 import { HistoryList } from "./detailParts";
+
+function FullHistory({ id }: { id: string }) {
+  const { data, error, pager } = useActivityPage({ collection_id: id, scope: "all" });
+  return (
+    <>
+      <Notice tone={error ? "error" : "info"}>{error || (!data && "正在读取日志…")}</Notice>
+      <HistoryList entries={data?.items.map(({ time, label, detail }) => ({ time, label, message: detail }))} />
+      <ActivityPager {...pager} />
+    </>
+  );
+}
 
 // 「记录」标签页：这张片单的任务记录，以及重试当前阶段、停止跟踪。
 export function HistoryTab({
@@ -23,11 +37,16 @@ export function HistoryTab({
   confirmCancel: boolean;
   setConfirmCancel: (open: boolean) => void;
 }) {
+  const [details, setDetails] = useState(false);
   return (
     <section className="panel">
       <div className="sectionline">
         <h2>任务记录</h2>
         <div className="inline">
+          <label className="inline">
+            <input type="checkbox" checked={details} onChange={(e) => setDetails(e.target.checked)} />
+            显示过程细节
+          </label>
           <button
             disabled={disabled}
             onClick={() =>
@@ -69,7 +88,7 @@ export function HistoryTab({
           </button>
         </div>
       )}
-      <HistoryList entries={c.history} />
+      {details ? <FullHistory key={id} id={id} /> : <HistoryList entries={c.history} />}
     </section>
   );
 }

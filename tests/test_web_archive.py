@@ -414,6 +414,7 @@ def test_web_movie_download_publishes_one_feature_and_reuses_the_archive(app):
     archive = client.get(f"/api/collections/{cid}").json()
     assert archive["kind"] == "archive" and archive["source_tier"] == "web"
     assert archive["progress"]["published"] == 1
+    assert [e["message"] for e in archive["history"] if e["action"] == "published"] == ["电影已入库"]
     (row,) = archive["report"]["rows"]
     assert row["key"] == "movie" and row["subtitle_assumed"] == "hardsub_zh_hant"
     dest = Path(ledger.active_versions(lib.folder, cid)["movie"]["dest"])

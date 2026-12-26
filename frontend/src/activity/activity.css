@@ -49,11 +49,18 @@
   color: var(--muted);
 }
 
+.activity-scope {
+  margin-top: 14px;
+}
+.activity-scope button {
+  flex: 1;
+}
+
 /* ---- 左栏筛选：竖排，选中项像设置页一样浮起一块白底 ---- */
 .activity-filters {
   display: grid;
   gap: 2px;
-  margin: 22px 0 18px;
+  margin: 14px 0 18px;
 }
 .activity-filters .activity-badge {
   width: 26px;

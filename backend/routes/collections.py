@@ -17,7 +17,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 
 from .. import catalog, listing, media, readiness
-from ..activity import description
+from ..activity import DETAIL, KEY_ACTION, description
 from ..catalog import metadata, posters
 from ..catalog.common import CatalogError
 from ..clock import local_today
@@ -323,8 +323,9 @@ def _detail_payload(request: Request, cid: str):
     c["history"] = [
         {**r, **description(r)}
         for r in library.store.all(
-            "SELECT time,action,detail FROM audit WHERE collection_id=? ORDER BY seq DESC LIMIT 50",
-            (cid,),
+            "SELECT time,action,detail FROM audit WHERE collection_id=? "
+            f"AND {KEY_ACTION} ORDER BY seq DESC LIMIT 50",
+            (cid, *DETAIL),
         )
     ]
     timing.mark("history")

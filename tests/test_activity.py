@@ -188,6 +188,10 @@ def test_global_errors_stop_needing_attention_after_a_later_success(tmp_path):
         lib.record_activity("bangumi_error", "Bangumi 授权过期")
         assert all(flag for _, flag in _attention(client)[:4])
 
+        lib.record_activity("plex_error", "连不上 Plex")
+        assert len(_attention(client)) == 4
+        lib.record_activity("plex_error", "授权过期")
+        assert len(_attention(client)) == 5
         lib.record_activity("plex_sync", "已从 Plex 同步")
         lib.record_activity("bangumi_sync", "已同步 Bangumi 收藏")
         flags = dict(_attention(client))
@@ -198,9 +202,9 @@ def test_global_errors_stop_needing_attention_after_a_later_success(tmp_path):
         assert flags["海报墙更新失败"] is True
 
         # 恢复之后又出错，新的这条仍待处理，旧的那条不算
-        lib.record_activity("plex_error", "又连不上了")
+        lib.record_activity("plex_error", "授权过期")
         plex = [flag for label, flag in _attention(client) if label == "Plex 同步失败"]
-        assert plex == [True, False]
+        assert plex == [True, False, False]
 
 
 def test_collection_errors_follow_the_collection_current_state(tmp_path):
@@ -224,20 +228,33 @@ def test_collection_errors_follow_the_collection_current_state(tmp_path):
                    VALUES('sub',?,'error','RSS 超时','t','t')""",
                 (cid,),
             )
+        lib.record_activity("issue", "旧问题", cid)
         for action in ("worker_error", "issue", "tracking_error", "subtitle_error"):
             lib.record_activity(action, "出错了", cid)
-        assert dict(_attention(client)) == {
-            "处理失败": True,
-            "片单待处理": True,
-            "订阅拉取异常": True,
-            "字幕处理失败": True,
-            "创建片单": False,
-        }
+        params = {"scope": "key", "category": "attention", "limit": 2}
+        first = client.get("/api/activity", params=params).json()
+        second = client.get("/api/activity", params={**params, "before": first["next_before"]}).json()
+        assert first["attention_count"] == second["attention_count"] == 4
+        assert [r["label"] for r in first["items"] + second["items"]] == [
+            "字幕处理失败", "订阅拉取异常", "片单待处理", "处理失败",
+        ]
+        assert second["next_before"] is None
+        assert _attention(client) == [
+            ("字幕处理失败", True), ("订阅拉取异常", True), ("片单待处理", True),
+            ("处理失败", True), ("片单待处理", False), ("创建片单", False),
+        ]
+
+        lib.record_activity("plex_scan_error", "扫描请求失败")
+        scoped = client.get("/api/activity", params={**params, "collection_id": cid}).json()
+        assert scoped == first
+        assert client.get("/api/activity", params={"category": "tracking"}).json()["attention_count"] == 5
+        lib.record_activity("plex_scan", "扫描请求成功")
 
         with lib.store.tx() as run:
             run("UPDATE collections SET failure=NULL, report='{}' WHERE id=?", (cid,))
             run("UPDATE subscriptions SET status='active', last_error='' WHERE id='sub'")
         lib.record_activity("subtitle_preview", "已生成整季字幕预览", cid)
+        assert client.get("/api/activity").json()["attention_count"] == 0
         flags = dict(_attention(client))
         assert not any(
             flags[label] for label in ("处理失败", "片单待处理", "订阅拉取异常", "字幕处理失败")
@@ -247,6 +264,89 @@ def test_collection_errors_follow_the_collection_current_state(tmp_path):
         with lib.store.tx() as run:
             run("UPDATE collections SET failure='TransferError' WHERE id=?", (cid,))
         lib.record_activity("worker_error", "又出错了", cid)
-        assert dict(_attention(client))["处理失败"] is True
+        assert [flag for label, flag in _attention(client) if label == "处理失败"] == [True, False]
         client.delete("/api/collections/" + cid).raise_for_status()
         assert not any(flag for _, flag in _attention(client))
+
+
+def test_activity_filters_before_paging_and_keeps_key_history(tmp_path):
+    app = create_app(tmp_path, "demo", start_worker=False)
+    lib = app.state.library
+    with TestClient(app) as client:
+        cid = client.post("/api/collections", json={
+            "work_ref": {"provider": "tmdb", "kind": "movie", "source_id": "900002"},
+            "keys": ["movie"],
+        }).json()["id"]
+        lib.record_activity("manifest", "已取得清单", cid)
+        lib.record_activity("relinked", "已更新关联", cid)
+        lib.record_activity("transfers_removed", "已移除 2 个下载", cid)
+        lib.record_activity("future_action", "未知动作", cid)
+        with lib.store.tx() as run:
+            for _ in range(51):
+                lib.log(run, cid, "transfer", "下载中")
+        lib.record_activity("tracking_hit", "命中", cid)
+        lib.record_activity("manifest", "其他任务")
+
+        def page(**params):
+            return client.get("/api/activity", params={
+                "collection_id": cid, "scope": "key", "category": "download", "limit": 2, **params,
+            }).json()
+
+        first = page()
+        assert [r["detail"] for r in first["items"]] == ["已移除 2 个下载", "已取得清单"]
+        second = page(before=first["next_before"])
+        assert [r["label"] for r in second["items"]] == ["创建片单"]
+        assert second["next_before"] is None
+        assert [r["detail"] for r in page(category="library")["items"]] == ["已更新关联"]
+        assert [r["label"] for r in page(category="system")["items"]] == ["片库活动"]
+        assert [r["label"] for r in page(scope="all", category="all")["items"]] == [
+            "RSS 命中新集", "下载器状态",
+        ]
+        history = client.get(f"/api/collections/{cid}").json()["history"]
+        assert [r["label"] for r in history] == [
+            "片库活动", "批量移除下载", "重新关联视频", "补取文件清单", "创建片单",
+        ]
+
+
+def test_new_issue_reasons_are_safe_and_distinguish_transfers():
+    entries = []
+
+    def log(run, cid, action, detail):
+        entries.append((action, detail))
+
+    old = {"issues": [{"code": "NO_SPACE", "transfer_id": "a"}], "progress": {}}
+    new = {**old, "issues": [
+        {**old["issues"][0], "message": "措辞变化"},
+        {"code": "NO_SPACE", "transfer_id": "b", "message": "写入 /private/media 失败"},
+        {"code": "LAYOUT_CONFLICT", "message": r"冲突 C:\private\media"},
+    ]}
+    log_changes(log, None, "c", old, new)
+    assert entries == [("issue", "磁盘空间不足等 2 项")]
+    log_changes(log, None, "c", new, {**new, "issues": [dict(i, message="已调整") for i in new["issues"]]})
+    assert len(entries) == 1
+    log_changes(log, None, "c", {}, {**new, "issues": new["issues"][-1:]})
+    assert entries[-1] == ("issue", "媒体库命名迁移遇到冲突")
+
+
+def test_worker_error_only_explains_known_codes(tmp_path, monkeypatch):
+    from backend.media import MediaError
+
+    lib = create_app(tmp_path, "demo", start_worker=False).state.library
+    cid = lib.create(
+        {"provider": "tmdb", "kind": "movie", "source_id": "900002"},
+        "aired", [{"key": "movie"}], {},
+    )["id"]
+
+    def fail(c):
+        raise error
+
+    monkeypatch.setattr(lib, "compute", fail)
+    error = MediaError("NO_SPACE", "/private/secret")
+    lib.refresh_collection(cid)
+    error = RuntimeError("password=secret")
+    lib.refresh_collection(cid)
+    entries = lib.store.all("SELECT detail FROM audit WHERE action='worker_error' ORDER BY seq")
+    assert [r["detail"] for r in entries] == [
+        "磁盘空间不足，稍后会重试", "后台处理未完成，稍后会重试",
+    ]
+    lib.close()

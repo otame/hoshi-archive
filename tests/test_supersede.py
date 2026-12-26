@@ -75,6 +75,9 @@ def test_v2_supersede_gated_and_atomic_swap_with_superseded_retirement(tmp_path,
     v2_bytes = ep2_dst.read_bytes()
     assert v2_bytes != v1_bytes
     assert b"HOSHI-REV-2" in v2_bytes
+    history = client.get(f"/api/collections/{cid}").json()["history"]
+    assert [e["message"] for e in history if e["action"] == "swapped"] == ["S01E02 已换成修订版"]
+    assert sum(e["action"] == "published" for e in history) == 1
 
     # Verify episode_versions: v1 superseded, v2 installed (revision=2), staging cleaned (0h).
     with operations_db(data_dir) as opdb:

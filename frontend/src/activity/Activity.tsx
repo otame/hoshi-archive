@@ -1,10 +1,9 @@
 import { useState } from "react";
 import { Empty, Frame, Notice } from "../components/ui";
-import { useLoad } from "../api/load";
 import { Icon } from "../components/icons";
-import type { ActivityEvent, ActivityPage } from "../api/types";
+import type { ActivityEvent, ActivityQuery } from "../api/types";
 import { IconName } from "../components/icons";
-import { usePollTick } from "../lib/polling";
+import { ActivityPager, useActivityPage } from "./ActivityPager";
 import "./activity.css";
 
 const formatTime = new Intl.DateTimeFormat("zh-CN", {
@@ -24,7 +23,8 @@ const formatDay = new Intl.DateTimeFormat("zh-CN", {
   weekday: "long",
 });
 
-type Filter = "all" | "tracking" | "download" | "subtitle" | "library" | "system" | "attention";
+type Filter = NonNullable<ActivityQuery["category"]>;
+type Scope = NonNullable<ActivityQuery["scope"]>;
 
 // 类别：图标块颜色见 activity.css 的 .cat-*
 const KINDS: { key: Filter; name: string; icon: IconName }[] = [
@@ -56,25 +56,11 @@ function dayName(time: Date): [string, string] {
   return diffDays === 0 ? ["今天", label] : diffDays === 1 ? ["昨天", label] : [label, ""];
 }
 
-function matches(entry: ActivityEvent, filter: Filter) {
-  if (filter === "all") return true;
-  if (filter === "attention") return Boolean(entry.attention);
-  return kindOf(entry) === filter;
-}
-
 export default function Activity() {
-  const [cursors, setCursors] = useState<number[]>([]);
-  const [tick, refresh] = useState(0);
+  const [scope, setScope] = useState<Scope>("key");
   const [filter, setFilter] = useState<Filter>("all");
-  const before = cursors[cursors.length - 1];
-  const poll = usePollTick(5000, { enabled: !before });
-  const { data, error, loading } = useLoad<ActivityPage>(
-    "/activity" + (before ? "?before=" + before : ""),
-    tick + poll,
-  );
-  const all = data?.items || [];
-  const nextBefore = data?.next_before;
-  const items = all.filter((entry) => matches(entry, filter));
+  const { data, error, before, refresh, pager } = useActivityPage({ scope, category: filter });
+  const items = data?.items || [];
   const chosen = [...KINDS, ATTENTION].find((kind) => kind.key === filter)!;
   let day = "";
   return (
@@ -82,41 +68,47 @@ export default function Activity() {
       <aside className="activity-side">
         <Frame title="活动日志" />
         <p className="activity-summary">
-          {data
-            ? (before ? "更早的 " : "最近 ") +
-              all.length +
-              " 条" +
-              (before ? "" : " · 自动更新")
-            : "正在读取…"}
+          {before ? "更早的记录" : "最新记录 · 自动更新"}
         </p>
-        <div className="activity-filters" role="group" aria-label="按类别筛选">
-          {[...KINDS, ATTENTION].map((kind) => {
-            const count = all.filter((entry) => matches(entry, kind.key)).length;
-            return (
-              <button
-                key={kind.key}
-                className={
-                  "cat-" + kind.key + (kind.key === "attention" ? " activity-filter-attention" : "")
-                }
-                aria-pressed={filter === kind.key}
-                onClick={() => setFilter(kind.key)}
-              >
-                <span className="activity-badge" aria-hidden="true">
-                  <Icon name={kind.icon} size={14} />
-                </span>
-                <span className="activity-filter-name">{kind.name}</span>
-                <span className="activity-count">{count}</span>
-              </button>
-            );
-          })}
+        <div className="segments activity-scope" role="group" aria-label="日志范围">
+          {(["key", "all"] as const).map((value) => (
+            <button
+              key={value}
+              className={scope === value ? "chosen" : ""}
+              aria-pressed={scope === value}
+              onClick={() => {
+                setScope(value);
+                refresh();
+              }}
+            >
+              {value === "key" ? "关键动态" : "全部过程"}
+            </button>
+          ))}
         </div>
-        <button
-          className="activity-refresh"
-          onClick={() => {
-            setCursors([]);
-            refresh((n) => n + 1);
-          }}
-        >
+        <div className="activity-filters" role="group" aria-label="按类别筛选">
+          {[...KINDS, ATTENTION].map((kind) => (
+            <button
+              key={kind.key}
+              className={
+                "cat-" + kind.key + (kind.key === "attention" ? " activity-filter-attention" : "")
+              }
+              aria-pressed={filter === kind.key}
+              onClick={() => {
+                setFilter(kind.key);
+                refresh();
+              }}
+            >
+              <span className="activity-badge" aria-hidden="true">
+                <Icon name={kind.icon} size={14} />
+              </span>
+              <span className="activity-filter-name">{kind.name}</span>
+              {kind.key === "attention" && data && (
+                <span className="activity-count">{data.attention_count}</span>
+              )}
+            </button>
+          ))}
+        </div>
+        <button className="activity-refresh" onClick={refresh}>
           <Icon name="refresh" size={15} />
           刷新日志
         </button>
@@ -177,27 +169,10 @@ export default function Activity() {
         )}
         {data && !items.length && (
           <Empty>
-            {filter === "all" ? "暂无活动记录" : "这一页没有「" + chosen.name + "」记录"}
+            {filter === "all" ? "暂无活动记录" : "暂无「" + chosen.name + "」记录"}
           </Empty>
         )}
-        <div className="pager">
-          {before && (
-            <button
-              disabled={loading}
-              onClick={() => setCursors((v) => v.slice(0, -1))}
-            >
-              较新记录
-            </button>
-          )}
-          {nextBefore && (
-            <button
-              disabled={loading}
-              onClick={() => setCursors((v) => [...v, nextBefore])}
-            >
-              更早记录
-            </button>
-          )}
-        </div>
+        <ActivityPager {...pager} />
       </section>
     </div>
   );

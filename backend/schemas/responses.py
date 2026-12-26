@@ -934,6 +934,7 @@ class CollectionReport(Shape):
         None, description="跨多集共享的字幕候选池，各集通过 ref 引用以减少重复传输"
     )
     subtitles_pending: list[str] | None = None
+    publishing: list[str] | None = Field(None, description="本批已入库、待暂存结束后汇总记录的集号")
     later: list[str] | None = Field(
         None, description="这一季后面单独播出、还没开始收的集：不算缺片，不影响完成"
     )
@@ -1483,7 +1484,7 @@ class CollectionDetail(_CollectionBase):
     siblings: list[CollectionSibling] = Field(
         description="同一部作品的全部片单（含这一张），按季排好；只有这一张时为空"
     )
-    history: list[HistoryEntry] = Field(description="最近 50 条片单记录，新的在前")
+    history: list[HistoryEntry] = Field(description="最近 50 条片单关键记录，新的在前")
 
 
 DuplicateKind = Literal["hardlink", "duplicate", "version"]
@@ -1732,6 +1733,7 @@ class ActivityEvent(Shape):
 
 
 class ActivityPage(Shape):
+    attention_count: int = Field(description="仍待处理的问题总数，按动作和片单去重。指定片单时只统计该片单")
     items: list[ActivityEvent]
     next_before: int | None = Field(None, description="下一页的 before；没有更多时为 null")
 

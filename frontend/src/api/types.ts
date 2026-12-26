@@ -107,6 +107,7 @@ export type TrackingSummary = Model<"TrackingSummary">;
 export type NavBadges = Model<"NavBadges">;
 
 // ---- 动态 ----
+export type ActivityQuery = NonNullable<paths["/api/activity"]["get"]["parameters"]["query"]>;
 export type ActivityPage = Model<"ActivityPage">;
 export type ActivityEvent = Model<"ActivityEvent">;
 

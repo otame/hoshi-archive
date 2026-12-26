@@ -5,6 +5,7 @@ import uuid
 
 from fastapi import HTTPException
 
+from ..activity import repeated_error
 from ..db import change_stamp, library_path
 from ..settings import library_root_for, validated
 from ..storage import (
@@ -255,6 +256,8 @@ class Records:
         return self.collection(cid)
 
     def log(self, run, cid, action, detail, *, now=None):
+        if repeated_error(run, action, detail):
+            return
         run(
             "INSERT INTO audit(collection_id,time,action,detail) VALUES(?,?,?,?)",
             (cid, now or self.utcnow(), action, detail),

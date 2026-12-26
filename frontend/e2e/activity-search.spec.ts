@@ -4,7 +4,13 @@ test("日志可从侧栏打开，近期操作显示为中文", async ({ page }) 
   await page.goto("/#/wall");
   await page.getByRole("link", {name: "日志", exact: true}).click();
   await expect(page.getByRole("heading", {name: "活动日志"})).toBeVisible();
+  await expect(page.getByRole("button", { name: "关键动态", pressed: true })).toBeVisible();
+  await page.getByRole("button", { name: "系统", exact: true }).click();
+  await expect(page.getByText("暂无「系统」记录")).toBeVisible();
+  await page.getByRole("button", { name: "全部过程" }).click();
   await expect(page.getByRole("list", {name: "最近活动"})).toContainText("服务启动");
+  await page.getByRole("button", { name: /待处理\s*0/ }).click();
+  await expect(page.getByText("暂无「待处理」记录")).toBeVisible();
 });
 
 test("搜索结果带真实图片，可区分同名作品并进入片源页", async ({ page }) => {

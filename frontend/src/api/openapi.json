@@ -270,6 +270,11 @@
       "ActivityPage": {
         "additionalProperties": true,
         "properties": {
+          "attention_count": {
+            "description": "仍待处理的问题总数，按动作和片单去重。指定片单时只统计该片单",
+            "title": "Attention Count",
+            "type": "integer"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/ActivityEvent"
@@ -291,6 +296,7 @@
           }
         },
         "required": [
+          "attention_count",
           "items"
         ],
         "title": "ActivityPage",
@@ -1830,7 +1836,7 @@
             "title": "Failure"
           },
           "history": {
-            "description": "最近 50 条片单记录，新的在前",
+            "description": "最近 50 条片单关键记录，新的在前",
             "items": {
               "$ref": "#/components/schemas/HistoryEntry"
             },
@@ -2160,6 +2166,21 @@
                 "type": "null"
               }
             ]
+          },
+          "publishing": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "本批已入库、待暂存结束后汇总记录的集号",
+            "title": "Publishing"
           },
           "rows": {
             "anyOf": [
@@ -21123,7 +21144,7 @@
   "info": {
     "description": "认证：在请求头带上访问令牌：Authorization: Bearer hoshi_…。令牌由用户在「设置 → 账户管理」创建，分只读（read）、可操作（operate）、完全控制（full）三档。scope 是当前凭据的档位，每个接口的 access 是它需要的档位，login 表示只能由用户登录网页操作。档位不够时返回 403 和 TOKEN_SCOPE，请告诉用户需要哪一档，不要换别的接口绕过。\n常用流程：search_works 找作品 → list_work_episodes 取集号 → create_collection 建片单 → create_search 找片源 → create_transfer 下载 → get_collection 看进度 → create_plan 预览入库 → apply_plan 确认。对同一作品和范围重复 create_collection 会返回原来的片单。\n影响程度：先看 effect。destructive 的操作先向用户说明会影响什么；有对应 preview、inspect 接口的先调用它，再把返回的版本号或 token 原样带回确认接口。\n节省篇幅：list_collections、get_collection、create_plan 支持 fields，只取要用的字段，例如 fields=id,state,progress,report.issues。\n排队与重试：create_plan 返回 202，或 apply_plan 的响应里有 queued 时，用其中的 task 调 get_plan_task，按 retry_after 秒数等待。create_transfer 和 download_from_work_search 带上 Idempotency-Key 请求头，超时后用同一个键重试不会重复下载。\n出错：detail 是中文说明（少数下载接口是含 code、message 的对象）。能区分的原因在顶层 code，例如 INACTIVE（先 resume_collection）、PLAN_STALE（重新 create_plan）；没有 code 时按 HTTP 状态码处理。",
     "title": "星轨片库",
-    "version": "1.0.1"
+    "version": "1.0.2"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -21159,6 +21180,61 @@
               "title": "Limit",
               "type": "integer"
             }
+          },
+          {
+            "description": "全部过程或仅关键动态",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "description": "全部过程或仅关键动态",
+              "enum": [
+                "all",
+                "key"
+              ],
+              "title": "Scope",
+              "type": "string"
+            }
+          },
+          {
+            "description": "按类别筛选，attention 只返回各类尚未恢复的最新问题",
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "description": "按类别筛选，attention 只返回各类尚未恢复的最新问题",
+              "enum": [
+                "all",
+                "tracking",
+                "download",
+                "subtitle",
+                "library",
+                "system",
+                "attention"
+              ],
+              "title": "Category",
+              "type": "string"
+            }
+          },
+          {
+            "description": "只看指定片单的活动",
+            "in": "query",
+            "name": "collection_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "只看指定片单的活动",
+              "title": "Collection Id"
+            }
           }
         ],
         "responses": {
@@ -21183,7 +21259,7 @@
             "description": "参数或请求体有误，detail 是中文说明"
           }
         },
-        "summary": "活动日志，新的在前",
+        "summary": "活动日志，支持按关键动态、分类、待处理状态和片单筛选，新的在前",
         "tags": [
           "system"
         ],

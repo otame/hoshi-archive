@@ -86,6 +86,9 @@ def test_existing_user_file_blocks_migration_and_normal_publication(tmp_path):
         new.write_bytes(b"user content")
         report = refresh(lib, cid)
         assert "LAYOUT_CONFLICT" in {i["code"] for i in report["issues"]}
+        refresh(lib, cid)
+        [entry] = lib.store.all("SELECT detail FROM audit WHERE action='issue'")
+        assert entry["detail"] == "媒体库命名迁移遇到冲突"
         assert report["complete"] is False
         assert new.read_bytes() == b"user content" and old.samefile(source)
         assert api.post(f"/api/collections/{cid}/plans").status_code == 409

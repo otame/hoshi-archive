@@ -89,7 +89,7 @@ OPERATIONS = {
     "GET /api/operations": ("list_operations", "system", READ, "接口目录和调用说明"),
     "GET /api/operations/{name}": ("get_operation", "system", READ, "单个接口的参数和请求体"),
     "GET /api/health": ("get_health", "system", READ, "服务版本、模式和后台任务状态"),
-    "GET /api/activity": ("list_activity", "system", READ, "活动日志，新的在前"),
+    "GET /api/activity": ("list_activity", "system", READ, "活动日志，支持按关键动态、分类、待处理状态和片单筛选，新的在前"),
     # 登录
     "GET /api/auth/session": ("get_session", "auth", READ, "是否需要登录、当前是否已登录"),
     "POST /api/auth/login": ("login", "auth", WRITE, "用管理员密码登录，返回会话 Cookie"),

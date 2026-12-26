@@ -353,7 +353,9 @@ export function replacedText(s: CollectionSibling): string {
   return `已换成 BD ${s.replaced ?? 0}/${s.episodes} 集`;
 }
 
-export function HistoryList({ entries }: { entries?: CollectionDetail["history"] }) {
+type HistoryItem = Pick<CollectionDetail["history"][number], "time" | "label" | "message">;
+
+export function HistoryList({ entries }: { entries?: HistoryItem[] }) {
   return (
     <ol className="history">
       {entries?.map((v, i) => (
