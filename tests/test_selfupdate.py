@@ -19,8 +19,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from api_shapes import check_shape
 from fastapi.testclient import TestClient
-from test_api_contract import check_shape
 
 from backend import __version__, backup
 from backend.app import create_app
@@ -28,7 +28,15 @@ from backend.background import BackgroundService
 from backend.launcher import Launcher
 from backend.schemas import responses as rs
 from backend.selfupdate import manifest, releases, restart
-from backend.selfupdate.layout import BASE, Layout, architecture, lock_hash, python_version
+from backend.selfupdate.layout import (
+    BASE,
+    LAUNCHER_PROTOCOL,
+    Layout,
+    architecture,
+    incompatibility,
+    lock_hash,
+    python_version,
+)
 from scripts import release_update
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -167,8 +175,14 @@ class Running:
         return self
 
     def __exit__(self, *_):
+        # 让引导器自己收尾，它会把服务一起停掉。服务在自己的会话里，直接杀掉引导器的话，
+        # Linux 以外的系统上服务会留成孤儿进程，一直占着端口。
         if self.process.poll() is None:
-            self.process.kill()
+            self.process.send_signal(signal.SIGTERM)
+            try:
+                self.process.wait(15)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
         self.process.wait()
         self.process.stderr.close()
 
@@ -259,6 +273,101 @@ def test_rollback_interrupted_between_renames_is_finished_on_the_next_start(inst
     assert layout.state()["last"]["result"] == "rolled_back" and "trial" not in layout.state()
 
 
+def test_background_work_waits_until_the_launcher_has_confirmed_the_new_version(
+    installation, monkeypatch
+):
+    """没通过试运行时只有数据库会还原：确认之前动过的文件回不来，所以后台任务先不开工。"""
+    from backend.selfupdate.service import Updater
+
+    class Worker(BackgroundService):
+        steps = 0
+
+        def _step(self):
+            self.steps += 1
+            return 0.01
+
+    layout, library = installation.layout, SimpleNamespace(folder=installation.state / "live")
+
+    def updater(worker):
+        return Updater(library, "live", lambda: {"worker": worker})
+
+    # 平常启动，或者不是引导器拉起的：不用等。
+    layout.save({"last": {"result": "success"}})
+    monkeypatch.setenv("HOSHI_LAUNCHER", "1")
+    assert not updater(Worker()).hold_until_confirmed()
+    layout.save({"trial": {**installation.trial, "attempts": 1}})
+    monkeypatch.delenv("HOSHI_LAUNCHER")
+    assert not updater(Worker()).hold_until_confirmed()
+
+    monkeypatch.setenv("HOSHI_LAUNCHER", "1")
+    worker = Worker()
+    trying = updater(worker)
+    assert trying.hold_until_confirmed(poll=0.01)
+    worker.start()
+    try:
+        time.sleep(0.2)
+        # 线程在（健康检查照常通过，引导器才会确认），但一轮都没有开始。
+        assert worker.health() == "running" and worker.steps == 0
+        state = layout.state()
+        state.pop("trial")
+        layout.save(state)  # 引导器确认更新成功。
+        deadline = time.monotonic() + 5
+        while not worker.steps and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert worker.steps
+    finally:
+        worker.close()
+        trying.close()
+
+
+@pytest.mark.parametrize(
+    "change, reason",
+    [
+        ({}, ""),
+        ({"python": "2.7"}, "需要 Python 2.7"),
+        ({"launcher": LAUNCHER_PROTOCOL + 1}, "需要更新的引导器"),
+        ({"base_version": "1.0.1"}, "需要 1.0.1 或更高版本的镜像或套件"),
+        ({"lockhash": "new-dependencies"}, f"没有提供 {architecture()} 架构的依赖包"),
+        # 换了依赖但带着这个架构的依赖包：可以应用内更新。
+        ({"lockhash": "new-dependencies", "files": {architecture(): {}}}, ""),
+    ],
+    ids=["compatible", "python", "launcher", "base-version", "dependencies", "bundled-dependencies"],
+)
+def test_a_release_the_running_base_cannot_take_says_what_has_to_be_upgraded(change, reason):
+    abi = {"python": python_version(), "launcher": LAUNCHER_PROTOCOL, "base_version": "1.0.0"}
+    vendor = {"lockhash": "base-dependencies", "files": {}}
+    for key, value in change.items():
+        (abi if key in abi else vendor)[key] = value
+    found = manifest.full_upgrade_reason(
+        {"min_runtime_abi": abi, "layers": {"vendor": vendor}},
+        base_version="1.0.0", base_lock="base-dependencies", arch=architecture(),
+    )
+    assert reason in found and bool(found) == bool(reason)
+
+
+@pytest.mark.parametrize(
+    "change, reason",
+    [
+        ({}, ""),
+        ({"python": "2.7"}, "槽位需要 Python 2.7"),
+        ({"launcher": LAUNCHER_PROTOCOL + 1}, "槽位需要更新的引导器"),
+        ({"launcher": str(LAUNCHER_PROTOCOL)}, "槽位需要更新的引导器"),
+        ({"lockhash": "older-dependencies"}, "底座的依赖版本已经变了"),
+        ({"vendor": True, "arch": "another"}, "依赖是 another 架构"),
+        # 自带依赖的槽位不看底座的依赖版本。
+        ({"vendor": True, "lockhash": "older-dependencies"}, ""),
+    ],
+    ids=["compatible", "python", "launcher", "launcher-unreadable", "base-dependencies", "arch", "own-dependencies"],
+)
+def test_an_installed_slot_the_base_cannot_run_says_why(change, reason):
+    slot = {
+        "python": python_version(), "arch": architecture(), "launcher": LAUNCHER_PROTOCOL,
+        "lockhash": "base-dependencies", "vendor": False, **change,
+    }
+    found = incompatibility(slot, "base-dependencies")
+    assert reason in found and bool(found) == bool(reason)
+
+
 def test_slot_built_for_another_runtime_falls_back_to_the_base(installation):
     layout = installation.layout
     write_slot(layout, "2.0.0", lockhash="0" * 16)
@@ -291,7 +400,8 @@ def release(tmp_path, monkeypatch):
     shutil.copytree(
         ROOT / "backend", source / "backend", ignore=shutil.ignore_patterns("__pycache__", "*.sqlite3")
     )
-    (source / "backend/__init__.py").write_text('__version__ = "9.9.9"\n')
+    package = source / "backend/__init__.py"
+    package.write_text(package.read_text().replace(f'"{__version__}"', '"9.9.9"', 1))
     (source / release_update.INDEX).parent.mkdir(exist_ok=True)
     with closing(sqlite3.connect(source / release_update.INDEX)) as db:
         db.execute("CREATE TABLE years(year INTEGER)")

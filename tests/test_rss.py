@@ -1,12 +1,11 @@
 """RSS 请求限制、来源校验、解析与隐私保护。"""
 
 import base64
-from io import BytesIO
 from pathlib import Path
-from urllib.error import HTTPError
 
 import pytest
 from fastapi import HTTPException
+from http_fixtures import FakeReply, FakeSession
 
 from backend.clock import ManualClock
 from backend.rate_limit import DomainRateLimiter, is_local_host, parse_retry_after
@@ -144,54 +143,19 @@ def test_http_get_conditional_304_and_429(monkeypatch):
     limiter = DomainRateLimiter(clock=clock, defaults={"mikanani.me": (5.0, 5)}, sleeper=clock.advance)
     monkeypatch.setattr(transport_mod, "DOMAIN_LIMITER", limiter)
 
-    captured_headers = {}
-
-    class _FakeResp:
-        def __init__(self, status: int, body: bytes, headers: dict):
-            self.status = status
-            self._buf = BytesIO(body)
-            self.headers = headers
-
-        def read(self, n=-1):
-            return self._buf.read(n)
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-    class _FakeOpener:
-        def __init__(self, response):
-            self.response = response
-
-        def open(self, req, timeout=None):
-            captured_headers.clear()
-            captured_headers.update(dict(req.header_items()))
-            if isinstance(self.response, HTTPError):
-                raise self.response
-            return self.response
-
     # 1) 200 OK returns body + ETag/Last-Modified.
     url = "https://mikanani.me/RSS/Bangumi?bangumiId=1"
-    http = Http(direct=True)
-    http.opener = _FakeOpener(
-        _FakeResp(
-            200,
-            b"<rss/>",
-            {"ETag": '"v1-abc"', "Last-Modified": "Wed, 01 Apr 2026 12:00:00 GMT"},
-        )
-    )
-    status, body, etag, lm = http.get_conditional(url)
+    fresh = FakeReply(200, b"<rss/>", {"ETag": '"v1-abc"', "Last-Modified": "Wed, 01 Apr 2026 12:00:00 GMT"})
+    status, body, etag, lm = Http(direct=True, session=FakeSession(fresh)).get_conditional(url)
     assert status == 200
     assert body == b"<rss/>"
     assert etag == '"v1-abc"'
     assert lm == "Wed, 01 Apr 2026 12:00:00 GMT"
 
     # 2) 304 Not Modified passes conditional headers and returns zero-byte body.
-    not_modified = HTTPError(url, 304, "Not Modified", {"ETag": '"v2"'}, BytesIO())
-    http.opener = _FakeOpener(not_modified)
-    status, body, etag, lm = http.get_conditional(
+    not_modified = FakeReply(304, headers={"ETag": '"v2"'})
+    session = FakeSession(not_modified)
+    status, body, etag, lm = Http(direct=True, session=session).get_conditional(
         url,
         etag='"v1-abc"',
         last_modified="Wed, 01 Apr 2026 12:00:00 GMT",
@@ -201,14 +165,14 @@ def test_http_get_conditional_304_and_429(monkeypatch):
     assert body == b""
     assert etag == '"v2"'
     assert lm == "Wed, 01 Apr 2026 12:00:00 GMT"
-    assert captured_headers.get("If-none-match") == '"v1-abc"'
-    assert captured_headers.get("If-modified-since") == "Wed, 01 Apr 2026 12:00:00 GMT"
+    sent = session.requests[0].headers
+    assert sent["If-None-Match"] == '"v1-abc"'
+    assert sent["If-Modified-Since"] == "Wed, 01 Apr 2026 12:00:00 GMT"
 
     # 3) 429 triggers DOMAIN_LIMITER.note_retry_after.
-    limited = HTTPError(url, 429, "Too Many Requests", {"Retry-After": "9"}, BytesIO())
-    http.opener = _FakeOpener(limited)
+    limited = FakeReply(429, headers={"Retry-After": "9"})
     with pytest.raises(TransferError) as exc_429:
-        http.get_conditional(url)
+        Http(direct=True, session=FakeSession(limited)).get_conditional(url)
     assert exc_429.value.code == "RATE_LIMITED"
     assert limited.closed
     with pytest.raises(TransferError) as exc_cool:
@@ -396,7 +360,7 @@ def test_anibt_feed_reads_infohash_from_torrent_block_and_drops_foreign_enclosur
     assert item["group"] == "SweetSub&LoliHouse"
 
 
-def test_magnet_feeds_decode_base32_hash_and_ignore_placeholder_sizes():
+def test_animegarden_feed_decodes_base32_magnet_hash():
     items = feeds.parse_tracking_feed(ANIMEGARDEN_XML, "animegarden")
     assert len(items) == 1
     item = items[0]
@@ -406,6 +370,8 @@ def test_magnet_feeds_decode_base32_hash_and_ignore_placeholder_sizes():
     # AnimeGarden writes length="0" and dmhy length="1": placeholders, not sizes.
     assert item["size_bytes"] is None
 
+
+def test_dmhy_feed_placeholder_length_is_not_a_size():
     xml = f"""<rss><channel><item><title>{TITLE}</title>
     <link>http://share.dmhy.org/topics/view/731690_x.html</link>
     <enclosure url="magnet:?xt=urn:btih:{GARDEN_BTIH}" length="1" type="application/x-bittorrent" />
@@ -453,6 +419,7 @@ def test_normalize_feeds_accepts_new_sources_and_keeps_legacy_ones(tmp_path):
             {"type": "dmhy", "keyword": "冰之城墙"},
         ],
         cfg,
+        mode="demo",
     )
     assert [(f["type"], f["keyword"]) for f in out] == [
         ("anibt", "冰之城墙 LoliHouse"),
@@ -460,10 +427,10 @@ def test_normalize_feeds_accepts_new_sources_and_keeps_legacy_ones(tmp_path):
         ("dmhy", "冰之城墙"),
     ]
     with pytest.raises(HTTPException) as empty:
-        _normalize_feeds([{"type": "anibt", "keyword": "  "}], cfg)
+        _normalize_feeds([{"type": "anibt", "keyword": "  "}], cfg, mode="demo")
     assert empty.value.status_code == 422
     with pytest.raises(HTTPException) as unknown:
-        _normalize_feeds([{"type": "acgrip", "keyword": "x"}], cfg)
+        _normalize_feeds([{"type": "acgrip", "keyword": "x"}], cfg, mode="demo")
     assert "acgrip" in unknown.value.detail
 
 

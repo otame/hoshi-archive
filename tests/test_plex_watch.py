@@ -127,7 +127,7 @@ def test_a_sync_keeps_what_was_watched_and_where_it_stopped(connected):
 
 
 @pytest.mark.integration
-def test_a_webhook_rereads_the_item_or_the_library_from_plex(connected):
+def test_a_webhook_only_prompts_a_fresh_read_from_plex(connected):
     client, state, library = connected
     state["episodes"][1] = episode(8, viewCount=1, lastViewedAt=1_700_009_000)
     before = len(state["reads"])
@@ -148,6 +148,9 @@ def test_a_webhook_rereads_the_item_or_the_library_from_plex(connected):
     hook(client, "media.stop", 109)
     assert seen(library)[(1, 9)]["progress"] == 0.5
 
+
+@pytest.mark.integration
+def test_new_items_and_unknown_keys_read_the_library_again(connected):
     client, state, library = connected
     state["episodes"].append(episode(10))
     hook(client, "library.new", 110)
@@ -195,10 +198,10 @@ def test_the_webhook_address_is_its_only_credential(tmp_path, monkeypatch):
         assert shown == {"path": "/api/plex/webhook/" + secret, "connected": False, "last": shown["last"]}
         assert shown["last"]["event"] == "media.play"
         fresh = client.post(
-            "/api/plex/webhook/rotate", headers={"Origin": "http://testserver"}
+            "/api/plex/webhook/rotate", headers={"Origin": "http://localhost"}
         ).json()["path"]
         assert fresh != shown["path"]
-        client.post("/api/auth/logout", headers={"Origin": "http://testserver"})
+        client.post("/api/auth/logout", headers={"Origin": "http://localhost"})
         assert client.post("/api/plex/webhook/" + secret, data=payload).status_code == 401
         assert client.post(fresh, data=payload).status_code == 200
 
@@ -331,7 +334,7 @@ def test_a_followed_show_counts_what_plex_has_and_what_is_not_out_yet():
     assert "unaired" not in state(date(2026, 10, 26))
 
 
-def test_done_means_everything_expected_is_in_the_library_and_reviewed():
+def test_done_means_everything_expected_is_in_the_library():
     assert readiness.describe(collection({1: DONE, 2: DONE}))["done"] is True
     # A show still being followed is never "done", however far it has got.
     assert readiness.describe(collection({1: DONE}, lifecycle="tracking"))["done"] is False
@@ -342,6 +345,8 @@ def test_done_means_everything_expected_is_in_the_library_and_reviewed():
     had = readiness.describe(collection({1: {}, 2: {}}), by_id=PLEX)
     assert (had["stages"], had["settled"], had["done"]) == ({"library": 2}, 2, False)
 
+
+def test_plex_can_play_every_episode_before_pack_review_is_done():
     c = collection({1: DONE, 2: DONE})
     c["report"]["scope_candidates"] = [{"asset_id": "pack:extra.mkv"}]
     state = readiness.describe(c, by_id=PLEX)
@@ -420,8 +425,23 @@ def test_collections_carry_their_readiness(tmp_path):
         assert client.get(f"/api/collections/{cid}").json()["readiness"] == listed
 
 
+def test_the_link_opens_the_library_copy_that_holds_these_episodes():
+    # The same show sits in two Plex libraries; only the second has this season's files.
+    twice = {
+        ("tv", "tmdb:900001"): [
+            {"kind": "tv", "rating_key": "40", "seasons": {"2": [1, 2, 3]}},
+            {"kind": "tv", "rating_key": "41", "seasons": {"1": [1, 2]}},
+        ]
+    }
+    state = readiness.describe(
+        collection({1: DONE, 2: DONE}), by_id=twice, watch={}, machine=MACHINE
+    )
+    assert state["ready"] == 2
+    assert state["open_url"].endswith("%2Flibrary%2Fmetadata%2F41")
+
+
 @pytest.mark.integration
-def test_links_open_the_right_library_copy_on_the_chosen_web_app(tmp_path):
+def test_links_can_point_at_the_servers_own_web_app(tmp_path):
     # app.plex.tv only reaches a server through the account it is claimed by.
     assert plex.open_url(MACHINE, "7") == (
         f"https://app.plex.tv/desktop/#!/server/{MACHINE}/details?key=%2Flibrary%2Fmetadata%2F7"
@@ -442,19 +462,6 @@ def test_links_open_the_right_library_copy_on_the_chosen_web_app(tmp_path):
             assert client.put("/api/settings", json={"plex_web_url": bad}).status_code == 422
         saved = client.put("/api/settings", json={"plex_web_url": " http://nas.lan:32400 "})
         assert saved.status_code == 200 and saved.json()["plex_web_url"] == "http://nas.lan:32400"
-
-    # The same show sits in two Plex libraries; only the second has this season's files.
-    twice = {
-        ("tv", "tmdb:900001"): [
-            {"kind": "tv", "rating_key": "40", "seasons": {"2": [1, 2, 3]}},
-            {"kind": "tv", "rating_key": "41", "seasons": {"1": [1, 2]}},
-        ]
-    }
-    state = readiness.describe(
-        collection({1: DONE, 2: DONE}), by_id=twice, watch={}, machine=MACHINE
-    )
-    assert state["ready"] == 2
-    assert state["open_url"].endswith("%2Flibrary%2Fmetadata%2F41")
 
 
 @pytest.mark.integration

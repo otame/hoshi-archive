@@ -268,12 +268,6 @@ class ArtworkChoice(BaseModel):
     backdrop_url: str | None = Field(None, max_length=2000)
 
 
-class ArtworkUpload(BaseModel):
-    """已弃用：旧页面把图片 base64 编码后放进 JSON。请用 multipart/form-data 上传。"""
-
-    content_base64: str = Field(..., max_length=artwork.UPLOAD_LIMIT * 4 // 3 + 8)
-
-
 Season = Annotated[
     int | None,
     Query(ge=0, le=999, description="只说剧集的这一季（0 是特别篇）；不给就是整部作品"),
@@ -329,20 +323,15 @@ class StoredArtwork(BaseModel):
 @router.post(
     "/artwork/custom",
     responses=returns(StoredArtwork),
-    openapi_extra=uploads.request_body(ArtworkUpload, "PNG、WebP 或 JPEG 图片，不超过 4 MiB"),
+    openapi_extra=uploads.file_body("PNG、WebP 或 JPEG 图片，不超过 4 MiB"),
 )
 def upload_artwork(
     request: Request,
-    payload: Annotated[
-        uploads.Upload | ArtworkUpload,
-        Depends(uploads.file_or_json(ArtworkUpload, artwork.UPLOAD_LIMIT)),
-    ],
+    payload: Annotated[uploads.Upload, Depends(uploads.file_only(artwork.UPLOAD_LIMIT))],
 ):
     """上传自定义标题 Logo 或横幅图（multipart 的 file 字段）。"""
     root, _ = _state(request)
-    if isinstance(payload, uploads.Upload):
-        return _call(artwork.save_upload, root, payload.data)
-    return _call(artwork.save_upload, root, payload.content_base64)
+    return _call(artwork.save_upload, root, payload.data)
 
 
 @router.get("/artwork/custom/{name}")

@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "../api/client";
-import { useAction } from "../api/load";
+import { useAction, useLoad } from "../api/load";
+import { usePolling } from "../lib/polling";
 import { settingsRoute } from "../settings/settingsModel";
 import { Notice } from "../components/ui";
 import { bytes } from "../lib/format";
@@ -27,8 +28,13 @@ export function BaiduImport({ prefix, disabled }: { prefix: string; disabled: bo
 }
 
 function Disk({ base, disabled }: { base: string; disabled: boolean }) {
-  const [status, setStatus] = useState<Status>();
-  const [error, setError] = useState("");
+  const { data: status, error, refresh, replace: setStatus } = useLoad<Status>(base);
+  // 有回传或监控在进行时照 6 秒读，没有任务时放慢；还没连接百度网盘就不用再问。
+  usePolling(refresh, {
+    fastMs: 6000,
+    active: !!status?.jobs.some((job) => job.active),
+    enabled: !!status?.configured,
+  });
   const [folder, setFolder] = useState("");
   const [rows, setRows] = useState<Entry[]>([]);
   const [selected, select] = useState("");
@@ -41,24 +47,6 @@ function Disk({ base, disabled }: { base: string; disabled: boolean }) {
   const busy = disabled || action.busy;
   const magnet = source.trim().startsWith("magnet:");
   const join = (name: string) => folder ? folder + "/" + name : name;
-  useEffect(() => {
-    const ctrl = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
-      try {
-        const next = await api<Status>(base, "GET", undefined, ctrl.signal);
-        if (ctrl.signal.aborted) return;
-        setStatus(next);
-        setError("");
-        if (next.configured) timer = setTimeout(poll, 6000);
-      } catch (e) {
-        if (!ctrl.signal.aborted) setError((e as Error).message);
-      }
-    }
-    void poll();
-    return () => { clearTimeout(timer); ctrl.abort(); };
-  }, [base]);
-
   const browse = (path: string) => action.run(async () => {
     const result = await api<{items: Entry[]}>(base + "/files?path=" + encodeURIComponent(path));
     setRows(result.items);

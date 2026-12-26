@@ -67,7 +67,7 @@ def test_finished_after_the_new_season_started_waits_seven_days():
     assert _assess(show, done, last + 7 * 86400)["state"] == "due"
 
 
-def test_the_premiere_or_first_download_decides_the_next_season():
+def test_a_show_that_premieres_early_counts_for_the_next_season():
     # Starts on 25 September, two weeks before the autumn season: an autumn show.
     late_september = _assess(_show("2026-09-25"), _installed(KEYS, _local(2026, 12, 20)), 0)
     assert late_september["due"] == _local(2027, 1, 1)
@@ -75,6 +75,8 @@ def test_the_premiere_or_first_download_decides_the_next_season():
     winter = _assess(_show("2026-12-22"), _installed(KEYS, _local(2027, 3, 20)), 0)
     assert winter["due"] == _local(2027, 4, 1)
 
+
+def test_without_air_dates_the_first_download_stands_in_for_the_premiere():
     show = _show("")
     item = _assess(show, _installed(KEYS, _local(2026, 10, 5)), 0, created="2026-10-04T00:00:00+00:00")
     assert item["due"] == _local(2027, 1, 1)
@@ -147,13 +149,16 @@ def test_a_finished_show_moves_to_the_tv_library_when_the_new_season_starts(tmp_
     cid = _finished_show(client, library)
     bangumi, tv = tmp_path / "Bangumi", Path(library.config()["tv_root"])
     assert len(_videos(bangumi)) == 6 and not _videos(tv)
-    # 手工放入的字幕随正片搬迁，NAS 缩略图不计入迁移清单。
+    # 手工放入的字幕随正片搬迁，NAS 缩略图和 netatalk 的资源分支不计入迁移清单。
     season = _videos(bangumi)[0].parent
     subtitle = season / "S01E01.extra.zh.ass"
     subtitle.write_bytes(b"[Script Info]\n")
     eadir = season / "@eaDir"
     eadir.mkdir()
     (eadir / "SYNOVIDEO_VIDEO_SCREENSHOT.jpg").write_bytes(b"thumb")
+    forks = season / ".AppleDouble"
+    forks.mkdir()
+    (forks / "S01E01.mkv").write_bytes(b"resource fork")
 
     clock.set(_local(2026, 12, 31, 23))
     assert library._season_end() is False
@@ -316,10 +321,10 @@ def test_moving_to_another_disk_copies_and_verifies(tmp_path, monkeypatch):
     client, library, clock = _app(tmp_path)
     cid = _finished_show(client, library)
 
-    def other_disk(old, new):
+    def other_disk(old, new, **_):
         raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), str(new))
 
-    monkeypatch.setattr(relocation, "_new_name", other_disk)
+    monkeypatch.setattr(relocation, "rename_new", other_disk)
     _new_season(library, clock)
     assert library._season_end() is True
     tv = Path(library.config()["tv_root"])

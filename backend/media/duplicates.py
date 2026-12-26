@@ -511,7 +511,7 @@ def _seeding_index(
     writes_by_dest: dict[str, dict],
 ):
     """Build inode and path lookup tables for files pinned by active/seeding downloads."""
-    mode = config.get("mode", "demo")
+    mode = config.get("mode", "live")
     tpath = transfer_path(Path(data_dir), mode)
     inode_transfers: dict[tuple[int, int], list[str]] = defaultdict(list)
     path_transfers: dict[str, list[str]] = defaultdict(list)
@@ -1297,13 +1297,3 @@ def inspect_collection(library, cid: str) -> dict:
     """Inspect one collection on demand via a Library instance."""
     c = library.collection(cid)
     return inspect(library.folder, library._config_for(c), c)
-
-
-def inspect_library(library) -> list[dict]:
-    """Inspect all listed collections on demand (read-only)."""
-    results = []
-    for c in library.listed():
-        audit = inspect(library.folder, library._config_for(c), c)
-        if audit["groups"] or audit["renumbered"]:
-            results.append(audit)
-    return results

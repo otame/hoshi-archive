@@ -7,7 +7,7 @@ from fastapi import HTTPException
 
 from ..activity import repeated_error
 from ..db import change_stamp, library_path
-from ..settings import library_root_for, validated
+from ..settings import READ_ONLY, RETIRED, library_root_for, validated
 from ..storage import (
     compute_collection_identity,
     compute_owner_key,
@@ -47,32 +47,45 @@ class Records:
             if not isinstance(saved, dict):
                 saved = {}
             self._saved_config = (seen, saved)
-        allowed = self.default.keys() - {"mode", "ffprobe"}
+        allowed = self.default.keys() - READ_ONLY
         filtered = {k: v for k, v in saved.items() if k in allowed}
         if "plex_section_tiers" in filtered and not isinstance(
             filtered["plex_section_tiers"], dict
         ):
             filtered.pop("plex_section_tiers", None)
         merged = {**self.default, **filtered}
-        # 老版本只支持 Prowlarr，保留已有索引器，直到用户主动切换到直连。
-        if "u2_mode" not in filtered and filtered.get("prowlarr_url"):
-            merged["u2_mode"] = "prowlarr"
         merged["plex_section_tiers"] = dict(merged.get("plex_section_tiers") or {})
         for k, v in list(merged.items()):
             if isinstance(v, list):
                 merged[k] = list(v)
         return merged
 
+    def forget_retired_settings(self):
+        """抹掉已移除的设置项留在库里的值（其中有密钥和密码）。返回抹掉了哪几项。"""
+        with self.store.tx() as run:
+            row = run("SELECT value FROM settings WHERE id=1").mappings().first()
+            try:
+                saved = json.loads(row["value"]) if row else {}
+            except ValueError:
+                return []
+            gone = sorted(RETIRED & saved.keys()) if isinstance(saved, dict) else []
+            if gone:
+                run(
+                    "UPDATE settings SET value=? WHERE id=1",
+                    (dump({k: v for k, v in saved.items() if k not in RETIRED}),),
+                )
+        return gone
+
     def configure(self, patch):
         result = validated(self.config(), patch)
         with self.store.tx() as run:
             run(
                 "INSERT OR REPLACE INTO settings VALUES (1,?)",
-                (dump({k: result[k] for k in result if k not in {"mode", "ffprobe"}}),),
+                (dump({k: result[k] for k in result if k not in READ_ONLY}),),
             )
             run("UPDATE collections SET media_revision=media_revision+1,next_run=0 WHERE cancelled=0")
             self.log(run, None, "settings", "已保存片库配置")
-        self.downloads.login.clear()  # 用户可能刚在下载器里改好了密码。
+        self.downloads.login.clear()  # 用户可能刚换好了下载器的 API Key。
         self.season_checked = 0.0  # 刚打开季度完结处理时马上看一次。
         self.season_end.wake_event.set()
         self.changed.set()

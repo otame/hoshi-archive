@@ -21,7 +21,7 @@ from ..transfers.store import db as transfer_db
 from ..transfers.store import dumps, load
 from ..transfers.torrents import TransferError
 from . import rar
-from .cleanup import _receipt, _unlink_recorded, own_folder, prune
+from .cleanup import SYSTEM_FILES, _receipt, _unlink_recorded, own_folder, prune
 from .core import (
     AUDIO_SUFFIXES,
     FONT_SUFFIXES,
@@ -53,7 +53,6 @@ DISPOSABLE = frozenset(
 # Subtitles and video that publishing does not read. Like any other video or subtitle without
 # a verified copy, they may belong to an episode and keep the whole download.
 UNREAD_MEDIA = frozenset({".mks", ".vob"})
-DISPOSABLE_NAMES = frozenset({"thumbs.db", "desktop.ini", ".ds_store"})
 MANUAL_REVIEW = service.CLEANUP_STOPPED
 
 
@@ -67,7 +66,7 @@ def disposable(relative):
     name = path.name.casefold()
     return (
         path.suffix.lower() in DISPOSABLE
-        or name in DISPOSABLE_NAMES
+        or name in SYSTEM_FILES
         or name.startswith("_____padding_file_")
         or ".pad" in path.parts[:-1]
         or collectible_audio(str(path))

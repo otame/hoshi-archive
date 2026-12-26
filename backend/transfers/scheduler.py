@@ -16,14 +16,14 @@ _RETRY, _RETRY_MAX = 5, 60
 
 
 class LoginGuard:
-    """账号或密钥被拒绝后，后台停一段时间再试，每次更久。
+    """API Key 被拒绝后，后台停一段时间再试，每次更久。
 
-    qB 默认连续认证失败 5 次就封禁来源地址，不能按同步的节奏反复登录。同步、指令、核对和
+    qB 默认连续认证失败 5 次就封禁来源地址，不能按同步的节奏反复请求。同步、指令、核对和
     源文件清理共用这一份等待期。保存设置、连接测试通过或手动重新检查后立即再试。用户直接
     操作下载器的请求不经过这里。
     """
 
-    _FIELDS = ("qb_url", "qb_username", "qb_password", "qb_api_key")
+    _FIELDS = ("qb_url", "qb_api_key")
     _HOLD, _HOLD_MAX = 60, 3600
 
     def __init__(self, clock):

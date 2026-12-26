@@ -2,11 +2,11 @@ import base64
 import errno
 import io
 import json
-import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Event
+from threading import Event, get_ident
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,6 +14,7 @@ from test_media import MOVIE
 from test_upgrade import _drain
 
 from backend.app import create_app
+from backend.clock import ManualClock
 from backend.media import network, pack_review, pack_routes, pack_sources, publish
 from backend.media.adoption import adopt
 from backend.media.core import stamp
@@ -53,15 +54,6 @@ def archive(files):
 def pack(files, filename="整季.chs.zip"):
     """multipart/form-data 上传的字幕包（client.post 的 files=）。"""
     return {"file": (filename, archive(files), "application/zip")}
-
-
-def legacy_pack(files, filename="整季.chs.zip"):
-    """已弃用的 JSON 上传：旧页面把字幕包 base64 编码后放进 JSON。"""
-    return {
-        "source": "upload",
-        "filename": filename,
-        "content_base64": base64.b64encode(archive(files)).decode(),
-    }
 
 
 def test_draft_not_visible_to_worker_and_atomic_confirm(tmp_path):
@@ -138,8 +130,6 @@ def test_selections_scope_ambiguity_and_stale_drafts(tmp_path):
     single = base.replace("subtitle-packs", "subtitle-inputs")
     old = client.post(single, files=pack(["S01E01.chs.srt"]))
     assert old.status_code == 409 and not pool(lib.folder, c)
-    legacy = client.post(single, json=legacy_pack(["S01E01.chs.srt"]))
-    assert legacy.status_code == 409 and not pool(lib.folder, c)
 
 
 def test_cross_season_subtitles_require_manual_override(tmp_path):
@@ -176,14 +166,32 @@ def test_multi_season_archive_selects_only_labels_with_proven_membership(tmp_pat
     assert "不属于" in review["Season 02/01.chs.srt"]
     assert "特典" in review["OP/01.chs.srt"]
     assert review["Extras/01.chs.srt"] == review["OP/01.chs.srt"]
-    # 包名写明是特典时，里面的普通文件名也要核对。
+
+
+def test_bonus_archive_requires_review_even_with_plain_file_names(tmp_path):
+    client, _, _, base = client_and_order(tmp_path)
     draft = client.post(base + "/preview", files=pack(["01.chs.srt"], "Show OP.chs.zip")).json()
     item, = draft["items"]
     assert item["review_reason"] and not item["unavailable"]
     assert not draft["rows"][0]["selected"]
 
 
-def test_forum_failures_are_told_from_no_hits_and_fall_back_to_search(tmp_path, monkeypatch):
+def test_searches_whole_forum_when_latest_index_unreachable(tmp_path, monkeypatch):
+    def read(url, *_):
+        if "forum-37-" in url:
+            raise network.MediaError("SUBTITLE_TIMEOUT", "字幕站点响应超时")
+        if "search.php" in url:
+            return b"<h3 class='xs3'><a href='thread-123-1-1.html'>Shana BD</a></h3>"
+        return (
+            '<title>Shana</title><a href="attachment.php?id=1">全集SC.zip</a>'.encode()
+        )
+
+    monkeypatch.setattr(network, "_read", read)
+    result = pack_sources.forum_packages(tmp_path, {"work": {"title": "Shana"}})
+    assert result["items"][0]["label"] == "全集SC.zip" and not result["issues"]
+
+
+def test_failures_distinguished_from_no_hits(tmp_path, monkeypatch):
     def offline(*_):
         raise network.MediaError("SUBTITLE_CONNECTION", "无法连接字幕站点")
 
@@ -195,29 +203,28 @@ def test_forum_failures_are_told_from_no_hits_and_fall_back_to_search(tmp_path, 
     clean = pack_sources.forum_packages(tmp_path / "empty", work)
     assert clean == {"items": [], "issues": []}
 
-    def read(url, *_):
-        if "forum-37-" in url:
-            raise network.MediaError("SUBTITLE_TIMEOUT", "字幕站点响应超时")
-        if "search.php" in url:
-            return b"<h3 class='xs3'><a href='thread-123-1-1.html'>Shana BD</a></h3>"
-        return (
-            '<title>Shana</title><a href="attachment.php?id=1">全集SC.zip</a>'.encode()
-        )
-
-    monkeypatch.setattr(network, "_read", read)
-    result = pack_sources.forum_packages(tmp_path / "search", {"work": {"title": "Shana"}})
-    assert result["items"][0]["label"] == "全集SC.zip" and not result["issues"]
-
 
 def test_slow_source_is_asked_once_and_its_outcomes_are_told_apart(tmp_path, monkeypatch):
     """字幕站很慢时：重复点击只问一次，片单照常打开；刷新才重新问，失败时说明上次什么时候成功。"""
+    from backend.routes import collections as collection_routes
+
     client, _, c, base = client_and_order(tmp_path)
     release, asked = Event(), []
     page = '<title>星轨档案</title><a href="attachment.php?id=1">全集SC.zip</a>'.encode()
+    # 耗时按假时钟算：只有字幕站那一趟走了 3 秒，其余不走表，机器再忙分账也是这两个数。
+    clock, started, everyone_waits = ManualClock(), {}, Event()
+
+    def now():
+        # 每个请求第一次看表，就是它开始等字幕站的那一刻。
+        started.setdefault(get_ident(), clock.monotonic())
+        if len(started) == 3:
+            everyone_waits.set()
+        return clock.monotonic()
 
     def slow(url, *_):
         asked.append(url)
-        assert release.wait(10)
+        assert release.wait(60)
+        clock.advance(3)
         return page
 
     def search(**extra):
@@ -228,23 +235,28 @@ def test_slow_source_is_asked_once_and_its_outcomes_are_told_apart(tmp_path, mon
         return response
 
     monkeypatch.setattr(network, "_read", slow)
+    monkeypatch.setattr(network, "monotonic", now)
+    monkeypatch.setattr(pack_routes, "time", SimpleNamespace(monotonic=clock.monotonic))
+    monkeypatch.setattr(
+        collection_routes, "time", SimpleNamespace(perf_counter=clock.monotonic)
+    )
     with ThreadPoolExecutor(3) as pool_:
         waiting = [pool_.submit(search) for _ in range(3)]
-        deadline = time.monotonic() + 5
-        while sum(f["waiting"] for f in network._flights.values()) < 2:
-            assert time.monotonic() < deadline
-            time.sleep(0.01)
-        assert client.get(f"/api/collections/{c['id']}").status_code == 200
-        time.sleep(0.2)
-        release.set()
+        try:
+            # 三个请求都开始等了才放行：一个在问字幕站，另外两个等它的结果。
+            assert everyone_waits.wait(60)
+            assert sum(f["waiting"] for f in network._flights.values()) == 2
+            assert client.get(f"/api/collections/{c['id']}").status_code == 200
+        finally:
+            release.set()
         answers = [w.result() for w in waiting]
     assert len(asked) == 1
     for answer in answers:
         body = answer.json()
         assert [i["label"] for i in body["items"]] == ["全集SC.zip"] and not body["issues"]
-        assert body["elapsed"] >= 0.2 and body["last_success"] and not body["cached"]
+        assert body["elapsed"] == 3 and body["last_success"] and not body["cached"]
         spent = dict(part.split(";dur=") for part in answer.headers["Server-Timing"].split(", "))
-        assert float(spent["source"]) >= 200 > float(spent["local"])
+        assert (float(spent["source"]), float(spent["local"])) == (3000, 0)
 
     cached = search().json()
     assert cached["cached"] and cached["last_success"] and len(asked) == 1
@@ -271,23 +283,18 @@ def test_upload_limit_and_file_name_are_checked_before_unpacking(tmp_path):
         assert refused.status_code == 422 and refused.json()["detail"] == "上传文件名无效"
     missing = client.post(base + "/preview", files={"other": ("a.zip", archive(["01.srt"]))})
     assert missing.status_code == 422 and missing.json()["detail"] == "上传文件名无效"
+    # 字幕包只收 multipart 的 file 字段，放进 JSON 的 base64 不再接受。
+    encoded = {
+        "source": "upload",
+        "filename": "整季.chs.zip",
+        "content_base64": base64.b64encode(archive(["01.chs.srt"])).decode(),
+    }
+    refused = client.post(base + "/preview", json=encoded)
+    assert refused.status_code == 422 and refused.json()["detail"] == "请选择在线字幕包或上传文件"
     assert not pack_review.latest(lib.folder, c["id"])
     client.post(f"/api/collections/{c['id']}/pause")
     paused = client.post(base + "/preview", files=pack(["01.chs.srt"]))
     assert paused.status_code == 409 and paused.json()["detail"] == "请先恢复片单"
-
-
-def test_legacy_json_upload_still_previews(tmp_path):
-    """已弃用：打开得早的页面还会把字幕包 base64 编码后放进 JSON。"""
-    client, _, _, base = client_and_order(tmp_path)
-    draft = client.post(base + "/preview", json=legacy_pack(["01.chs.srt", "02.chs.srt"]))
-    assert draft.status_code == 200 and draft.json()["name"] == "整季.chs.zip"
-    assert [r["key"] for r in draft.json()["rows"] if r["selected"]] == ["S01E01", "S01E02"]
-    too_big = {**legacy_pack([]), "content_base64": "A" * (48 * 1024 * 1024 + 1)}
-    assert client.post(base + "/preview", json=too_big).status_code == 413
-    broken = {**legacy_pack([]), "content_base64": "not base64!"}
-    refused = client.post(base + "/preview", json=broken)
-    assert refused.status_code == 422 and refused.json()["detail"] == "字幕包编码无效"
 
 
 def test_auto_satisfied_episodes_still_preselect_pack_matches(tmp_path):
@@ -1037,7 +1044,7 @@ def test_pack_preview_blocks_remake_year_and_count_mismatch_but_allows_reissue_r
 
 
 def test_series_pack_groups_by_folder_and_layout_with_missing_and_revision_conflicts(tmp_path):
-    """H73：系列包按子目录和版式分组，首集保留多候选不误选；删一集加修订版时分别提示缺集和版本冲突且不跨目录填补。"""
+    """系列包按子目录和版式分组，首集保留多候选不误选；删一集加修订版时分别提示缺集和版本冲突且不跨目录填补。"""
     app = create_app(tmp_path, "demo", start_worker=False)
     lib = app.state.library
     client = TestClient(app)

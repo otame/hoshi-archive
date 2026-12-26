@@ -1,6 +1,5 @@
 """RAR subtitle packs unpack like ZIP and 7z packs, under the same safety rules."""
 
-import base64
 import json
 
 import pytest
@@ -25,7 +24,7 @@ def season(folder="简体/", password=None):
     )
 
 
-def test_rar_pack_unpacks_subtitles_and_asks_for_the_password_of_protected_ones():
+def test_rar_pack_unpacks_subtitles_in_chinese_folders():
     blob = rar5(
         ("简体/", None),
         ("简体/魔王2099 - 01.chs.srt", srt("简体对白")),
@@ -37,25 +36,12 @@ def test_rar_pack_unpacks_subtitles_and_asks_for_the_password_of_protected_ones(
         ("繁體/魔王2099 - 01.cht.srt", srt("繁體對白")),
     ]
 
-    blob = rar5(
-        member("简体/01.srt", srt("对白"), password="字幕组"),
-        ("说明.srt", srt("公开")),
-    )
-    for password, code in [
-        ("", "ARCHIVE_PASSWORD"),
-        ("wrong", "ARCHIVE_PASSWORD_WRONG"),
-    ]:
-        with pytest.raises(MediaError) as caught:
-            unpack("pack.rar", blob, TEXT, password)
-        assert caught.value.code == code
-    members = dict(unpack("pack.rar", blob, TEXT, "字幕组"))
-    assert members["简体/01.srt"] == srt("对白")
-
 
 @pytest.mark.parametrize(
     "blob, message",
     [
         (rar5(("../evil.srt", srt("x"))), "非安全路径"),
+        (rar5(("/etc/evil.srt", srt("x"))), "非安全路径"),
         (rar5(("a.srt", srt("x")), ("A.SRT", srt("y"))), "重复条目"),
         (rar5(member("a.srt", link="/etc/passwd")), "链接"),
         (rar5(("inner.zip", b"PK")), "嵌套"),
@@ -64,6 +50,7 @@ def test_rar_pack_unpacks_subtitles_and_asks_for_the_password_of_protected_ones(
     ],
     ids=[
         "parent",
+        "absolute",
         "duplicate",
         "link",
         "nested",
@@ -77,7 +64,7 @@ def test_rar_pack_refuses_unsafe_members(blob, message):
     assert caught.value.code == "ARCHIVE_UNSAFE" and message in caught.value.message
 
 
-def test_oversized_and_damaged_rar_packs_are_refused(tmp_path):
+def test_rar_pack_limits_hold_before_and_during_unpacking(tmp_path):
     huge = rar5(member("a.srt", srt("x"), size=subtitles.LIMIT_FILE + 1))
     with pytest.raises(MediaError) as caught:
         unpack("pack.rar", huge, TEXT)
@@ -91,6 +78,8 @@ def test_oversized_and_damaged_rar_packs_are_refused(tmp_path):
         assert caught.value.code == "ARCHIVE_LIMIT"
     assert rar.read(path, ["b.srt"], 10**6, 10**6) == [("b.srt", srt("二" * 100))]
 
+
+def test_damaged_rar_pack_is_reported_as_invalid():
     for blob in [
         rar5(member("a.srt", srt("x"), crc=1)),
         rar5(member("a.srt", srt("x"), size=5)),
@@ -122,24 +111,44 @@ def test_nekomoe_rar_pack_is_listed_downloaded_and_previewed(tmp_path, monkeypat
     assert len(draft["rows"]) == 12 and all(r["selected"] for r in draft["rows"])
 
 
+def test_mixed_rar_members_require_the_password_for_the_protected_subtitle():
+    blob = rar5(
+        member("简体/01.srt", srt("对白"), password="字幕组"),
+        ("说明.srt", srt("公开")),
+    )
+    for password, code in [
+        ("", "ARCHIVE_PASSWORD"),
+        ("wrong", "ARCHIVE_PASSWORD_WRONG"),
+    ]:
+        with pytest.raises(MediaError) as caught:
+            unpack("pack.rar", blob, TEXT, password)
+        assert caught.value.code == code
+    members = dict(unpack("pack.rar", blob, TEXT, "字幕组"))
+    assert members["简体/01.srt"] == srt("对白")
+
+
 @pytest.mark.integration
 def test_uploaded_encrypted_rar_asks_for_its_password(tmp_path):
     client, base = order(tmp_path)
-    upload = {
-        "source": "upload",
-        "filename": "整季.chs.rar",
-        "content_base64": base64.b64encode(season(password="字幕组")).decode(),
-    }
+    upload = {"file": ("整季.chs.rar", season(password="字幕组"))}
     for extra, code in [
         ({}, "ARCHIVE_PASSWORD"),
         ({"password": "x"}, "ARCHIVE_PASSWORD_WRONG"),
     ]:
-        response = client.post(base + "/preview", json={**upload, **extra})
+        response = client.post(base + "/preview", files=upload, data=extra)
         assert response.status_code == 422
         assert response.json()["detail"]["code"] == code
+    for bad in ["x" * 128, "a\x00b"]:
+        response = client.post(base + "/preview", files=upload, data={"password": bad})
+        assert (
+            response.status_code == 422 and response.json()["detail"] == "解压密码无效"
+        )
+    # A form field is always text. An online pack is chosen with JSON, where the password
+    # can also be a number or hold a lone surrogate; it is checked before anything is fetched.
+    online = {"source": "nekomoe", "post": pack_sources.GROUP_PAGE, "url": "https://nekomoe.xyz/a.rar"}
     for bad in [123, "x" * 128, "a\x00b", "\ud800"]:
         # json.dumps escapes the lone surrogate, as a browser would.
-        payload = json.dumps({**upload, "password": bad})
+        payload = json.dumps({**online, "password": bad})
         response = client.post(
             base + "/preview",
             content=payload,
@@ -148,7 +157,7 @@ def test_uploaded_encrypted_rar_asks_for_its_password(tmp_path):
         assert (
             response.status_code == 422 and response.json()["detail"] == "解压密码无效"
         )
-    draft = client.post(base + "/preview", json={**upload, "password": "字幕组"}).json()
+    draft = client.post(base + "/preview", files=upload, data={"password": "字幕组"}).json()
     assert len(draft["rows"]) == 12 and all(r["selected"] for r in draft["rows"])
 
 

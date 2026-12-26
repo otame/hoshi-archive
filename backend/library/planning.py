@@ -154,7 +154,7 @@ class Planning:
             )
             if not incompatible or not (same or same_name):
                 continue
-            # H74：剧集组不包含 S00 特别篇时，S00（aired）可与同库正篇剧集组共存，不切换整剧排序。
+            # 剧集组不包含 S00 特别篇时，S00（aired）可与同库正篇剧集组共存，不切换整剧排序。
             other_seasons = {t.get("season") for t in json.loads(r["targets"] or "[]")}
             if own["provider"] == other.get("provider"):
                 if (

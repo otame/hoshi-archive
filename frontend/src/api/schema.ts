@@ -570,13 +570,13 @@ export interface paths {
         };
         /**
          * 核对库内文件与下载清单是否同一版本
-         * @description H48：分开展示文件名标注、容器实际轨道、历史来源与发行清单大小核对（严格只读）。
+         * @description 分开展示文件名标注、容器实际轨道、历史来源与发行清单大小核对（严格只读）。
          */
         get: operations["compare_edition"];
         put?: never;
         /**
          * 按提供的文件清单核对库内版本
-         * @description H48：按提供的发行清单与跨季偏移核对库内视频与字幕大小（仅提示，绝不自动覆盖或删除）。
+         * @description 按提供的发行清单与跨季偏移核对库内视频与字幕大小（仅提示，绝不自动覆盖或删除）。
          */
         post: operations["compare_edition_manifest"];
         delete?: never;
@@ -1125,7 +1125,7 @@ export interface paths {
         };
         /**
          * 一份候选字幕的开头几句
-         * @description H76：展开单条候选字幕时按需读取预览对白，避免在片单和计划响应中重复传输正文。
+         * @description 展开单条候选字幕时按需读取预览对白，避免在片单和计划响应中重复传输正文。
          */
         get: operations["preview_subtitle"];
         put?: never;
@@ -1647,7 +1647,7 @@ export interface paths {
         };
         /**
          * 扫描 Other 目录里没被 Plex 引用的视频
-         * @description H69/H70：扫描剧集或电影 Other 目录中未被 Plex 正篇引用的视频与同名字幕。
+         * @description 扫描剧集或电影 Other 目录中未被 Plex 正篇引用的视频与同名字幕。
          *
          *     几秒内读不完时返回 ``state: running`` 和进度，过一会儿用同一个地址再取。
          */
@@ -1675,7 +1675,7 @@ export interface paths {
         put?: never;
         /**
          * 按预览把视频和字幕移入目标库
-         * @description H69/H70：确认预览后将选中视频与外挂字幕移入目标库，原目录其余文件不变，支持撤销。
+         * @description 确认预览后将选中视频与外挂字幕移入目标库，原目录其余文件不变，支持撤销。
          */
         post: operations["apply_other_videos"];
         delete?: never;
@@ -1695,7 +1695,7 @@ export interface paths {
         put?: never;
         /**
          * 预览把 Other 目录里的视频移入目标库
-         * @description H69/H70：只读预览将 Other 中的独立电影或独立剧集移入目标库，含字幕后缀规范提示。
+         * @description 只读预览将 Other 中的独立电影或独立剧集移入目标库，含字幕后缀规范提示。
          */
         post: operations["preview_other_videos"];
         delete?: never;
@@ -1713,7 +1713,7 @@ export interface paths {
         };
         /**
          * 库存视频和外挂字幕的集号对照
-         * @description H44：分别列出该季/特别篇的视频与外挂字幕及其集号、片长和字幕时间轴摘要。
+         * @description 分别列出该季/特别篇的视频与外挂字幕及其集号、片长和字幕时间轴摘要。
          */
         get: operations["get_pairing"];
         put?: never;
@@ -1735,7 +1735,7 @@ export interface paths {
         put?: never;
         /**
          * 按预览给视频和字幕改名，返回可撤销的批次号
-         * @description H44：确认后执行视频与字幕的改名/重新配对，不改字幕正文，返回批次号供撤销。
+         * @description 确认后执行视频与字幕的改名/重新配对，不改字幕正文，返回批次号供撤销。
          */
         post: operations["apply_pairing"];
         delete?: never;
@@ -1755,7 +1755,7 @@ export interface paths {
         put?: never;
         /**
          * 预览改名或重新配对后的结果
-         * @description H44：预览只改名或重新配对后的双时间轴与冲突情况，不改动任何文件。
+         * @description 预览只改名或重新配对后的双时间轴与冲突情况，不改动任何文件。
          */
         post: operations["preview_pairing"];
         delete?: never;
@@ -1775,7 +1775,7 @@ export interface paths {
         put?: never;
         /**
          * 撤销一批改名，把文件移回原路径
-         * @description H44：撤销整组改名/配对变更，还原全部文件到原路径。
+         * @description 撤销整组改名/配对变更，还原全部文件到原路径。
          */
         post: operations["undo_pairing"];
         delete?: never;
@@ -1815,7 +1815,7 @@ export interface paths {
         put?: never;
         /**
          * 按预览移动并改名错季的文件
-         * @description H43：确认预览后执行错季改号，原季 Other / 附加文件保持不动。
+         * @description 确认预览后执行错季改号，原季 Other / 附加文件保持不动。
          */
         post: operations["apply_season_remap"];
         delete?: never;
@@ -1835,7 +1835,7 @@ export interface paths {
         put?: never;
         /**
          * 预览把错季的文件改到另一季
-         * @description H43：错季改号只读预览（视频、同名字幕、原季保留的 Other、缺集与原播放记录说明）。
+         * @description 错季改号只读预览（视频、同名字幕、原季保留的 Other、缺集与原播放记录说明）。
          */
         post: operations["preview_season_remap"];
         delete?: never;
@@ -2717,7 +2717,7 @@ export interface components {
         };
         /**
          * AdoptionState
-         * @description H24：区分「已建立片单」与「库存文件已识别」。
+         * @description 区分「已建立片单」与「库存文件已识别」。
          */
         AdoptionState: {
             /** Adopted Files */
@@ -3901,7 +3901,7 @@ export interface components {
             };
             /**
              * Service
-             * @description plex、bangumi、proxy、qb、u2、prowlarr、nyaa、dmhy、mikan、tmdb、tvdb，或 download_root、tv_root、movie_root、tracking_root、font_root 目录
+             * @description plex、bangumi、proxy、qb、nyaa、dmhy、mikan、tmdb、tvdb，或 download_root、tv_root、movie_root、tracking_root、font_root 目录
              */
             service?: string | null;
         } & {
@@ -4379,7 +4379,7 @@ export interface components {
         };
         /**
          * EditionCompareRequest
-         * @description H48：版本特征与发行清单只读比对。
+         * @description 版本特征与发行清单只读比对。
          */
         EditionCompareRequest: {
             /**
@@ -4592,18 +4592,101 @@ export interface components {
          * @description 入库预览。确认时把 plan_version 原样交回。
          */
         EntryPlan: {
+            /**
+             * Arc Mappings
+             * @description 跨季按篇名预排的对应关系
+             */
+            arc_mappings?: unknown[] | null;
+            /** Collection Id */
+            collection_id?: string | null;
+            /**
+             * Decision Stamp
+             * @description 生成预览时的人工选择指纹
+             */
+            decision_stamp?: string | null;
+            /**
+             * Extra Cleanup
+             * @description 随旧版移除的特典
+             */
+            extra_cleanup?: unknown[][] | null;
+            /**
+             * Extras
+             * @description 随正片入库的特典
+             */
+            extras?: {
+                [key: string]: unknown;
+            }[] | null;
             /** Files */
             files: {
                 [key: string]: unknown;
             }[];
+            /**
+             * Held Subtitles
+             * @description 因标题冲突等原因暂不入库的字幕
+             */
+            held_subtitles?: unknown[] | null;
             /** Id */
             id: string;
             /** Issues */
             issues: components["schemas"]["Issue"][];
+            /**
+             * Kept Extras
+             * @description 选择保留、不随旧版移除的特典
+             */
+            kept_extras?: unknown[] | null;
+            /**
+             * Layout Changes
+             * @description 只更新文件命名的预览：每个文件的旧路径和新路径
+             */
+            layout_changes?: {
+                [key: string]: unknown;
+            }[] | null;
+            /**
+             * Outside Extras
+             * @description 片单目录之外、同一部作品的特典
+             */
+            outside_extras?: unknown[] | null;
             /** Plan Version */
             plan_version: string;
+            progress?: components["schemas"]["Progress"] | null;
+            /**
+             * Required Bytes
+             * @description 复制和封装要占用的空间
+             */
+            required_bytes?: number | null;
+            /**
+             * Rows
+             * @description 逐集的片源、字幕和入库状态
+             */
+            rows?: {
+                [key: string]: unknown;
+            }[] | null;
+            /**
+             * Settings Stamp
+             * @description 生成预览时的设置指纹，设置变了预览就过期
+             */
+            settings_stamp?: string | null;
+            /**
+             * Sidecars Skipped
+             * @description 有随片附件时，是否选择了不带附件入库
+             */
+            sidecars_skipped?: boolean | null;
             /** @description 只更新文件命名时没有 */
             summary?: components["schemas"]["PlanSummary"] | null;
+            /**
+             * Swaps
+             * @description 要被新文件替换的已入库文件
+             */
+            swaps?: {
+                [key: string]: unknown;
+            }[] | null;
+            /**
+             * Videos
+             * @description 下载里认出的视频文件
+             */
+            videos?: {
+                [key: string]: unknown;
+            }[] | null;
         } & {
             [key: string]: unknown;
         };
@@ -4626,7 +4709,7 @@ export interface components {
         };
         /**
          * EpisodeRelinkApply
-         * @description H18：确认同作品、同集号且内容一致后，将单集登记更新到更换容器后的新成品。
+         * @description 确认同作品、同集号且内容一致后，将单集登记更新到更换容器后的新成品。
          */
         EpisodeRelinkApply: {
             /**
@@ -4970,7 +5053,7 @@ export interface components {
         };
         /**
          * InventoryPairingApplyRequest
-         * @description H44：确认双时间轴预览后执行视频与字幕改名/配对。
+         * @description 确认双时间轴预览后执行视频与字幕改名/配对。
          */
         InventoryPairingApplyRequest: {
             /**
@@ -5117,7 +5200,7 @@ export interface components {
         };
         /**
          * InventoryPairingPreviewRequest
-         * @description H44：特别篇/剧集视频与字幕分开改名或重新配对预览。
+         * @description 特别篇/剧集视频与字幕分开改名或重新配对预览。
          */
         InventoryPairingPreviewRequest: {
             /**
@@ -5147,7 +5230,7 @@ export interface components {
         };
         /**
          * InventoryReorgUndoRequest
-         * @description H44：撤销整组改名或配对变更。
+         * @description 撤销整组改名或配对变更。
          */
         InventoryReorgUndoRequest: {
             /**
@@ -5953,7 +6036,7 @@ export interface components {
         };
         /**
          * OrganizeProgress
-         * @description H75：分开报告下载、等待整理、识别分集、可选字幕和可入库进度及整理资源占用。
+         * @description 分开报告下载、等待整理、识别分集、可选字幕和可入库进度及整理资源占用。
          */
         OrganizeProgress: {
             active_plan_task?: components["schemas"]["ActivePlanTaskSummary"] | null;
@@ -6010,7 +6093,7 @@ export interface components {
         };
         /**
          * OtherExtractApplyRequest
-         * @description H69/H70：确认预览并执行跨库转移。
+         * @description 确认预览并执行跨库转移。
          */
         OtherExtractApplyRequest: {
             /**
@@ -6047,7 +6130,7 @@ export interface components {
         };
         /**
          * OtherExtractPreviewRequest
-         * @description H69/H70：预览将 Other 目录中的独立电影或独立剧集移入目标库。
+         * @description 预览将 Other 目录中的独立电影或独立剧集移入目标库。
          */
         OtherExtractPreviewRequest: {
             /**
@@ -7381,10 +7464,25 @@ export interface components {
         /** ReleaseItem */
         ReleaseItem: {
             /**
+             * Bit Depth
+             * @description 标题写明 10bit 时为 10
+             */
+            bit_depth?: number | null;
+            /**
+             * Codec
+             * @description 标题里写的视频编码，如 HEVC、AV1
+             */
+            codec?: string | null;
+            /**
              * Coverage
              * @description 标题标注的集数范围，如 1–24
              */
             coverage?: string | null;
+            /**
+             * Coverage Verified
+             * @description 覆盖的集数是否已按文件清单核实，而不只是按标题估算
+             */
+            coverage_verified?: boolean | null;
             /**
              * Estimated Targets
              * @description 按标题估算覆盖的目标集数
@@ -7438,6 +7536,11 @@ export interface components {
              * @description pack_status 为 partial 时，标题写明的几集
              */
             partial_keys?: string[] | null;
+            /**
+             * Preference Matches
+             * @description 符合「下载偏好」的哪几项：片源类型、分辨率、发行组
+             */
+            preference_matches?: string[] | null;
             /** Published */
             published?: string | null;
             /** Raw Episode */
@@ -7793,6 +7896,11 @@ export interface components {
              * @description 暂停预排时建议核对的目标集
              */
             suggested?: string[] | null;
+            /**
+             * Transfer Id
+             * @description 问题出在哪个下载任务的文件上
+             */
+            transfer_id?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -8261,7 +8369,7 @@ export interface components {
         };
         /**
          * SeasonRemapApplyRequest
-         * @description H43：确认错季改号预览后执行改名。
+         * @description 确认错季改号预览后执行改名。
          */
         SeasonRemapApplyRequest: {
             /**
@@ -8370,7 +8478,7 @@ export interface components {
         };
         /**
          * SeasonRemapPreviewRequest
-         * @description H43：错季改号只读预览请求。
+         * @description 错季改号只读预览请求。
          */
         SeasonRemapPreviewRequest: {
             /**
@@ -8509,10 +8617,6 @@ export interface components {
             plex_web_url?: string | null;
             /** Poster Language */
             poster_language?: ("zh" | "ja" | "en") | null;
-            /** Prowlarr Key */
-            prowlarr_key?: string | null;
-            /** Prowlarr Url */
-            prowlarr_url?: string | null;
             /** Proxy Mode */
             proxy_mode?: ("inherit" | "custom" | "off") | null;
             /** Proxy Services */
@@ -8521,12 +8625,8 @@ export interface components {
             proxy_url?: string | null;
             /** Qb Api Key */
             qb_api_key?: string | null;
-            /** Qb Password */
-            qb_password?: string | null;
             /** Qb Url */
             qb_url?: string | null;
-            /** Qb Username */
-            qb_username?: string | null;
             /** Release Group */
             release_group?: string | null;
             /** Release Resolution */
@@ -8565,10 +8665,6 @@ export interface components {
             tvdb_key?: string | null;
             /** Tvdb Pin */
             tvdb_pin?: string | null;
-            /** U2 Indexer */
-            u2_indexer?: string | null;
-            /** U2 Mode */
-            u2_mode?: ("direct" | "prowlarr") | null;
             /** U2 Retention */
             u2_retention?: ("keep_seeding" | "ratio" | "hours" | "retire_on_publish") | null;
             /**
@@ -8678,8 +8774,6 @@ export interface components {
              * @enum {string}
              */
             poster_language: "zh" | "ja" | "en";
-            /** Prowlarr Url */
-            prowlarr_url: string;
             /**
              * Proxy Custom Address
              * @description 自定义代理地址（隐去凭据）
@@ -8730,13 +8824,6 @@ export interface components {
             tv_folder_format: string;
             /** Tv Root */
             tv_root: string;
-            /** U2 Indexer */
-            u2_indexer: string;
-            /**
-             * U2 Mode
-             * @enum {string}
-             */
-            u2_mode: "direct" | "prowlarr";
             /**
              * U2 Retention
              * @enum {string}
@@ -9934,6 +10021,11 @@ export interface components {
         };
         /** Target */
         Target: {
+            /**
+             * Aired Key
+             * @description 按剧集组排集序时，这一集在播出顺序里的集号
+             */
+            aired_key?: string | null;
             /** Date */
             date?: string | null;
             /** Episode */
@@ -11536,10 +11628,6 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    /** Content Base64 */
-                    content_base64: string;
-                };
                 "multipart/form-data": {
                     /** @description PNG、WebP 或 JPEG 图片，不超过 4 MiB */
                     file: string;
@@ -13482,16 +13570,6 @@ export interface operations {
             content: {
                 "application/json": {
                     /**
-                     * Content Base64
-                     * @description 已弃用：base64 编码的字幕内容，编码后不超过 48 MiB
-                     */
-                    content_base64?: string | null;
-                    /**
-                     * Filename
-                     * @description 已弃用：字幕文件名
-                     */
-                    filename?: string | null;
-                    /**
                      * Page
                      * @description search_forum 的页码
                      * @default 1
@@ -13932,16 +14010,6 @@ export interface operations {
             content: {
                 "application/json": {
                     /**
-                     * Content Base64
-                     * @description 已弃用：base64 编码的字幕包，编码后不超过 48 MiB
-                     */
-                    content_base64?: string | null;
-                    /**
-                     * Filename
-                     * @description 已弃用：上传的文件名
-                     */
-                    filename?: string | null;
-                    /**
                      * Password
                      * @description 解压密码：字幕包加密时填写，最多 127 个字符，只用于这次请求，不保存
                      */
@@ -13953,7 +14021,7 @@ export interface operations {
                      */
                     post?: string;
                     /** Source */
-                    source?: ("vcb" | "nekomoe" | "demo" | "upload") | null;
+                    source?: ("vcb" | "nekomoe" | "demo") | null;
                     /**
                      * Url
                      * @description 在线字幕包地址

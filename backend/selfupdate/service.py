@@ -116,6 +116,7 @@ class Updater:
         self.lock = threading.Lock()
         self.checking = threading.Lock()
         self.cancel_event = threading.Event()
+        self._closing = threading.Event()
         self.job = None
         self.thread = None
 
@@ -371,6 +372,37 @@ class Updater:
     def close(self):
         """应用退出：下载和等待立即停下。"""
         self.cancel_event.set()
+        self._closing.set()
+
+    # ---- 试运行 ----
+
+    def hold_until_confirmed(self, poll=0.5):
+        """新版本试运行期间不让后台任务开工，引导器确认更新成功后再放开。返回是否在等。
+
+        没通过试运行时引导器只用升级前的备份还原数据库；这段时间里挪过、删过的文件回不来，
+        还原后的台账就和磁盘对不上。线程照常启动（健康检查看的是线程），只是不开始第一轮。
+        要在各个后台任务 start() 之前调用。
+        """
+        if not os.environ.get("HOSHI_LAUNCHER") or "trial" not in self.layout.state():
+            return False
+        services = list(self.services().values())
+        for service in services:
+            service.pause()
+
+        def wait():
+            while not self._closing.wait(poll):
+                state = self.layout.state()
+                # 读不出来时得到的是空记录，不能当成「已确认」；引导器写的记录总带 schema。
+                if state.get("schema") and "trial" not in state:
+                    break
+            else:
+                return  # 应用先退出了：close() 会各自放开线程。
+            log.info("更新已确认，后台任务开始工作")
+            for service in services:
+                service.resume()
+
+        threading.Thread(target=wait, daemon=True, name="update-trial").start()
+        return True
 
     def _progress(self, **fields):
         with self.lock:

@@ -1212,7 +1212,7 @@ def test_subtitles_wait_for_their_video_and_sidecars_can_be_left_out(lib, monkey
 def test_unattached_subtitle_candidates_deduplicate_across_episodes_without_merging_different_content(
     lib, monkeypatch
 ):
-    """H76：跨多集重复出现的未分集字幕候选只存入共享池一次，不合并同名不同内容，且支持按需读取预览正文。"""
+    """跨多集重复出现的未分集字幕候选只存入共享池一次，不合并同名不同内容，且支持按需读取预览正文。"""
 
     from backend.media.subtitles import import_subtitles
     from backend.media.workflow import expand_candidate

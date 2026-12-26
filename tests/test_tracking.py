@@ -276,7 +276,7 @@ def test_tracking_dashboard_exclusive_badges_and_discovery_badge(tmp_path, monke
     assert (card["archive_badge"]["ready"], card["archive_badge"]["paused"]) == (2, False)
     seen = dict(kind="tv", rating_key="1", titles=["潮汐电台"], year="2026", ids=["tmdb:900022"], seasons={"1": [1]})
     with monkeypatch.context() as patch:
-        patch.setattr(plex, "snapshot", lambda *a, **kw: ({"state": "ready"}, [seen]))
+        patch.setattr(plex, "snapshot", lambda *a, **kw: ({"state": "ready", "message": ""}, [seen]))
         badge = wall_card()["archive_badge"]
         assert (badge["ready"], badge["published"], badge["total"]) == (1, 2, 6)
 

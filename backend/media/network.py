@@ -19,6 +19,7 @@ import requests
 from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 
+from .. import USER_AGENT
 from ..bd_structure import titles_of
 from ..rate_limit import DOMAIN_LIMITER
 from ..settings import proxy_address
@@ -43,8 +44,6 @@ _FORUM_SEARCH_MAX_WAIT = 10
 _FORUM_TITLE_TTL = 24 * 3600
 OS_API = "https://api.opensubtitles.com/api/v1/"
 _OS_HOSTS = {"api.opensubtitles.com", "vip-api.opensubtitles.com"}
-_ORIG_REQUEST = requests.request
-UA = "AnimeBD/1.0"
 _routing = ContextVar("subtitle_network", default=None)
 _search = ContextVar("subtitle_search", default=None)
 # 正在进行的请求。同一来源的同一次查询只发一次，后到的等它的结果；等的人太多时直接请用户稍后再看，
@@ -181,7 +180,7 @@ def _read_response(session, url, hosts, limit, allowed_types):
             raise
         with session.get(
             target,
-            headers={"User-Agent": UA},
+            headers={"User-Agent": USER_AGENT},
             stream=True,
             timeout=(4, 18 if allowed_types == "attachment" else 7),
             allow_redirects=False,
@@ -901,7 +900,7 @@ def _os_session(no_env: bool, proxy: str) -> requests.Session:
 def _os_json(
     method, path, config, *, session_token=None, base_url=None, params=None, **kwargs
 ):
-    headers = {"User-Agent": UA, "Api-Key": config["opensubtitles_key"]}
+    headers = {"User-Agent": USER_AGENT, "Api-Key": config["opensubtitles_key"]}
     if session_token:
         headers["Authorization"] = "Bearer " + session_token
     address = _os_base_url(base_url) + path
@@ -935,12 +934,7 @@ def _os_json(
             address, query = target, {}
         return response
 
-    if requests.request is _ORIG_REQUEST:
-        response = _run(_os_session(routing is not None, proxy).request)
-    else:
-        if proxy and "proxies" not in kwargs:
-            kwargs = {**kwargs, "proxies": {"https": proxy}}
-        response = _run(requests.request)
+    response = _run(_os_session(routing is not None, proxy).request)
     if response.status_code in (401, 403):
         raise MediaError(
             "SUBTITLE_AUTH", f"OpenSubtitles 授权失效，请在{settings_path('opensubtitles_key')}检查账号和应用密钥",

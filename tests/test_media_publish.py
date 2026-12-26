@@ -126,7 +126,7 @@ def test_replace_owned_subtitle_is_replaced_only_when_this_app_wrote_it(env):
 
 
 @pytest.mark.parametrize("fault", ["damaged_copy", "source_changed"])
-def test_copy_that_differs_from_the_source_is_never_published(env, monkeypatch, fault):
+def test_copy_that_differs_from_the_source_is_never_published(env, monkeypatch, fault, buffered_copy):
     data, config, collection = env
     config["publish_mode"] = "copy"
     video, dst = _video(data, config)
@@ -150,8 +150,74 @@ def test_copy_that_differs_from_the_source_is_never_published(env, monkeypatch, 
     assert not list(Path(config["tv_root"]).rglob("*.part"))
 
 
+@pytest.mark.parametrize("file_system", ["exclusive-rename", "hard-links-only", "neither"])
+def test_a_rename_never_replaces_a_file_and_leaves_only_the_new_name(
+    tmp_path, monkeypatch, file_system
+):
+    from backend.media import core
+
+    if file_system != "exclusive-rename":  # 例如 NFS：没有「不覆盖改名」，但有硬链接。
+        monkeypatch.setattr(core, "_rename_exclusive", lambda *_: errno.ENOSYS)
+    if file_system == "neither":  # 例如 SMB、exFAT。
+
+        def no_links(*_args, **_kwargs):
+            raise OSError(errno.EPERM, "no hard links here")
+
+        monkeypatch.setattr(os, "link", no_links)
+    part, video, taken = tmp_path / "a.part", tmp_path / "a.mkv", tmp_path / "b.mkv"
+    part.write_bytes(b"new")
+    taken.write_bytes(b"somebody else's")
+    with pytest.raises(FileExistsError):
+        core.rename_new(part, taken)
+    assert (part.read_bytes(), taken.read_bytes()) == (b"new", b"somebody else's")
+    core.rename_new(part, video)
+    # 暂存名不留在成品旁边：硬链接兜底时也要把它删掉。
+    assert video.read_bytes() == b"new" and not part.exists() and video.stat().st_nlink == 1
+    # keep：一组文件一起挪时先把新名都建好，旧名留给调用方在全部建好后再删。
+    with pytest.raises(FileExistsError):
+        core.rename_new(video, taken, keep=True)
+    core.rename_new(video, part, keep=True)
+    assert part.read_bytes() == b"new" and video.exists() == (file_system != "neither")
+    assert taken.read_bytes() == b"somebody else's"
+
+
+@pytest.mark.parametrize("kernel_copy", ["works", "other-volume", "fails-midway"])
+def test_copy_inside_the_kernel_is_used_where_it_works_and_never_leaves_a_partial_file(
+    env, monkeypatch, kernel_copy
+):
+    data, config, collection = env
+    config["publish_mode"] = "copy"
+    video, dst = _video(data, config)
+    plan = _plan(config, collection, [_op(KEY, "video", video, dst)])
+    buffered, calls = [], []
+    copyfileobj = publish.shutil.copyfileobj
+
+    def copy_file_range(src, out, count):
+        calls.append(count)
+        if kernel_copy == "other-volume":
+            raise OSError(errno.EXDEV, "cross-device")
+        if kernel_copy == "fails-midway" and len(calls) == 2:
+            raise OSError(errno.EIO, "read error")
+        return os.write(out, os.read(src, 1024))
+
+    # Linux 才有这个调用；别的系统上补一个替身，两边测的是同一段逻辑。
+    monkeypatch.setattr(os, "copy_file_range", copy_file_range, raising=False)
+    monkeypatch.setattr(publish, "_clone", lambda source, out: False)
+    monkeypatch.setattr(publish.shutil, "copyfileobj", lambda *a: buffered.append(1) or copyfileobj(*a))
+    result = publish.apply_plan(data, config, collection, plan)
+    if kernel_copy == "fails-midway":
+        # 已经写了一部分才出错：不能回头用缓冲复制接着写，也不能露出半个文件。
+        assert not result["published"] and not dst.exists() and not buffered
+        assert [i["code"] for i in result["issues"]] == ["WRITE_FAILED"]
+        assert not list(Path(config["tv_root"]).rglob("*.part"))
+        return
+    assert result["published"] == [KEY] and dst.read_bytes() == video.read_bytes()
+    assert len(buffered) == (kernel_copy == "other-volume")
+    assert len(calls) == (1 if kernel_copy == "other-volume" else -(-video.stat().st_size // 1024) + 1)
+
+
 @pytest.mark.parametrize("supported", [True, False])
-def test_copy_shares_blocks_or_reads_the_source_only_once(env, monkeypatch, supported):
+def test_copy_shares_blocks_or_reads_the_source_only_once(env, monkeypatch, supported, buffered_copy):
     fcntl = pytest.importorskip("fcntl")
     data, config, collection = env
     config["publish_mode"] = "copy"
@@ -166,6 +232,8 @@ def test_copy_shares_blocks_or_reads_the_source_only_once(env, monkeypatch, supp
         if not supported:
             raise OSError(errno.EXDEV, "cross-device")
 
+    # 这个请求号只有 Linux 的 fcntl 带着；补上以后，别的系统上也按「文件系统能不能共享数据块」来测。
+    monkeypatch.setattr(fcntl, "FICLONE", 0x40049409, raising=False)
     monkeypatch.setattr(fcntl, "ioctl", ioctl)
     monkeypatch.setattr(publish.shutil, "copyfileobj", lambda *a: copied.append(1) or copyfileobj(*a))
     monkeypatch.setattr(publish, "digest", lambda path: read.append(Path(path).suffix) or digest(path))

@@ -1,11 +1,8 @@
-"""文件上传：multipart/form-data，兼容旧页面发来的 base64 JSON。
+"""文件上传：multipart/form-data，文件放在 ``file`` 字段。
 
-字幕、整季字幕包和自定义图片原先 base64 编码后放进 JSON：体积多三分之一，整份在内存
-里解码。现在前端用 multipart/form-data 发原始字节，文件放在 ``file`` 字段。
-
-已经打开的旧页面还会发 JSON，所以同一个接口按 Content-Type 分流：multipart 是上传，
-其余照旧按 JSON 解析和校验（规则与 FastAPI 自动解析请求体时一致）。JSON 里的 base64
-上传已弃用，等旧页面都刷新过就可以删掉。
+字幕、整季字幕包和自定义图片都发原始字节。字幕接口还收 JSON 形式的操作（选在线字幕包、
+搜索论坛、选用已有候选），所以同一个接口按 Content-Type 分流：multipart 是上传，其余按
+JSON 解析和校验（规则与 FastAPI 自动解析请求体时一致）。
 """
 
 import json
@@ -101,6 +98,26 @@ async def json_body(request: Request, model: type[BaseModel]) -> BaseModel:
         ) from None
 
 
+def file_only(limit: int):
+    """依赖项：只收 multipart 上传。其他请求体和缺少 ``file`` 字段的表单一样是 422。"""
+
+    async def payload(request: Request) -> Upload:
+        if not is_multipart(request):
+            raise RequestValidationError(
+                [
+                    {
+                        "type": "missing",
+                        "loc": ("body", FILE_FIELD),
+                        "msg": "Field required",
+                        "input": None,
+                    }
+                ]
+            )
+        return await read_upload(request, limit)
+
+    return payload
+
+
 def file_or_json(model: type[BaseModel], limit: int):
     """依赖项：multipart 请求返回 ``Upload``，其余按 ``model`` 解析成 JSON 请求体。"""
 
@@ -112,14 +129,8 @@ def file_or_json(model: type[BaseModel], limit: int):
     return payload
 
 
-def request_body(model: type[BaseModel], file_description: str) -> dict:
-    """路由的 ``openapi_extra``：同一个接口既收 multipart 文件，也收 JSON。
-
-    ``model`` 不能有嵌套模型：它的 JSON Schema 直接内联在这里。
-    """
-    schema = model.model_json_schema(ref_template="#/components/schemas/{model}")
-    if "$defs" in schema:
-        raise ValueError(f"{model.__name__} 含嵌套模型，不能内联")
+def file_body(file_description: str) -> dict:
+    """路由的 ``openapi_extra``：只收 multipart 文件的接口。"""
     return {
         "requestBody": {
             "required": True,
@@ -137,7 +148,19 @@ def request_body(model: type[BaseModel], file_description: str) -> dict:
                         "required": [FILE_FIELD],
                     }
                 },
-                "application/json": {"schema": schema},
             },
         }
     }
+
+
+def request_body(model: type[BaseModel], file_description: str) -> dict:
+    """路由的 ``openapi_extra``：同一个接口既收 multipart 文件，也收 JSON。
+
+    ``model`` 不能有嵌套模型：它的 JSON Schema 直接内联在这里。
+    """
+    schema = model.model_json_schema(ref_template="#/components/schemas/{model}")
+    if "$defs" in schema:
+        raise ValueError(f"{model.__name__} 含嵌套模型，不能内联")
+    extra = file_body(file_description)
+    extra["requestBody"]["content"]["application/json"] = {"schema": schema}
+    return extra

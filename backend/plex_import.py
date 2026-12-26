@@ -836,7 +836,7 @@ class PlexImporter:
             "timings": {},
         }
 
-    # ---- 清单与快照（H47） ----
+    # ---- 清单与快照 ----
 
     def config(self):
         return {**self.library.config(), "data_dir": self.library.folder}
@@ -1330,7 +1330,7 @@ class PlexImporter:
         if hold_upgrade not in (None, True, False):
             raise HTTPException(422, "hold_upgrade 需要布尔值")
         config = self.config()
-        # H47：旧快照不得授权覆盖。如果带了 snapshot_id，先校验是否是当前有效快照，
+        # 旧快照不得授权覆盖。如果带了 snapshot_id，先校验是否是当前有效快照，
         # 且无论是否带 snapshot_id，提交前都对所选条目重新核对磁盘文件与片库状态。
         if snapshot_id is not None:
             with self.lock:
@@ -1487,7 +1487,7 @@ class PlexImporter:
             targets = available
         else:
             targets = [t for t in available if t.get("season") == unit["season"]]
-            # H74：Plex 选用了不含 S00 的 TMDB 剧集组时，特别篇按默认 aired 集序认领，不改动整剧排序。
+            # Plex 选用了不含 S00 的 TMDB 剧集组时，特别篇按默认 aired 集序认领，不改动整剧排序。
             if not targets and unit["season"] == 0 and str(order).startswith("group:"):
                 order = "aired"
                 available = get_episodes(config, provider, kind, source_id, "aired")
@@ -1653,7 +1653,7 @@ def start(request: Request, payload: rq.PlexImportStart):
     responses=returns(rs.SeasonRemapPreview),
 )
 def season_remap_preview(request: Request, payload: rq.SeasonRemapPreviewRequest):
-    """H43：错季改号只读预览（视频、同名字幕、原季保留的 Other、缺集与原播放记录说明）。"""
+    """错季改号只读预览（视频、同名字幕、原季保留的 Other、缺集与原播放记录说明）。"""
     from .media import inventory_reorg
 
     body = payload.raw()
@@ -1674,7 +1674,7 @@ def season_remap_preview(request: Request, payload: rq.SeasonRemapPreviewRequest
     responses=returns(rs.SeasonRemapApplyResult),
 )
 def season_remap_apply(request: Request, payload: rq.SeasonRemapApplyRequest):
-    """H43：确认预览后执行错季改号，原季 Other / 附加文件保持不动。"""
+    """确认预览后执行错季改号，原季 Other / 附加文件保持不动。"""
     from .media import inventory_reorg
 
     try:
@@ -1686,7 +1686,7 @@ def season_remap_apply(request: Request, payload: rq.SeasonRemapApplyRequest):
 
 @router.get("/plex/import/pairing", responses=returns(rs.InventoryPairingOverview))
 def pairing_overview(request: Request, unit_id: str = Query(..., min_length=1)):
-    """H44：分别列出该季/特别篇的视频与外挂字幕及其集号、片长和字幕时间轴摘要。"""
+    """分别列出该季/特别篇的视频与外挂字幕及其集号、片长和字幕时间轴摘要。"""
     from .media import inventory_reorg
 
     try:
@@ -1700,7 +1700,7 @@ def pairing_overview(request: Request, unit_id: str = Query(..., min_length=1)):
     responses=returns(rs.InventoryPairingPreview),
 )
 def pairing_preview(request: Request, payload: rq.InventoryPairingPreviewRequest):
-    """H44：预览只改名或重新配对后的双时间轴与冲突情况，不改动任何文件。"""
+    """预览只改名或重新配对后的双时间轴与冲突情况，不改动任何文件。"""
     from .media import inventory_reorg
 
     try:
@@ -1714,7 +1714,7 @@ def pairing_preview(request: Request, payload: rq.InventoryPairingPreviewRequest
     responses=returns(rs.InventoryPairingApplyResult),
 )
 def pairing_apply(request: Request, payload: rq.InventoryPairingApplyRequest):
-    """H44：确认后执行视频与字幕的改名/重新配对，不改字幕正文，返回批次号供撤销。"""
+    """确认后执行视频与字幕的改名/重新配对，不改字幕正文，返回批次号供撤销。"""
     from .media import inventory_reorg
 
     try:
@@ -1729,7 +1729,7 @@ def pairing_apply(request: Request, payload: rq.InventoryPairingApplyRequest):
     responses=returns(rs.InventoryReorgUndoResult),
 )
 def pairing_undo(request: Request, payload: rq.InventoryReorgUndoRequest):
-    """H44：撤销整组改名/配对变更，还原全部文件到原路径。"""
+    """撤销整组改名/配对变更，还原全部文件到原路径。"""
     from .media import inventory_reorg
 
     body = payload.raw()
@@ -1750,7 +1750,7 @@ def pairing_undo(request: Request, payload: rq.InventoryReorgUndoRequest):
 
 @router.get("/plex/import/other-videos")
 def other_videos_overview(request: Request, unit_id: str = Query(..., min_length=1)):
-    """H69/H70：扫描剧集或电影 Other 目录中未被 Plex 正篇引用的视频与同名字幕。
+    """扫描剧集或电影 Other 目录中未被 Plex 正篇引用的视频与同名字幕。
 
     几秒内读不完时返回 ``state: running`` 和进度，过一会儿用同一个地址再取。
     """
@@ -1768,7 +1768,7 @@ def other_videos_cancel(request: Request, unit_id: str = Query(..., min_length=1
 
 @router.post("/plex/import/other-videos/preview")
 def other_videos_preview(request: Request, payload: rq.OtherExtractPreviewRequest):
-    """H69/H70：只读预览将 Other 中的独立电影或独立剧集移入目标库，含字幕后缀规范提示。"""
+    """只读预览将 Other 中的独立电影或独立剧集移入目标库，含字幕后缀规范提示。"""
     from .media import other_extract
 
     try:
@@ -1779,7 +1779,7 @@ def other_videos_preview(request: Request, payload: rq.OtherExtractPreviewReques
 
 @router.post("/plex/import/other-videos/apply")
 def other_videos_apply(request: Request, payload: rq.OtherExtractApplyRequest):
-    """H69/H70：确认预览后将选中视频与外挂字幕移入目标库，原目录其余文件不变，支持撤销。"""
+    """确认预览后将选中视频与外挂字幕移入目标库，原目录其余文件不变，支持撤销。"""
     from .media import other_extract
 
     try:

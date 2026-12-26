@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from .. import USER_AGENT
 from ..settings import proxy_address
 from .layout import version_key
 
@@ -51,7 +52,7 @@ def open_url(url, config, headers=None, *, mirrored=False):
     opener = build_opener(
         ProxyHandler({"https": address} if address else {}), _Redirects(mirrored)
     )
-    request = Request(url, headers={"User-Agent": "hoshi-archive-updater", **(headers or {})})
+    request = Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
     return opener.open(request, timeout=TIMEOUT)
 
 

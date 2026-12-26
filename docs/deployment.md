@@ -8,7 +8,7 @@
 
 - 按 **元数据**、**片源与订阅**、**字幕**、**应用更新** 四组独立控制是否走代理（「应用更新」里的 GitHub 见[应用内更新](#应用内更新)；TMDB 开关同时管 GitHub 上 Bangumi–TMDB 条目对照表的下载，下不来时会影响海报墙匹配及标题 Logo / 横幅获取）。
 - 可点击「检测外部站点」使用当前草稿配置测试 10 个站点的连通性。
-- U2 默认直连，勾选「U2 分享园」后，直连模式下的登录、搜索和种子文件下载走代理。Prowlarr 连接不受影响，做种和正片下载流量由 qBittorrent 自己的代理设置决定。
+- U2 默认直连，勾选「U2 分享园」后，登录、搜索和种子文件下载走代理。做种和正片下载流量由 qBittorrent 自己的代理设置决定。
 
 ## 局域网访问与 HTTPS
 
@@ -106,7 +106,7 @@ python backend/lan_certificate.py ./tls 192.0.2.23 --reader-uid 1000
 
 ### 在线备份
 
-应用运行中即可执行，命令会使用 SQLite 在线备份接口导出所有模式（`showcase`、`demo`、`live`）的数据库、执行完整性检查并生成含 SHA-256 的 `manifest.json`：
+应用运行中即可执行，命令会使用 SQLite 在线备份接口导出状态卷里 `live` 目录的数据库（旧版本演示模式留下的 `demo` 目录还在的话一并导出）、执行完整性检查并生成含 SHA-256 的 `manifest.json`：
 
 ```sh
 docker compose exec archive python -m backend.backup /state/backups/2026-12-10
@@ -120,7 +120,7 @@ docker compose exec archive python -m backend.backup /state/backups/2026-12-10
 ### 恢复步骤
 
 1. 停止服务：`docker compose stop archive`。
-2. 移走状态卷中待恢复的模式目录（如 `live`），拷入备份中同名目录，并删除目录内残留的 `*-wal`、`*-shm` 文件。
+2. 移走状态卷中的 `live` 目录，拷入备份中的同名目录，并删除目录内残留的 `*-wal`、`*-shm` 文件。
 3. 启动服务：`docker compose up -d`。启动时会自动修正文件属主并向上迁移旧版结构（请勿恢复比当前应用版本更新的备份，可核对 `manifest.json` 的 `app_version`）。
 
 ### 重置管理员密码

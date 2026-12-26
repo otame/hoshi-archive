@@ -82,10 +82,30 @@ def test_movie_draft_rejects_tv_episode_and_finds_movie_without_tracking(tmp_pat
     assert not client.get("/api/collections").json()["items"]
 
 
+def test_simulated_releases_answer_to_any_name_in_a_merged_query():
+    from backend.catalog import fixtures
+    from backend.transfers import demo
+
+    work = next(row for row in fixtures.works("tmdb") if row["source_id"] == "900001")
+    season = [row for row in fixtures.targets(work) if row["season"] == 1]
+    order = {"work": work, "targets": season, "policy": {"season_pack": True}}
+    # The fictional records are built around a dozen episodes; a later page holds the
+    # archive volume and, for a season pack, the complete box.
+    first, more = demo.search(order, "nyaa", "星轨档案", 0)
+    assert more and all("[01-12]" in row["title"] for row in first)
+    later, _ = demo.search(order, "nyaa", "hoshi kiroku", 1)
+    assert ["[12-13]" in row["title"] for row in later] == [True, False]
+    assert demo.search(order, "nyaa", "潮汐电台", 0) == ([], False)
+    # 合并的搜索词（"A"|"B"、A|B BDRip）按其中任一个名字匹配。
+    assert demo.search(order, "nyaa", '("潮汐电台"|"hoshi kiroku") BDRip', 0)[0] == first
+    assert demo.search(order, "dmhy", "潮汐电台|星轨档案 BDRip", 0)[0]
+    assert demo.search(order, "nyaa", '"潮汐电台"|"无名"', 0) == ([], False)
+
+
 def test_cross_type_movie_and_special_search_surfaces_omissions_and_shared_coverage(
     tmp_path, monkeypatch
 ):
-    """H66：同一故事在电影与 S00 特别篇下检索时保留原始集号或省略原因，并互查两库已有收录。"""
+    """同一故事在电影与 S00 特别篇下检索时保留原始集号或省略原因，并互查两库已有收录。"""
     from backend import plex as plex_mod
     from backend.catalog import plex_matches
     from backend.transfers import demo, search, sources

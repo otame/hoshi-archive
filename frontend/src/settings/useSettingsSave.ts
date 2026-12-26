@@ -83,7 +83,6 @@ export function useSettingsSave({
     setSaved(newValues);
     const cleared = [
       ["qb_url", "qb_api_key", "qBittorrent"],
-      ["prowlarr_url", "prowlarr_key", "Prowlarr"],
       ["plex_url", "plex_token", "Plex"],
     ].filter(
       ([url, key]) => url in patch && before.configured?.[key] && !newValues.configured?.[key],

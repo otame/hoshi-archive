@@ -115,6 +115,29 @@ def test_bd_download_clears_web_versions_and_subtitles_from_another_collection(l
     assert [a["detail"] for a in activity] == ["已用 BD 版替换 2 集WEB版本，删除 4 个旧文件"]
 
 
+def test_same_name_bd_replaces_web_instead_of_target_conflict(lib):
+    web = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    name = "[Group] Hoshi Archive - S01E01 [WEB-DL 1080p]"
+    web_plan, _, _, _ = _run(
+        lib, web, [_file(lib, name + ".mkv", b"web", "tr_web", "web", name)]
+    )
+    dest = Path(web_plan["rows"][0]["destination"])
+    assert dest.read_bytes() == b"web"
+
+    bd = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False, "pack": "bd"})
+    release = "[VCB-Studio] Hoshi Archive [BDRip 1080p]"
+    bd_plan, result, _, _ = _run(
+        lib,
+        bd,
+        [_file(lib, "[VCB-Studio] Hoshi Archive - S01E01 [BDRip].mkv", b"bd", "tr_bd", "bdrip", release)],
+    )
+    # 以前这里会报「目标文件已存在且内容不同」；现在先删旧版再入库。
+    assert Path(bd_plan["rows"][0]["destination"]) == dest
+    assert not result["issues"] and result["published"] == ["S01E01"]
+    assert dest.read_bytes() == b"bd"
+    assert _videos(dest.parent) == [dest.name]
+
+
 def test_bd_replaces_other_group_bd_and_its_extras_only_in_that_season(lib):
     a_release = "[GroupA] Hoshi Archive S1-S2 [BDRip 1080p]"
     a = lib.create(
@@ -208,11 +231,6 @@ def test_newly_downloaded_bd_in_same_collection_wins_over_installed_one(lib):
     assert after["rows"][0]["source"] == new["path"]
     assert after["rows"][0]["status"] == "published"
     assert dest.read_bytes() == b"B"
-    # B 的下载已清理，只剩还在做种的 A：A 不会再把 B 换掉。
-    _, again, after, _ = _run(lib, c, [old])
-    assert not again["replaced"] and not again["issues"]
-    assert dest.read_bytes() == b"B"
-    assert after["rows"][0]["status"] == "published"
 
 
 @pytest.mark.slow
@@ -263,7 +281,7 @@ def test_same_collection_bd_with_audio_replaces_old_mp4(lib):
     assert stamp(dest) != installed and _videos(dest.parent) == [dest.name]
 
 
-def test_web_or_unmarked_files_never_replace_an_installed_bd(lib):
+def test_web_download_never_replaces_an_installed_bd(lib):
     bd = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     plan, _, _, _ = _run(
         lib, bd, [_file(lib, "[VCB-Studio] Hoshi Archive - S01E01 [BDRip].mkv", b"bd", "tr_bd", "bdrip", "[VCB-Studio] Hoshi Archive [BDRip]")]
@@ -278,12 +296,6 @@ def test_web_or_unmarked_files_never_replace_an_installed_bd(lib):
     assert "replaces" not in web_plan["rows"][0]
     assert web_plan["rows"][0]["status"] == "target_conflict"
     assert not result["replaced"] and not result["published"]
-    assert dest.read_bytes() == b"bd"
-    # 看不出片源的新文件不会继承旧版的 BD 身份去删除已入库的 BD。
-    plain = _file(lib, "Hoshi Archive - S01E01.mkv", b"plain", "tr_x", "unknown", "Hoshi Archive")
-    plan, result, _, _ = _run(lib, bd, [plain])
-    assert "replaces" not in plan["rows"][0]
-    assert not result["replaced"]
     assert dest.read_bytes() == b"bd"
 
 
@@ -327,6 +339,21 @@ def _bd(lib, group, key, data, transfer, extra=None):
 def _replace_rows(lib):
     with operations_db(lib.folder) as db:
         return [dict(r) for r in db.execute("SELECT collection, item FROM replaced")]
+
+
+def test_old_pack_still_seeding_never_takes_back_a_newer_installed_bd(lib):
+    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    old = _bd(lib, "GroupA", "S01E01", b"A", "tr_a")
+    new = _bd(lib, "GroupB", "S01E01", b"B", "tr_b")
+    plan, _, _, _ = _run(lib, c, old)
+    dest = Path(plan["rows"][0]["destination"])
+    _run(lib, c, old + new)
+    assert dest.read_bytes() == b"B"
+    # B 的下载已清理，只剩还在做种的 A：A 不会再把 B 换掉。
+    _, again, after, _ = _run(lib, c, old)
+    assert not again["replaced"] and not again["issues"]
+    assert dest.read_bytes() == b"B"
+    assert after["rows"][0]["status"] == "published"
 
 
 @pytest.fixture
@@ -441,6 +468,18 @@ def test_a_second_registration_of_one_episode_cannot_release_a_shared_file(lib, 
     assert not ledger.active_versions(lib.folder, partial["id"])
 
 
+def test_unmarked_file_never_deletes_an_installed_bd(lib):
+    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    plan, _, _, _ = _run(lib, c, _bd(lib, "GroupA", "S01E01", b"A", "tr_a"))
+    dest = Path(plan["rows"][0]["destination"])
+    plain = _file(lib, "Hoshi Archive - S01E01.mkv", b"plain", "tr_x", "unknown", "Hoshi Archive")
+    plan, result, _, _ = _run(lib, c, [plain])
+    # 看不出片源的新文件不会继承旧版的 BD 身份去删除已入库的 BD。
+    assert "replaces" not in plan["rows"][0]
+    assert not result["replaced"]
+    assert dest.read_bytes() == b"A"
+
+
 def _web_then_bd_plan(lib, name_suffix=".mkv"):
     web = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     name = "[Group] Hoshi Archive - S01E01 [WEB-DL 1080p]"
@@ -460,19 +499,6 @@ def test_failed_publish_puts_the_old_files_back(lib, monkeypatch):
     old_files = {p: p.read_bytes() for p in dest.parent.iterdir()}
     real_write = publish._write
 
-    def crash(data_dir, config, root, src, dst, expected, mode):
-        if Path(dst).suffix == ".mkv":
-            raise RuntimeError("unexpected")
-        return real_write(data_dir, config, root, src, dst, expected, mode)
-
-    # 意料之外的错误照常抛出，抛出之前先把旧文件放回去。
-    monkeypatch.setattr(publish, "_write", crash)
-    with pytest.raises(RuntimeError):
-        _run(lib, bd, bd_assets)
-    assert {p: p.read_bytes() for p in dest.parent.iterdir()} == old_files
-    with operations_db(lib.folder) as db:
-        assert [r[0] for r in db.execute("SELECT phase FROM replace_jobs")] == ["restored"]
-
     def failing(data_dir, config, root, src, dst, expected, mode):
         if Path(dst).suffix == ".mkv":
             raise OSError(28, "No space left on device")
@@ -488,7 +514,7 @@ def test_failed_publish_puts_the_old_files_back(lib, monkeypatch):
         assert db.execute(
             "SELECT state FROM episode_versions WHERE collection=?", (web["id"],)
         ).fetchone()[0] == "installed"
-        assert {r[0] for r in db.execute("SELECT phase FROM replace_jobs")} == {"restored"}
+        assert db.execute("SELECT phase FROM replace_jobs").fetchone()[0] == "restored"
     assert not _replace_rows(lib)
 
     monkeypatch.setattr(publish, "_write", real_write)
@@ -511,6 +537,25 @@ def test_finish_job_os_error_is_reported_and_nothing_counts_as_replaced(lib, mon
     assert result["issues"] == [
         {"key": "S01E01", "code": "WRITE_FAILED", "message": f"替换旧版本时无法处理旧文件 ({errno.EIO})"}
     ]
+
+
+def test_unexpected_error_still_puts_old_files_back_before_propagating(lib, monkeypatch):
+    _, web_plan, bd, bd_assets = _web_then_bd_plan(lib)
+    dest = Path(web_plan["rows"][0]["destination"])
+    old_files = {p: p.read_bytes() for p in dest.parent.iterdir()}
+    real_write = publish._write
+
+    def crash(data_dir, config, root, src, dst, expected, mode):
+        if Path(dst).suffix == ".mkv":
+            raise RuntimeError("unexpected")
+        return real_write(data_dir, config, root, src, dst, expected, mode)
+
+    monkeypatch.setattr(publish, "_write", crash)
+    with pytest.raises(RuntimeError):
+        _run(lib, bd, bd_assets)
+    assert {p: p.read_bytes() for p in dest.parent.iterdir()} == old_files
+    with operations_db(lib.folder) as db:
+        assert db.execute("SELECT phase FROM replace_jobs").fetchone()[0] == "restored"
 
 
 def test_old_version_keeps_its_place_while_the_new_copy_is_made(lib, monkeypatch):
@@ -678,6 +723,17 @@ def test_web_v2_revision_never_removes_extras(lib):
     )
 
 
+def test_sidecar_names_belong_only_to_their_own_video():
+    from backend.media.replace import is_sidecar_name
+
+    assert is_sidecar_name("NCOP", "NCOP.zh.ass")
+    assert is_sidecar_name("NCOP", "NCOP.chi.forced.srt")
+    assert is_sidecar_name("S01E01 - Hoshi", "S01E01 - Hoshi.1a2b3c4d.zh.sdh.ass")
+    assert not is_sidecar_name("NCOP", "NCOP.alt.zh.ass")
+    assert not is_sidecar_name("NCOP", "NCOP.alt.mkv")
+    assert not is_sidecar_name("NCOP", "NCOP2.zh.ass")
+
+
 def test_replaced_collection_still_installs_a_later_download(lib):
     web, _, bd, bd_assets = _web_then_bd_plan(lib)
     _run(lib, bd, bd_assets)
@@ -747,7 +803,12 @@ def test_bd_clears_outside_old_files_and_that_seasons_outside_extras(lib):
     )
     assert activity["detail"].startswith("已用 BD 版替换 3 集外部放入的版本")
 
-    # 下载已清理后又发现库里有外部旧版：下一轮照样清掉。
+
+def test_bd_already_in_place_clears_outside_old_files_later(lib):
+    keys = ("S01E01", "S01E02")
+    c, assets, season, show = _season_layout(lib, keys, extras=False)
+    _run(lib, c, assets)
+    # 下载已清理后才发现库里还有外部旧版：下一轮照样清掉。
     old = [_outside(season / _old_name(k)) for k in keys]
     op = _outside(show / "Other" / "S01-NCOP.mkv")
     _, result, after, report = _run(lib, c, [])
@@ -811,6 +872,19 @@ def test_partial_bd_keeps_the_rest_of_the_outside_season(lib):
     assert old["S01E02"].exists() and old["S01E03"].exists() and op.exists()
 
 
+def test_outside_file_on_the_new_name_is_replaced_not_a_conflict(lib):
+    c, assets, season, _ = _season_layout(lib, ("S01E01",), extras=False)
+    c = lib.collection(c["id"])
+    plan = workflow.build_plan(lib.folder, lib._config_for(c), c, assets, c["decisions"])
+    dest = Path(plan["rows"][0]["destination"])
+    _outside(dest, b"hand-placed")
+    _, result, _, _ = _run(lib, c, assets)
+    assert not result["issues"], result["issues"]
+    assert dest.read_bytes() == b"bd-S01E01"
+    assert _videos(season) == [dest.name]
+    assert not list((Path(lib._config_for(c)["tv_root"]) / ".anime-bd-staging").glob("replace-*"))
+
+
 KOMADA = {
     "provider": "tmdb", "kind": "movie", "source_id": "1119211", "year": 2023,
     "title": "欢迎来到驹田蒸馏所", "original_title": "駒田蒸留所へようこそ",
@@ -872,7 +946,7 @@ LOVELIVE = {
 LOVELIVE_OLD = "[Love Live! Nijigasaki Gakuen School Idol Doukoukai Kanketsuhen]"
 
 
-@pytest.mark.parametrize("adopted, subtitled", [(False, True), (True, False)])
+@pytest.mark.parametrize("adopted, subtitled", [(False, True), (True, False), (True, True)])
 def test_only_the_new_release_of_a_movie_stays(lib, adopted, subtitled):
     """虹咲 完结篇 第2章：新 Remux 入库后，旧 BDRip 的正片、字幕和特典都清掉，新版里没有的也清。"""
     from backend.media.adoption import adopt
@@ -909,6 +983,8 @@ def test_only_the_new_release_of_a_movie_stays(lib, adopted, subtitled):
     # 登记过的旧版被换掉时新文件沿用原名，旧字幕会接着给它用：新版自己有字幕才删旧的。
     if adopted and not subtitled:
         assert old_sub.read_bytes() == b"old"
+    elif adopted:
+        assert old_sub.read_text(encoding="utf-8") == ASS  # 同一个文件名，换成了新版的字幕
     else:
         assert not old_sub.exists()
     assert [p.name for p in gone if p.exists()] == []
@@ -918,28 +994,31 @@ def test_only_the_new_release_of_a_movie_stays(lib, adopted, subtitled):
     assert "outside_extras" not in after and report["complete"] is True
 
 
-def test_a_file_registered_by_a_deleted_collection_as_well_is_replaced_once(lib):
+@pytest.mark.parametrize("kind", ["movie", "tv"])
+def test_a_file_registered_by_a_deleted_collection_as_well_is_replaced_once(lib, kind):
     """片单删掉重建后又从 Plex 登记了同一个文件：两条记录，文件只有一个。"""
     from backend.media.adoption import adopt
 
-    targets = [{"key": "movie", "title": "movie"}]
-    first = lib.create(KOMADA, "aired", targets, {"preview": False, "again": False})
+    work = KOMADA if kind == "movie" else WORK
+    targets = [{"key": "movie", "title": "movie"}] if kind == "movie" else _targets("S01E01")
+    key = targets[0]["key"]
+    first = lib.create(work, "aired", targets, {"preview": False, "again": False})
     cfg = lib._config_for(first)
-    folder = Path(cfg["movie_root"]) / "旧文件夹"
-    old = _outside(folder / "Film [WEB-DL].mkv")
-    entry = {"key": "movie", "path": old, "tier": "web", "release_group": ""}
+    folder = Path(cfg["movie_root"]) / "旧文件夹" if kind == "movie" else Path(cfg["tv_root"]) / "Old" / "S01"
+    old = _outside(folder / ("Film [WEB-DL].mkv" if kind == "movie" else "Show - S01E01 [WEB-DL].mkv"))
+    entry = {"key": key, "path": old, "tier": "web", "release_group": ""}
     adopt(lib.folder, cfg, first, [entry])
     with lib.store.tx() as run:
         run("UPDATE collections SET state='deleted' WHERE id=?", (first["id"],))
-    second = lib.create(KOMADA, "aired", targets, {"preview": False})
+    second = lib.create(work, "aired", targets, {"preview": False})
     adopt(lib.folder, cfg, second, [entry])
-    name = "Komada Jouryuujo e Youkoso [BDRip].mkv"
+    name = "Komada Jouryuujo e Youkoso [BDRip].mkv" if kind == "movie" else "Hoshi Archive - S01E01 [BDRip].mkv"
     bd = [_file(lib, name, b"bd", "tr_bd", "bdrip", name)]
     _, result, after, _ = _run(lib, second, bd)
     assert not result["issues"], result["issues"]
-    assert result["published"] == ["movie"] and after["rows"][0]["status"] == "published"
+    assert result["published"] == [key] and after["rows"][0]["status"] == "published"
     assert old.read_bytes() == b"bd" and _videos(folder) == [old.name]
-    assert not list(Path(lib._config_for(second)["movie_root"]).glob(".anime-bd-staging/replace-*"))
+    assert not list(Path(lib._config_for(second)["movie_root" if kind == "movie" else "tv_root"]).glob(".anime-bd-staging/replace-*"))
 
 
 def test_old_files_go_back_at_once_when_moving_them_aside_fails(lib, monkeypatch):
@@ -1244,21 +1323,7 @@ def test_a_movie_file_of_another_length_is_another_cut(lib, monkeypatch, seconds
     assert report["complete"] is True
 
 
-def test_outside_names_match_only_their_own_episode_chapter_or_video():
-    from backend.media.replace import external_keys
-
-    c = {"work": WORK, "targets": _targets("S01E01", "S01E02", "S01E05")}
-    assert external_keys(_old_name("S01E01"), c, "S01") == ["S01E01"]
-    assert external_keys("[Sakurato] Hoshi Archive [05][1080p].mkv", c, "S01") == ["S01E05"]
-    assert external_keys("S01E01-S01E02 - Hoshi Archive.mkv", c, "S01") == [
-        "S01E01",
-        "S01E02",
-    ]
-    assert external_keys("S01E01.5 - Recap.mkv", c, "S01") == []
-    assert external_keys("S01E01 vs S01E02.mkv", c, "S01") == []
-    assert external_keys("S01-NCOP.mkv", c, "S01") == []
-    assert external_keys("Hoshi Archive Special.mkv", c, "S01") == []
-
+def test_only_files_of_the_same_chapter_are_old_versions():
     from backend.media.replace import external_keys
 
     second = {
@@ -1291,14 +1356,21 @@ def test_outside_names_match_only_their_own_episode_chapter_or_video():
     for chapter in ("[01]", "[03][1080P]", "[02][03]", "[02(Ver.3)]", ""):
         assert external_keys(LOVELIVE_OLD + chapter + "[BDRIP].mkv", {**second, "work": LOVELIVE}, "") == []
 
-    from backend.media.replace import is_sidecar_name
 
-    assert is_sidecar_name("NCOP", "NCOP.zh.ass")
-    assert is_sidecar_name("NCOP", "NCOP.chi.forced.srt")
-    assert is_sidecar_name("S01E01 - Hoshi", "S01E01 - Hoshi.1a2b3c4d.zh.sdh.ass")
-    assert not is_sidecar_name("NCOP", "NCOP.alt.zh.ass")
-    assert not is_sidecar_name("NCOP", "NCOP.alt.mkv")
-    assert not is_sidecar_name("NCOP", "NCOP2.zh.ass")
+def test_outside_name_parsing_is_strict():
+    from backend.media.replace import external_keys
+
+    c = {"work": WORK, "targets": _targets("S01E01", "S01E02", "S01E05")}
+    assert external_keys(_old_name("S01E01"), c, "S01") == ["S01E01"]
+    assert external_keys("[Sakurato] Hoshi Archive [05][1080p].mkv", c, "S01") == ["S01E05"]
+    assert external_keys("S01E01-S01E02 - Hoshi Archive.mkv", c, "S01") == [
+        "S01E01",
+        "S01E02",
+    ]
+    assert external_keys("S01E01.5 - Recap.mkv", c, "S01") == []
+    assert external_keys("S01E01 vs S01E02.mkv", c, "S01") == []
+    assert external_keys("S01-NCOP.mkv", c, "S01") == []
+    assert external_keys("Hoshi Archive Special.mkv", c, "S01") == []
 
 
 def test_vcb_ma10p_without_literal_bdrip_replaces_moozzi2_outside_files_and_extras(lib):

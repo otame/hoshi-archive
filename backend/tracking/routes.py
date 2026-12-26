@@ -52,7 +52,7 @@ def tracking_badges(request: Request):
 def mikan_search(request: Request, q: str = Query("", max_length=200)):
     library = request.app.state.library
     config = library.config()
-    return {"items": feeds.search_mikan(q, config, mode=config.get("mode", "demo"))}
+    return {"items": feeds.search_mikan(q, config, mode=config.get("mode", "live"))}
 
 
 @router.get("/tracking/mikan/{bangumi_id}/subgroups")
@@ -61,7 +61,7 @@ def mikan_subgroups(request: Request, bangumi_id: str):
     config = library.config()
     return {
         "items": feeds.mikan_subgroups(
-            bangumi_id, config, mode=config.get("mode", "demo")
+            bangumi_id, config, mode=config.get("mode", "live")
         )
     }
 
@@ -71,7 +71,7 @@ def mikan_subgroup_releases(request: Request, bangumi_id: str, subgroup_id: str)
     library = request.app.state.library
     config = library.config()
     return feeds.mikan_subgroup_releases(
-        bangumi_id, subgroup_id, config, mode=config.get("mode", "demo")
+        bangumi_id, subgroup_id, config, mode=config.get("mode", "live")
     )
 
 
@@ -80,7 +80,7 @@ def subscription_preview(request: Request, payload: rq.SubscriptionPreviewReques
     body = payload.raw()
     library = request.app.state.library
     config = library.config()
-    mode = config.get("mode", "demo")
+    mode = config.get("mode", "live")
     # 给了 feeds（主订阅源加备用字幕组）就一起预览；只给 feed 时只看这一个源。
     feed_specs = body.get("feeds")
     if not (isinstance(feed_specs, list) and feed_specs):

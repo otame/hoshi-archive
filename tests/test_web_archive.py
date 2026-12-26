@@ -892,6 +892,21 @@ def test_web_cloud_batch_rolls_back_on_later_qb_conflict(web_cloud_search):
         assert not conn.execute("SELECT 1 FROM cloud_jobs").fetchone()
 
 
+def test_mikan_cloud_pack_and_web_episode_require_public_source(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        cloud_jobs.openlist, "read", lambda root: {"id": "test", "folder": "/archive"}
+    )
+    config = {"mode": "live", "download_root": str(tmp_path)}
+    for source in ("mikan", "dmhy"):
+        with pytest.raises(TransferError):
+            cloud_jobs.check(tmp_path, config, source, "private", ["a" * 40], "pack")
+        with pytest.raises(TransferError, match="公开"):
+            cloud_jobs.check(tmp_path, config, source, "private", ["a" * 40], "episode", tier="web")
+        assert (
+            cloud_jobs.check(tmp_path, config, source, "public", ["a" * 40], "pack")[0] == "a" * 40
+        )
+
+
 def test_web_match_offset_and_exclusions():
     c = {
         "work": {"kind": "tv", "title": "示例"},
@@ -952,7 +967,7 @@ def test_mikan_full_table_and_allowlist(monkeypatch):
 
 
 def test_web_search_rejects_year_conflicts_and_other_works_while_keeping_valid_sequels():
-    # H21：第 5 季（2022 播）搜索中，14 条第 3 季（2017 播，带副标题）全部提示年份冲突。
+    # 第 5 季（2022 播）搜索中，14 条第 3 季（2017 播，带副标题）全部提示年份冲突。
     s5 = {
         "work": {"kind": "tv", "title": "Pedal Road", "aliases": ["Pedal Road Limit Break"]},
         "policy": {"season_pack": True},
@@ -971,7 +986,7 @@ def test_web_search_rejects_year_conflicts_and_other_works_while_keeping_valid_s
         )
         assert "web_role" not in old_s3 and "年份冲突" in old_s3["skip_reason"], old_s3
 
-    # H30：S2 - 01..12 与 3rd Season - 01..12 全部指向指定季；第一季、合集、总集篇和其他作品均被排除。
+    # S2 - 01..12 与 3rd Season - 01..12 全部指向指定季；第一季、合集、总集篇和其他作品均被排除。
     s2 = {
         "work": {"kind": "tv", "title": "Star Runner", "aliases": []},
         "policy": {"season_pack": True},
@@ -1001,7 +1016,7 @@ def test_web_search_rejects_year_conflicts_and_other_works_while_keeping_valid_s
     batch_s2 = web.analyze({"title": "[SubGroup] Star Runner S2 [01-12 合集] [1080p]"}, s2)
     assert batch_s2.get("web_role") == "pack"
 
-    # H38：含「1/2」和「2024」的 25–36 集正确对应且不产生第 1、2 集，旧版（1989）被年份冲突排除。
+    # 含「1/2」和「2024」的 25–36 集正确对应且不产生第 1、2 集，旧版（1989）被年份冲突排除。
     half = {
         "work": {"kind": "tv", "title": "Koma 1/2", "original_title": "コマ½", "aliases": ["Koma 1/2 (2024)"]},
         "policy": {"season_pack": True},
@@ -1041,7 +1056,7 @@ def test_web_search_rejects_year_conflicts_and_other_works_while_keeping_valid_s
 
 
 def test_part2_pack_with_full_season_files_reports_published_first_half_overlap(tmp_path, monkeypatch):
-    # H21：最终季搜索中 2021 旧版估为 0，2026 新包估为 12；标题写 Part 2 但实际含 24 集时提示前半重复。
+    # 最终季搜索中 2021 旧版估为 0，2026 新包估为 12；标题写 Part 2 但实际含 24 集时提示前半重复。
     targets = [
         {"key": f"S03E{i:02d}", "season": 3, "episode": i, "date": f"2024-12-{i:02d}"}
         for i in range(1, 13)

@@ -9,6 +9,7 @@ import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from media_fixtures import StagingQueue
@@ -87,7 +88,7 @@ def library(tmp_path):
 
 
 @pytest.mark.slow
-def test_a01_download_probe_subtitle_preview_publish_and_resume(library):
+def test_download_probe_subtitle_preview_publish_and_resume(library):
     data, config, coll, video = library
     assets = [
         video(i, ".chs.srt" if i <= 10 else ".en.srt" if i == 11 else ".zh.forced.srt")
@@ -889,7 +890,7 @@ def test_bundled_subtitles_keep_languages_and_unassigned_files(library):
     assert len(list((dst.parent / "Other" / "Subtitles").glob("different-*.srt"))) == 1
 
 
-def test_a09_embedded_language_purpose_and_script():
+def test_embedded_coverage():
     from backend.media.workflow import _embedded
 
     tracks = _embedded(
@@ -922,6 +923,8 @@ def test_a09_embedded_language_purpose_and_script():
     assert inspect_text("unknown.chs.srt", SRT)["purpose"] == "unknown"
     assert inspect_text("known.chs.full.srt", SRT)["purpose"] == "dialogue"
 
+
+def test_embedded_script_comes_from_the_ietf_tag():
     from backend.media.workflow import _embedded
 
     def lang(**tags):
@@ -1138,7 +1141,7 @@ def _mkvmerge_subtitles(config, path, scripts):
     built.unlink()
 
 
-def test_a09_mkvmerge_script_tags_count_only_when_the_header_lines_up(library, monkeypatch):
+def test_mkvmerge_script_tags_satisfy_untitled_embedded_tracks(library):
     data, config, coll, video = library
     episode = video(1)
     _mkvmerge_subtitles(config, Path(episode["path"]), ["zh-Hans", "zh-Hant"])
@@ -1154,6 +1157,8 @@ def test_a09_mkvmerge_script_tags_count_only_when_the_header_lines_up(library, m
     coll["policy"] = {"strict_simplified": True}
     assert build_plan(data, config, coll, [episode])["rows"][0]["subtitle_satisfied"]
 
+
+def test_track_header_that_does_not_line_up_is_ignored(library, monkeypatch):
     from backend.media import matroska
 
     data, config, coll, video = library
@@ -1166,7 +1171,7 @@ def test_a09_mkvmerge_script_tags_count_only_when_the_header_lines_up(library, m
         assert not row["subtitle_satisfied"]
 
 
-def test_a09_untitled_chinese_tracks_are_told_apart_by_their_dialogue(library, tmp_path):
+def test_untitled_chinese_tracks_are_told_apart_by_their_dialogue(library, tmp_path):
     data, config, coll, video = library
     episode = video(1)
     texts = {"hans": "这个问题我们还没说过几句话", "hant": "這個問題我們還沒說過幾句話"}
@@ -1208,7 +1213,7 @@ def test_a09_untitled_chinese_tracks_are_told_apart_by_their_dialogue(library, t
     assert build_plan(data, config, coll, [episode], chosen)["rows"][0]["subtitle"]["id"] == "track:2"
 
 
-def test_a09_hardsubs_bound_to_inspected_edition(library):
+def test_hardsubs_bound_to_inspected_edition(library):
     data, cfg, c, video = library
     a = video(1)
     initial = build_plan(data, cfg, c, [a])["rows"][0]
@@ -1315,7 +1320,7 @@ def test_online_quota_retry_updates_issues_via_media_worker(online_episode, monk
     assert not lib.collection(cid)["report"]["issues"]
 
 
-def test_a10_weak_timing_wrong_episode_and_waiver(library):
+def test_weak_timing_wrong_episode_and_waiver(library):
     data, cfg, c, video = library
     a = video(12)
     wrong = import_subtitles(data, c, "S01E06.chs.srt", SRT)["items"][0]
@@ -1335,7 +1340,7 @@ def test_a10_weak_timing_wrong_episode_and_waiver(library):
     assert apply_plan(data, cfg, c, p)["published"] == ["S01E12"]
 
 
-def test_a11_zip_7z_and_forum_import(library, monkeypatch):
+def test_zip_7z_and_forum_import(library, monkeypatch):
     import py7zr
 
     data, cfg, c, video = library
@@ -1368,7 +1373,7 @@ def test_a11_zip_7z_and_forum_import(library, monkeypatch):
     assert build_plan(data, cfg, c, [a])["rows"][0]["subtitle_satisfied"]
 
 
-def test_a11_discuz_rotates_attachment_links(library, monkeypatch):
+def test_discuz_rotates_attachment_links(library, monkeypatch):
     import base64
     from urllib.parse import quote
 
@@ -1420,7 +1425,7 @@ def test_a11_discuz_rotates_attachment_links(library, monkeypatch):
     assert len(reads) == 2
 
 
-def test_a11_unseasoned_forum_subtitle_scopes_candidate_without_assuming_sync(library):
+def test_unseasoned_forum_subtitle_scopes_candidate_without_assuming_sync(library):
     data, cfg, c, video = library
     assets = [video(1), video(2)]
     item = import_subtitles(data, c, "[Group] 星轨档案 [01].JPSC.srt", SRT, "vcb")[
@@ -1432,7 +1437,7 @@ def test_a11_unseasoned_forum_subtitle_scopes_candidate_without_assuming_sync(li
     assert not first["subtitle_satisfied"] and not second["candidates"]
 
 
-def test_a13_copy_fallback_conflict_and_preserve(library, monkeypatch):
+def test_copy_fallback_conflict_and_preserve(library, monkeypatch):
     data, cfg, c, video = library
     a = video(1, ".chs.srt")
     plan = build_plan(data, cfg, c, [a])
@@ -1458,7 +1463,7 @@ def test_a13_copy_fallback_conflict_and_preserve(library, monkeypatch):
     assert Path(a["path"]).read_bytes() == MOVIE.read_bytes()
 
 
-def test_a14_stale_and_recovery(library, monkeypatch):
+def test_stale_and_recovery(library, monkeypatch, buffered_copy):
     from backend.media import publish
 
     data, cfg, c, video = library
@@ -1486,30 +1491,12 @@ def test_a14_stale_and_recovery(library, monkeypatch):
     assert apply_plan(data, cfg, c, p)["issues"][0]["code"] == "WRITE_FAILED"
     assert not dest.exists() and dest.with_suffix(".zh.srt").exists()
     monkeypatch.setattr(publish, "_write", raw)
-    # 视频只复制了一半：不能露出残缺文件。
-    copy = shutil.copyfileobj
-
-    def interrupt(src, out, size):
-        out.write(src.read(16))
-        raise OSError(errno.EIO, "test interruption")
-
-    monkeypatch.setattr(publish.shutil, "copyfileobj", interrupt)
-    assert apply_plan(data, cfg, c, p)["issues"][0]["code"] == "WRITE_FAILED"
-    assert not dest.exists()
-    monkeypatch.setattr(publish.shutil, "copyfileobj", copy)
-    assert apply_plan(data, cfg, c, p)["published"] == ["S01E01"]
-    # 文件已改名到位，还没来得及登记所属片单就中断。
-    from backend.media.subtitles import database
-
-    with database(data) as db:
-        db.execute("DELETE FROM published")
-    assert apply_plan(data, cfg, c, p)["published"] == ["S01E01"]
-    assert len(list(Path(cfg["tv_root"]).rglob("*.mkv"))) == 1
+    assert apply_plan(data, cfg, c, p)["published"]
     Path(a["path"]).write_bytes(b"changed")
     assert apply_plan(data, cfg, c, p)["issues"][0]["code"] == "STALE_PLAN"
 
 
-def test_a17_unknown_download_result_is_not_charged_twice(library):
+def test_unknown_download_result_is_not_charged_twice(library):
     data, _, c, _ = library
     calls = []
 
@@ -1524,7 +1511,35 @@ def test_a17_unknown_download_result_is_not_charged_twice(library):
     assert len(calls) == 1
 
 
-def test_a03_same_plex_work_order_conflict(library):
+def test_partial_copy_is_not_visible(library, monkeypatch, buffered_copy):
+    from backend.media import publish
+
+    data, cfg, c, video = library
+    a = video(1)
+    cfg["publish_mode"] = "copy"
+    d = {"waivers": ["S01E01"]}
+    p = build_plan(data, cfg, c, [a], d)
+    raw = shutil.copyfileobj
+
+    def interrupt(src, out, size):
+        out.write(src.read(16))
+        raise OSError(errno.EIO, "test interruption")
+
+    monkeypatch.setattr(publish.shutil, "copyfileobj", interrupt)
+    assert apply_plan(data, cfg, c, p)["issues"][0]["code"] == "WRITE_FAILED"
+    assert not Path(p["rows"][0]["destination"]).exists()
+    monkeypatch.setattr(publish.shutil, "copyfileobj", raw)
+    assert apply_plan(data, cfg, c, p)["published"] == ["S01E01"]
+    # Simulate a crash after link/rename, before recording the owning collection.
+    from backend.media.subtitles import database
+
+    with database(data) as db:
+        db.execute("DELETE FROM published")
+    assert apply_plan(data, cfg, c, p)["published"] == ["S01E01"]
+    assert len(list(Path(cfg["tv_root"]).rglob("*.mkv"))) == 1
+
+
+def test_same_plex_work_order_conflict(library):
     data, cfg, c, video = library
     a = video(3, ".chs.srt")
     assert apply_plan(data, cfg, c, build_plan(data, cfg, c, [a]))["published"]
@@ -1543,7 +1558,7 @@ def test_a03_same_plex_work_order_conflict(library):
     assert plan["issues"][0]["code"] == "ORDER_CONFLICT" and plan["files"] == []
 
 
-def test_a17_quota_and_auth_are_distinct(library, monkeypatch):
+def test_quota_and_auth_are_distinct(library, monkeypatch):
     data, cfg, c, video = library
     cfg["opensubtitles_key"] = "example"
 
@@ -1551,7 +1566,8 @@ def test_a17_quota_and_auth_are_distinct(library, monkeypatch):
         status_code = 429
         headers = {"Retry-After": "720"}
 
-    monkeypatch.setattr(network.requests, "request", lambda *a, **k: Reply())
+    session = SimpleNamespace(request=lambda *a, **k: Reply())
+    monkeypatch.setattr(network, "_os_session", lambda no_env, proxy: session)
     with pytest.raises(MediaError) as limited:
         network._os_json("GET", "subtitles", cfg)
     assert limited.value.code == "SUBTITLE_QUOTA" and limited.value.delay == 720

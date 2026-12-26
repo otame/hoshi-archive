@@ -22,17 +22,19 @@ import os
 import shutil
 from pathlib import Path
 
+from .cleanup import SYSTEM_DIRS, SYSTEM_FILES
 from .core import (
     VIDEO_SUFFIXES,
     MediaError,
     confined,
     folded_path,
+    rename_new,
     same_stamp,
     stamp,
     stamp_tokens,
     token,
 )
-from .layout_migration import _new_name, _relocate_proofs
+from .layout_migration import _relocate_proofs
 from .library_roots import ensure_root
 from .naming import configured_naming, movie_stem, show_naming
 from .publish import (
@@ -50,10 +52,8 @@ from .release_assets import SIDECARS
 from .subtitles import database
 
 JOURNAL = "library_moves"
-# Synology's thumbnail folders and the Finder/Explorer caches are rebuilt on demand.
-# They neither move nor keep an otherwise empty folder in the old library.
-_JUNK_DIRS = frozenset({"@eadir"})
-_JUNK_FILES = frozenset({".ds_store", "thumbs.db", "desktop.ini"})
+# The folders and caches a NAS or desktop OS adds (cleanup.SYSTEM_DIRS, SYSTEM_FILES) are
+# rebuilt on demand. They neither move nor keep an otherwise empty folder in the old library.
 # Copies to SMB or exFAT keep the modification time only to the nearest 2 seconds.
 _MTIME_SLACK_NS = 2_000_000_000
 # 这些问题过一会儿自己会好：片单留着订阅，下次再搬。其余的要人处理。
@@ -158,13 +158,13 @@ def _files(scope):
         for name in list(dirs):
             if (base / name).is_symlink():
                 _conflict(f"目录里有符号链接：{base / name}")
-            if name.casefold() in _JUNK_DIRS:
+            if name.casefold() in SYSTEM_DIRS:
                 dirs.remove(name)
         for name in names:
             path = base / name
             if path.is_symlink():
                 _conflict(f"目录里有符号链接：{path}")
-            if name.casefold() not in _JUNK_FILES:
+            if name.casefold() not in SYSTEM_FILES:
                 found.append(path)
     return sorted(found)
 
@@ -292,7 +292,7 @@ def _place(config, root, old, new):
     new.parent.mkdir(parents=True, exist_ok=True)
     _validate_destination(new, root)
     try:
-        _new_name(old, new)
+        rename_new(old, new, keep=True)
         return False
     except OSError as exc:
         if exc.errno != errno.EXDEV:
@@ -387,12 +387,12 @@ def _tidy(folder, stop):
     for base, dirs, names in os.walk(folder, topdown=False):
         base = Path(base)
         for name in names:
-            if name.casefold() in _JUNK_FILES:
+            if name.casefold() in SYSTEM_FILES:
                 (base / name).unlink(missing_ok=True)
         for name in dirs:
-            if name.casefold() in _JUNK_DIRS:
+            if name.casefold() in SYSTEM_DIRS:
                 shutil.rmtree(base / name, ignore_errors=True)
-        if base.name.casefold() in _JUNK_DIRS:
+        if base.name.casefold() in SYSTEM_DIRS:
             continue
         try:
             base.rmdir()

@@ -26,43 +26,18 @@
 }
 .download-list {
   display: grid;
-  gap: 12px;
-  margin-top: 18px;
 }
 .download-card {
   position: relative;
   display: grid;
-  grid-template-columns: 76px minmax(0, 1fr) minmax(220px, 1.6fr) minmax(178px, auto);
   align-items: center;
-  gap: 8px 26px;
-  padding: 12px 20px 12px 12px;
-  background: var(--surface);
-  backdrop-filter: var(--blur);
-  -webkit-backdrop-filter: var(--blur);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--r-l);
-  box-shadow: var(--shadow);
-  transition:
-    border-color 0.18s,
-    box-shadow 0.2s,
-    transform 0.18s;
-}
-.download-card:hover {
-  border-color: var(--accent-rim);
-  box-shadow: var(--shadow-lift);
-  transform: translateY(-1px);
-}
-.download-card .cover {
-  width: 76px;
 }
 .download-card-title {
   display: grid;
   justify-items: start;
-  gap: 4px;
   min-width: 0;
 }
 .download-card-title h2 {
-  font-size: 17px;
   overflow-wrap: anywhere;
 }
 .download-card-title a {
@@ -80,13 +55,6 @@
 }
 .download-card:has(.download-card-title a:focus-visible) {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-.download-card:hover .download-card-title a {
-  color: var(--accent);
-}
-.download-card-title .pill {
-  margin-top: 4px;
 }
 .download-card-state {
   display: grid;
@@ -223,22 +191,11 @@
 .collection-hero .hero-meta {
   margin-top: 8px;
 }
-.collection-hero .download-actions .actions button:not(.danger) {
-  background: var(--raised);
-  border-color: var(--glass-border);
-}
 .collection-progress {
   display: grid;
   gap: 14px;
   align-self: end;
   min-width: 0;
-  padding: 14px 16px;
-  background: var(--raised);
-  backdrop-filter: blur(16px) saturate(1.65);
-  -webkit-backdrop-filter: blur(16px) saturate(1.65);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--r);
-  box-shadow: inset 0 1px 0 var(--glass-edge);
 }
 .collection-progress .meter-track {
   height: 11px;
@@ -258,14 +215,7 @@
   align-items: center;
   gap: 12px;
   margin: 14px 0;
-  padding: 11px 12px 11px 16px;
   font-size: 14px;
-  color: var(--warn);
-  background: var(--warn-soft);
-  backdrop-filter: blur(16px) saturate(1.6);
-  -webkit-backdrop-filter: blur(16px) saturate(1.6);
-  border: 1px solid color-mix(in srgb, var(--warn) 32%, transparent);
-  border-radius: var(--r);
   box-shadow: inset 0 1px 0 var(--glass-edge);
 }
 .next-step span {
@@ -277,13 +227,6 @@
   min-height: 34px;
   padding-right: 10px;
   gap: 3px;
-  color: inherit;
-  background: var(--raised);
-  border-color: color-mix(in srgb, var(--warn) 42%, transparent);
-  box-shadow: inset 0 1px 0 var(--glass-edge);
-}
-.next-step button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--warn) 16%, transparent);
 }
 .tabs {
   margin-top: 22px;
@@ -295,8 +238,6 @@
   margin: 14px 2px;
   padding: 0;
   list-style: none;
-  font-size: 14px;
-  color: var(--muted);
 }
 .ep-list + details {
   border-top: 0;
@@ -304,27 +245,20 @@
 }
 .ep-list {
   margin-top: 12px;
-  border-top: 1px solid var(--line);
-}
-.ep {
-  border-bottom: 1px solid var(--line);
 }
 button.ep-row {
   display: grid;
   grid-template-columns: 5.2rem minmax(0, 1fr) auto auto;
   gap: 14px;
   width: 100%;
-  min-height: 48px;
   padding: 8px;
   text-align: left;
   background: transparent;
   border: 0;
-  border-radius: 0;
   box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-button.ep-row:hover:not(:disabled),
 .ep.is-open button.ep-row {
   background: var(--raised);
 }
@@ -355,7 +289,6 @@ button.ep-row:focus-visible {
   color: var(--muted);
 }
 .ep-title {
-  color: var(--body);
   overflow-wrap: anywhere;
 }
 .ep-row > .icon {
@@ -373,7 +306,6 @@ button.ep-row:focus-visible {
 }
 .ep-detail {
   padding: 4px 8px 18px calc(5.2rem + 22px);
-  background: var(--raised);
 }
 .ep-detail dl {
   display: grid;
@@ -1543,7 +1475,7 @@ html[data-theme="dark"] .selection-bar {
 .dup-group {
   padding: 14px 16px;
   border: 1px solid var(--glass-border);
-  border-radius: var(--r-m);
+  border-radius: var(--r);
   background: var(--surface);
   display: grid;
   gap: 10px;

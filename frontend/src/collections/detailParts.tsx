@@ -247,7 +247,7 @@ function elapsed(since: string): string {
   return minutes < 60 ? `${minutes} 分钟` : `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`;
 }
 
-/** H75：分开展示下载、等待整理、识别分集、可选字幕、可入库及整理资源占用。 */
+/** 分开展示下载、等待整理、识别分集、可选字幕、可入库及整理资源占用。 */
 export function OrganizeStrip({ progress }: { progress: CollectionDetail["organize_progress"] }) {
   if (!progress || progress.stage === "idle" || progress.stage === "archived") return null;
   const active =

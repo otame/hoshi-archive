@@ -5,6 +5,7 @@ import http.client
 import json
 
 import pytest
+from http_fixtures import FakeConnection, FakeResponse
 
 from backend.catalog import common, discovery, metadata
 from backend.catalog.common import CatalogError
@@ -68,17 +69,19 @@ def test_episodes_reuse_the_season_list_and_ask_for_every_season_at_once(tmp_pat
     assert len(calls) == 2
 
 
-def test_seasons_the_bundle_did_not_return_are_asked_for_one_by_one(tmp_path, monkeypatch):
+def test_a_season_missing_from_the_bundle_is_asked_for_on_its_own(tmp_path, monkeypatch):
     calls = fake_tmdb(monkeypatch, lambda wanted: {"season/0": season(0, 1)})
     rows = metadata.get_episodes(live(tmp_path), "tmdb", "tv", "77")
     assert [r["key"] for r in rows] == ["S00E01", "S01E01", "S01E02", "S01E03"]
     assert calls[-1] == ("/tv/77/season/1", None)
 
+
+def test_a_rejected_bundle_falls_back_to_one_request_per_season(tmp_path, monkeypatch):
     def refused(wanted):
         raise CatalogError("目标不存在或已移除", 404)
 
     calls = fake_tmdb(monkeypatch, refused)
-    rows = metadata.get_episodes(live(tmp_path / "rejected"), "tmdb", "tv", "77")
+    rows = metadata.get_episodes(live(tmp_path), "tmdb", "tv", "77")
     assert len(rows) == 6
     assert ("/tv/77/season/0", None) in calls and ("/tv/77/season/1", None) in calls
 
@@ -149,47 +152,6 @@ def test_a_failed_bangumi_lookup_is_not_remembered(tmp_path, monkeypatch):
 
 
 # ── 连接复用 ──
-
-
-class FakeResponse:
-    def __init__(self, status, body, headers=None, will_close=False):
-        self.status = status
-        self._body = body
-        self._headers = headers or {}
-        self.will_close = will_close
-        self._closed = False
-
-    def read(self, amt=None):
-        self._closed = True
-        return self._body
-
-    def isclosed(self):
-        return self._closed
-
-    def getheader(self, name, default=None):
-        return self._headers.get(name, default)
-
-
-class FakeConnection:
-    def __init__(self, server, host, port, proxy, timeout):
-        self.server = server
-        self.target = (host, port, proxy)
-        self.timeout = timeout
-        self.sock = None
-        self.closed = False
-        self.sent = []
-
-    def request(self, method, selector, headers=None):
-        self.sent.append((method, selector, headers))
-        failure = self.server["fail"].pop(0) if self.server["fail"] else None
-        if failure:
-            raise failure
-
-    def getresponse(self):
-        return self.server["replies"].pop(0)
-
-    def close(self):
-        self.closed = True
 
 
 @pytest.fixture
@@ -288,7 +250,6 @@ def test_redirects_posts_and_other_hosts_stay_on_urllib(server, monkeypatch):
         return Opener()
 
     monkeypatch.setattr(common, "build_opener", build)
-    monkeypatch.setattr(common, "_ORIG_BUILD_OPENER", build)
     config = {"proxy_mode": "off"}
     server["replies"] = [FakeResponse(302, b"")]
     common.read_url("https://api.themoviedb.org/3/tv/1", config=config)

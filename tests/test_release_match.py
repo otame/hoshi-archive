@@ -27,7 +27,7 @@ SCOPE = {
 }
 
 
-def test_movie_queries_keep_the_chapter_and_fit_each_site():
+def test_precise_movie_names_are_not_eaten_by_the_series_or_the_colon():
     nyaa = search.source_terms("nyaa", MOVIE)
     assert "Final Chapter Part 2" in nyaa[0] and "Dai 2 Shou" in nyaa[0]
     assert nyaa[1] == MOVIE["original_title"]
@@ -48,6 +48,8 @@ def test_movie_queries_keep_the_chapter_and_fit_each_site():
     assert web_dmhy[:2] == dmhy[:2] and SERIES + " WEB" in web_dmhy
     assert not any("BDRip" in q or "合集" in q for q in web_nyaa + web_dmhy)
 
+
+def test_long_movie_does_not_block_dmhy_fallback_with_an_oversize_query():
     movie = {**MOVIE, "title": "超长片名" * 20 + " 第2章", "original_title": ""}
     terms = search.source_terms("dmhy", movie)
     assert terms and all(len(q) <= search.DMHY_LIMIT for q in terms)
@@ -168,7 +170,7 @@ def test_mirrors_can_supply_missing_title_without_rewriting_the_download(
 
 
 def test_short_title_ignores_subgroup_name_while_subgroup_filter_still_works():
-    # H49：短英文片名不能命中字幕组名；含片名和中文名的混合包继续提示核对剧集与电影；字幕组筛选保留。
+    # 短英文片名不能命中字幕组名；含片名和中文名的混合包继续提示核对剧集与电影；字幕组筛选保留。
     short_movie = {
         "id": "sky",
         "work": {
@@ -202,7 +204,7 @@ def test_short_title_ignores_subgroup_name_while_subgroup_filter_still_works():
 
 
 def test_movie_candidates_separate_source_quality_audio_and_bonus_shorts(tmp_path, monkeypatch):
-    # H51/H52/H53：片名置信度与片源类型分开；1080p HDCAM 不满足 BD 目标；主题曲音频和礼仪短片不当正片首选。
+    # 片名置信度与片源类型分开；1080p HDCAM 不满足 BD 目标；主题曲音频和礼仪短片不当正片首选。
     movie_scope = {
         "id": "waltz",
         "work": {
@@ -250,7 +252,7 @@ def test_movie_candidates_separate_source_quality_audio_and_bonus_shorts(tmp_pat
     )
     assert short_film[0] == "exact"
 
-    # H71：电影原版与 v2 修订版均确认片名相符并标出修订标记；续集 2、第二章与 TV 剧集作为反例不误判为补丁。
+    # 电影原版与 v2 修订版均确认片名相符并标出修订标记；续集 2、第二章与 TV 剧集作为反例不误判为补丁。
     whisper = {
         "id": "whisper",
         "work": {

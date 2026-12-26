@@ -1,10 +1,10 @@
 """导出接口文档（OpenAPI JSON），供前端生成类型。
 
 用法（在项目根目录）：
-  python scripts/export_openapi.py frontend/src/api/openapi.json
+  python scripts/export_openapi.py openapi.json   # 前端的 npm run gen:api 会导出到临时目录
   python scripts/export_openapi.py            # 不给文件名时写到标准输出
 
-用演示模式、不启动后台任务、临时状态目录构建应用，不读部署用的 ANIMEBD_* 环境变量。
+用离线测试环境（mode="demo"）、不启动后台任务、临时状态目录构建应用，不读部署用的 ANIMEBD_* 环境变量。
 输出按键排序、缩进 2、以换行结尾：同一份代码每次导出的内容完全相同。
 只保留 /api/ 下的接口：根路径 / 只在还没构建前端时出现（提示先构建），不属于接口。
 """

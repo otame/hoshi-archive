@@ -1,5 +1,6 @@
 # 打包群晖套件（.spk，x86_64），打包和安装说明见 packaging/synology/README.md。
-# - 推送 v* 标签：打包、冒烟测试，把 .spk 挂到同名的 GitHub Release（没有就新建）。
+# - 推送 v* 标签：打包、冒烟测试，日常检查（checks.yml）也在这个提交上通过后，把 .spk 挂到同名的
+#   GitHub Release（没有就新建）。
 # - 手动运行：可以改端口和共享文件夹，.spk 在这次运行的 Artifacts 里。
 # - 改了套件、引导器、Python 依赖或版本号的 PR：只打包和冒烟测试，比如依赖升级后没有 Python 3.14 的轮子，
 #   在合并前就会失败，而不是等到发版。
@@ -15,6 +16,7 @@ on:
       - backend/selfupdate/layout.py
       - pyproject.toml
       - uv.lock
+      - .python-version
       - frontend/package.json
       - .github/workflows/synology.yml
   workflow_dispatch:
@@ -46,10 +48,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  # 与 INFO.in 依赖的 python314 套件一致：build.sh 按它下载依赖，冒烟测试用它启动。
-  PYTHON_VERSION: '3.14'
-
 jobs:
   build:
     name: build
@@ -62,20 +60,17 @@ jobs:
         with:
           # 套件的构建号是提交数，浅克隆只数得出 1，DSM 会当成降级。
           fetch-depth: 0
-      # 与 release.yml 同一条规则：标签去掉开头的 v 必须等于应用版本。
-      - name: 检查标签与应用版本一致
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          app=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' backend/__init__.py)
-          if [ "${GITHUB_REF_NAME#v}" != "$app" ]; then
-            echo "::error file=backend/__init__.py::标签 ${GITHUB_REF_NAME} 与应用版本 ${app:-（读不到）} 不一致：先改 backend/__init__.py 和 frontend/package.json 的版本号再打标签"
-            exit 1
-          fi
+      # Python 版本取 .python-version，要与 INFO.in 依赖的 python314 套件一致：
+      # build.sh 按 PYTHON_VERSION 下载依赖，冒烟测试用它启动。
+      - name: 读取 Python 版本
+        run: echo "PYTHON_VERSION=$(cat .python-version)" >> "$GITHUB_ENV"
+      # 标签去掉开头的 v 必须等于应用版本；规则写在这个 action 里，release.yml 用的是同一个。
+      - uses: ./.github/actions/check-tag-version
       # 套件里带着 Bangumi 索引，必须是 LFS 拉下来的真实文件。
       - uses: ./.github/actions/lfs-pull
       - uses: actions/setup-node@v7
         with:
-          node-version: '26'
+          node-version-file: .node-version
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - uses: astral-sh/setup-uv@v10.4.2
@@ -125,9 +120,19 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # 发版时先在打了标签的提交上把日常检查 checks.yml 完整跑一遍，和打包同时进行；取舍见 release.yml 里
+  # 同名的作业。PR 和手动运行只打包、不发布，PR 的检查由 checks.yml 自己跑，这里跳过。
+  checks:
+    name: checks
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+
+  # 打包、冒烟测试和上面的检查都通过才上传。
   release:
     name: release
-    needs: build
+    needs: [build, checks]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10

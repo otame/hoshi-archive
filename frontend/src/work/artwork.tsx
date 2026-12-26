@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Back, Notice } from "../components/ui";
+import { keepCache } from "../api/cache";
 import { api, apiForm, fileForm } from "../api/client";
 import { keptGet } from "../api/load";
 import { Icon } from "../components/icons";
@@ -45,10 +46,10 @@ export interface Artwork {
 
 type Data = Record<string, unknown>;
 
-const seen = new Map<string, Artwork>();
-const asking = new Map<string, Promise<Artwork>>();
+// 问过的主视觉按地址记着（规则见 api/cache.ts）：再打开同一部作品先画记下的，同时照常再问一遍。
+// 不设时限——图不常换，每次用到又都会重新问；条数给一个宽的上限，免得逛久了越攒越多。
 // 改了标题 Logo 或海报语言之后，记下的主视觉可能不再对：下次用到时重新问。
-addEventListener("hoshi:settings-changed", () => seen.clear());
+const seen = keepCache<Artwork>({ max: 400, staleOn: ["hoshi:settings-changed"] });
 const wholeAddress = (work: WorkRef) =>
   `/works/${work.provider}/${work.kind}/${work.source_id}/artwork`;
 const seasonal = (work: WorkRef) => work.kind === "tv" && typeof work.season === "number";
@@ -61,29 +62,13 @@ function address(work: WorkRef, detail = false) {
 // 改了一处的选择，同一部作品别的问法（整部作品、其他季）记下的结果可能跟着变了：下次用到时重新问。
 function forgetOthers(work: WorkRef, keep: string) {
   const whole = wholeAddress(work);
-  for (const key of [...seen.keys()]) {
-    if (key !== keep && (key === whole || key.startsWith(whole + "?"))) seen.delete(key);
-  }
+  seen.drop((key) => key !== keep && (key === whole || key.startsWith(whole + "?")));
 }
 const languages: Record<string, string> = { zh: "中文", ja: "日文", en: "英文" };
 
 // 同一部作品同时只问一次：条目页预取的请求，作品页直接接着用。
-function askArtwork(key: string): Promise<Artwork> {
-  let task = asking.get(key);
-  if (!task) {
-    task = api<Artwork>(key).then((fresh) => {
-      seen.set(key, fresh);
-      return fresh;
-    });
-    asking.set(key, task);
-    const done = () => asking.delete(key);
-    task.then(done, done);
-  }
-  return task;
-}
-
 export function prefetchArtwork(work: WorkRef) {
-  askArtwork(address(work)).catch(() => {});
+  seen.ask(address(work)).catch(() => {});
 }
 
 // 鼠标移到片单入口上（片库的海报和列表卡片、首页片架上已有片单的卡片）就先去取片单和它的主视觉：
@@ -128,7 +113,8 @@ export function warmCollection(id: string, work?: Partial<WorkRef> | null) {
 }
 
 function cachedArtwork(key: string) {
-  return { key, art: seen.get(key) ?? null, settled: !key || seen.has(key) };
+  const art = seen.peek(key)?.data ?? null;
+  return { key, art, settled: !key || !!art };
 }
 
 /** `settled`：这一次的请求已经有了结果（取不到也算），主视觉不必再等它。 */
@@ -141,7 +127,7 @@ function useArtwork(work?: WorkRef | null) {
     setState(cachedArtwork(key));
     if (!key) return;
     let live = true;
-    askArtwork(key).then(
+    seen.ask(key).then(
       (art) => live && setState({ key, art, settled: true }),
       // 主视觉只是锦上添花：取不到就保持纯文字标题。
       () => live && setState((old) => ({ ...old, key, settled: true })),
@@ -151,7 +137,7 @@ function useArtwork(work?: WorkRef | null) {
     };
   }, [key]);
   const choose = (fresh: Artwork) => {
-    seen.set(key, fresh);
+    seen.put(key, fresh);
     setState({ key, art: fresh, settled: true });
   };
   return [current.art, choose, current.settled] as const;

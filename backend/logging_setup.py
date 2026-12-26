@@ -57,22 +57,6 @@ _LEVELS = {
     "fatal": logging.CRITICAL,
 }
 _UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi")
-# settings.SECRET_FIELDS 读不到时（例如模块被调整）的后备名单。
-_FALLBACK_SECRET_FIELDS = frozenset(
-    {
-        "tmdb_token",
-        "tvdb_key",
-        "tvdb_pin",
-        "qb_password",
-        "qb_api_key",
-        "plex_token",
-        "proxy_url",
-        "prowlarr_key",
-        "opensubtitles_key",
-        "opensubtitles_password",
-        "bangumi_token",
-    }
-)
 # 不进配置、只在环境变量里的密钥。
 _ENV_SECRETS = ("ANIMEBD_ADMIN_PASSWORD",)
 _ENV_SECRET_URLS = ("ANIMEBD_BANGUMI_PROXY",)
@@ -218,11 +202,10 @@ _PATTERNS: tuple[tuple[re.Pattern, Callable[[re.Match], str] | str], ...] = (
 
 
 def _secret_fields() -> frozenset[str]:
-    try:
-        from .settings import SECRET_FIELDS
-    except Exception:
-        return _FALLBACK_SECRET_FIELDS
-    return frozenset(SECRET_FIELDS) or _FALLBACK_SECRET_FIELDS
+    # 密钥名单只在设置项登记表里声明。在这里导入：日志要能先于其他模块配置好。
+    from .settings import SECRET_FIELDS
+
+    return SECRET_FIELDS
 
 
 def _add_secret(found: set[str], value) -> None:

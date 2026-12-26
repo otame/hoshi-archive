@@ -46,7 +46,6 @@
 body {
   margin: 0;
   min-width: 320px;
-  background-color: var(--bg);
 }
 /* 固定在视口背后的环境极光层，使所有毛玻璃容器在滚动与静止时都有真实柔和的折射底色。 */
 body::before {
@@ -101,7 +100,6 @@ small,
 }
 code {
   font-family: var(--font-code);
-  font-size: 12.5px;
   overflow-wrap: anywhere;
   color: var(--body);
 }
@@ -135,45 +133,19 @@ button {
   padding: 0 14px;
   font-size: 14px;
   line-height: 1.3;
-  color: var(--ink);
-  background: var(--surface);
-  backdrop-filter: blur(14px) saturate(1.6);
-  -webkit-backdrop-filter: blur(14px) saturate(1.6);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--r-s);
-  box-shadow:
-    inset 0 1px 0 var(--glass-edge),
-    0 0 0 1px var(--glass-ring),
-    0 2px 8px rgba(24, 54, 120, 0.06);
-  transition:
-    background-color 0.16s,
-    border-color 0.16s,
-    color 0.16s,
-    box-shadow 0.18s,
-    transform 0.16s;
 }
 button:hover:not(:disabled) {
-  background: var(--hover);
   border-color: var(--accent-rim);
-}
-button:active:not(:disabled) {
-  transform: translateY(0.5px);
 }
 button:disabled {
   opacity: 0.45;
   cursor: default;
 }
 button.primary {
-  font-weight: 700;
-  color: var(--accent-ink);
-  background: var(--btn-primary-bg);
-  border-color: transparent;
-  box-shadow: var(--btn-primary-shadow);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
 button.primary:hover:not(:disabled) {
-  background: var(--btn-primary-hover);
   border-color: transparent;
   transform: translateY(-1px);
   box-shadow:
@@ -181,7 +153,6 @@ button.primary:hover:not(:disabled) {
     0 10px 26px rgba(48, 128, 255, 0.34);
 }
 button.danger {
-  color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 42%, transparent);
 }
 button.danger:hover:not(:disabled) {
@@ -189,7 +160,6 @@ button.danger:hover:not(:disabled) {
 }
 button.quiet {
   color: var(--muted);
-  background: transparent;
   border-color: transparent;
   box-shadow: none;
   backdrop-filter: none;
@@ -211,7 +181,6 @@ button.textbtn {
   min-height: 0;
   padding: 2px 4px;
   color: var(--accent);
-  background: transparent;
   border: 0;
   border-radius: 4px;
   box-shadow: none;
@@ -229,7 +198,6 @@ button.back {
   padding: 0 10px 0 6px;
   gap: 4px;
   color: var(--muted);
-  background: transparent;
   border: 0;
   box-shadow: none;
   backdrop-filter: none;
@@ -241,12 +209,10 @@ button.back:hover:not(:disabled) {
 }
 .link {
   font-size: 14px;
-  color: var(--accent);
   text-underline-offset: 3px;
 }
 :focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 input:not([type="checkbox"], [type="radio"]):not([type="file"]),
 textarea,
@@ -255,28 +221,15 @@ select {
   padding: 0 11px;
   font-size: 14px;
   color: var(--ink);
-  background-color: var(--field);
-  backdrop-filter: blur(12px) saturate(1.5);
-  -webkit-backdrop-filter: blur(12px) saturate(1.5);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-s);
-  box-shadow:
-    inset 0 1px 2px rgba(15, 32, 72, 0.06),
-    0 1px 0 var(--glass-edge);
   transition:
     border-color 0.16s,
     background-color 0.16s,
     box-shadow 0.16s;
 }
-input:not([type="checkbox"], [type="radio"]):hover,
-select:hover {
-  border-color: var(--accent-rim);
-}
 input:not([type="checkbox"], [type="radio"]):not([type="file"]):focus,
 textarea:focus,
 select:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft-solid);
 }
 input::placeholder {
   color: var(--muted);
@@ -290,16 +243,6 @@ select {
   appearance: none;
   padding-right: 32px;
   text-overflow: ellipsis;
-  background-image:
-    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
-    linear-gradient(-45deg, transparent 50%, var(--muted) 50%);
-  background-position:
-    right 16px center,
-    right 11px center;
-  background-size:
-    5px 5px,
-    5px 5px;
-  background-repeat: no-repeat;
 }
 select option {
   color: var(--ink);
@@ -314,13 +257,10 @@ input[type="checkbox"] {
   cursor: pointer;
   background: var(--field) center / 12px no-repeat;
   border: 1px solid var(--line-strong);
-  border-radius: 5px;
   transition: background-color 0.15s, border-color 0.15s;
 }
 input[type="checkbox"]:checked {
-  background-color: var(--accent);
   background-image: var(--tick);
-  border-color: var(--accent);
 }
 input[type="number"] {
   max-width: 9rem;
@@ -389,16 +329,8 @@ progress {
   color: var(--accent);
   background: var(--track);
 }
-progress::-webkit-progress-bar {
-  background: var(--track);
-}
 progress::-webkit-progress-value {
-  background: var(--prism-grad);
   border-radius: 999px;
-  transition: width 0.4s;
-}
-progress::-moz-progress-bar {
-  background: var(--prism-grad);
 }
 
 /* ---- 外壳 ---- */
@@ -415,107 +347,45 @@ progress::-moz-progress-bar {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  padding: 20px 12px 14px;
-  background: var(--side);
   backdrop-filter: var(--blur-strong);
   -webkit-backdrop-filter: var(--blur-strong);
-  border-right: 1px solid var(--glass-border);
-  box-shadow: var(--side-shadow);
 }
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 4px 8px;
   text-decoration: none;
   white-space: nowrap;
   border-radius: var(--r);
   transition: background-color 0.16s;
 }
-.brand:hover {
-  background: var(--hover);
-}
 .brand-mark {
   flex: none;
-  width: 38px;
-  height: 38px;
-  filter: drop-shadow(0 4px 10px rgba(68, 152, 255, 0.34));
-  transition: transform 0.25s ease;
-}
-.brand:hover .brand-mark {
-  transform: rotate(-8deg) scale(1.05);
 }
 .brand-name {
   display: grid;
   line-height: 1.3;
 }
-.brand-name b {
-  font-size: 18px;
-  letter-spacing: 0.06em;
-}
-.brand-name small {
-  font: 600 9.5px/1.5 var(--font-num);
-  letter-spacing: 0.17em;
-}
 .sidebar nav {
   display: grid;
-  gap: 4px;
-  margin-top: 28px;
 }
-.sidebar nav a,
-.sidebar-foot a,
-.sidebar-foot button {
-  position: relative;
+.sidebar nav a {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 12px;
-  min-height: 42px;
-  padding: 0 12px;
-  font-size: 15px;
   text-decoration: none;
   white-space: nowrap;
-  color: var(--body);
   background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--r);
-  box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  transition:
-    background-color 0.16s,
-    border-color 0.16s,
-    box-shadow 0.16s,
-    color 0.16s;
 }
-.sidebar nav a:hover,
-.sidebar-foot a:hover,
-.sidebar-foot button:hover:not(:disabled) {
+.sidebar nav a:hover {
   color: var(--ink);
   background: var(--hover);
   border-color: var(--glass-border);
   box-shadow: inset 0 1px 0 var(--glass-edge);
 }
 .sidebar nav a.selected {
-  font-weight: 700;
-  color: var(--accent);
-  background: var(--accent-soft);
   border-color: var(--accent-rim);
-  box-shadow:
-    inset 0 1px 0 var(--glass-edge),
-    0 4px 14px rgba(42, 114, 240, 0.12);
-}
-.sidebar-foot {
-  display: grid;
-  gap: 2px;
-  margin-top: auto;
-  padding-top: 12px;
-}
-.sidebar-foot a,
-.sidebar-foot button {
-  min-height: 36px;
-  font-size: 13px;
-  color: var(--muted);
 }
 .theme-switch {
   display: grid;
@@ -530,8 +400,7 @@ progress::-moz-progress-bar {
     inset 0 1px 2px rgba(15, 32, 72, 0.08),
     0 1px 0 var(--glass-edge);
 }
-.theme-switch button,
-.sidebar-foot .theme-switch button {
+.theme-switch button {
   justify-content: center;
   min-height: 28px;
   padding: 0;
@@ -545,8 +414,7 @@ progress::-moz-progress-bar {
   color: var(--ink);
   background: var(--hover);
 }
-.theme-switch button[aria-pressed="true"],
-.sidebar-foot .theme-switch button[aria-pressed="true"] {
+.theme-switch button[aria-pressed="true"] {
   color: var(--accent);
   background: var(--surface-strong);
   border-color: var(--accent-rim);
@@ -596,16 +464,12 @@ progress::-moz-progress-bar {
   height: var(--topbar-h);
   --edge: clamp(18px, 2.6vw, 44px);
   padding: 0 max(var(--edge), calc((100% - 1760px) / 2 + var(--edge)));
-  border-bottom: 1px solid transparent;
   transition:
     background-color 0.2s ease,
     border-color 0.2s ease,
     box-shadow 0.2s ease;
 }
 .topbar.is-raised {
-  background: var(--topbar-bg);
-  backdrop-filter: var(--blur-strong);
-  -webkit-backdrop-filter: var(--blur-strong);
   border-color: var(--glass-border);
   box-shadow:
     inset 0 -1px 0 var(--glass-edge),
@@ -638,13 +502,9 @@ progress::-moz-progress-bar {
 .sectionline {
   justify-content: space-between;
 }
-.pagehead {
-  margin: 6px 0 22px;
-}
 .pagehead-tag {
   margin-top: 2px;
   color: var(--muted);
-  font-size: 14px;
 }
 .actions {
   margin-top: 14px;
@@ -670,12 +530,6 @@ progress::-moz-progress-bar {
 .panel {
   margin: 16px 0;
   padding: clamp(16px, 1.7vw, 26px);
-  background: var(--surface);
-  backdrop-filter: var(--blur);
-  -webkit-backdrop-filter: var(--blur);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--r-l);
-  box-shadow: var(--shadow);
 }
 .panel > h2 + p,
 .panel > p + p {
@@ -708,11 +562,6 @@ progress::-moz-progress-bar {
   color: var(--body);
   overflow-wrap: anywhere;
   background: var(--raised);
-  backdrop-filter: blur(14px) saturate(1.5);
-  -webkit-backdrop-filter: blur(14px) saturate(1.5);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--r);
-  box-shadow: inset 0 1px 0 var(--glass-edge);
 }
 .notice-warn {
   color: var(--warn);
@@ -733,16 +582,7 @@ progress::-moz-progress-bar {
   display: grid;
   justify-items: center;
   align-content: center;
-  gap: 14px;
-  min-height: 11rem;
-  padding: 28px;
   text-align: center;
-  color: var(--muted);
-  background: var(--raised);
-  backdrop-filter: blur(16px) saturate(1.6);
-  -webkit-backdrop-filter: blur(16px) saturate(1.6);
-  border: 1px dashed var(--line-strong);
-  border-radius: var(--r-l);
 }
 .pill,
 .tag {
@@ -750,57 +590,40 @@ progress::-moz-progress-bar {
   align-items: center;
   gap: 5px;
   flex: none;
-  padding: 2px 10px;
   font-size: 12px;
   line-height: 1.55;
   white-space: nowrap;
   border-radius: 999px;
   color: var(--muted);
   background: var(--raised);
-  border: 1px solid var(--glass-border);
-  box-shadow: inset 0 1px 0 var(--glass-edge);
 }
 .pill-info {
-  color: var(--accent);
-  background: var(--accent-soft);
   border-color: var(--accent-rim);
 }
 .pill-ok {
-  color: var(--ok);
-  background: var(--ok-soft);
   border-color: color-mix(in srgb, var(--ok) 30%, transparent);
 }
 .pill-warn {
-  color: var(--warn);
-  background: var(--warn-soft);
   border-color: color-mix(in srgb, var(--warn) 32%, transparent);
 }
 .pill-error {
-  color: var(--danger);
-  background: var(--danger-soft);
   border-color: color-mix(in srgb, var(--danger) 32%, transparent);
 }
 .tag {
-  padding: 1px 8px;
   font-family: var(--font-num);
   border-radius: 6px;
   color: var(--body);
 }
 .tag-type {
-  color: var(--accent);
-  background: var(--accent-soft);
   border-color: var(--accent-rim);
 }
 
 /* 分段选择，用于设置分类、下载单筛选等横向二级菜单。 */
 .segments,
 .tabs {
-  display: flex;
   flex-wrap: nowrap;
-  gap: 4px;
   overflow-x: auto;
   scrollbar-width: none;
-  border-bottom: 1px solid var(--line);
 }
 .segments::-webkit-scrollbar,
 .tabs::-webkit-scrollbar {
@@ -810,31 +633,20 @@ progress::-moz-progress-bar {
 .tabs button {
   position: relative;
   flex: none;
-  min-height: 42px;
-  padding: 0 14px;
-  font-size: 15px;
-  color: var(--muted);
   background: transparent;
   border: 0;
-  border-radius: var(--r-s) var(--r-s) 0 0;
   box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
 .segments button:hover:not(:disabled),
 .tabs button:hover:not(:disabled) {
-  color: var(--ink);
   background: var(--raised);
   border-color: transparent;
 }
 .segments button:focus-visible,
 .tabs button:focus-visible {
   outline-offset: -2px;
-}
-.segments .chosen,
-.tabs .on {
-  font-weight: 700;
-  color: var(--ink);
 }
 .segments .chosen::after,
 .tabs .on::after {
@@ -849,10 +661,6 @@ progress::-moz-progress-bar {
 .segments .count,
 .tabs .count {
   font: 600 12px/1.5 var(--font-num);
-  padding: 0 7px;
-  color: var(--muted);
-  background: var(--raised);
-  border: 1px solid var(--glass-border);
   border-radius: 999px;
 }
 .tabs .count-warn {
@@ -872,7 +680,6 @@ progress::-moz-progress-bar {
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  font-size: 13px;
   color: var(--muted);
   white-space: nowrap;
 }
@@ -889,24 +696,11 @@ progress::-moz-progress-bar {
 }
 .meter-track {
   display: flex;
-  gap: 2.5px;
-  height: 8px;
 }
 .meter-track > i {
   flex: 1;
   min-width: 1px;
-  background: var(--track);
-  border-radius: 3px;
   transition: transform 0.16s, filter 0.16s;
-}
-.meter-track > i.on {
-  background: var(--prism-grad);
-  box-shadow: 0 0 6px rgba(72, 168, 255, 0.28);
-}
-.meter.is-full .meter-track > i.on,
-.meter.is-full .meter-track .bar > i {
-  background: var(--ok-fill);
-  box-shadow: 0 0 6px rgba(45, 212, 170, 0.30);
 }
 .meter-track .bar {
   overflow: hidden;
@@ -914,7 +708,6 @@ progress::-moz-progress-bar {
 .meter-track .bar > i {
   display: block;
   height: 100%;
-  background: var(--prism-grad);
   border-radius: 3px;
 }
 
@@ -978,14 +771,6 @@ progress::-moz-progress-bar {
   position: relative;
   display: flex;
   gap: clamp(16px, 2.2vw, 34px);
-  padding: clamp(18px, 2.2vw, 32px);
-  background: var(--surface);
-  backdrop-filter: var(--blur-strong);
-  -webkit-backdrop-filter: var(--blur-strong);
-  border: 1px solid var(--glass-border);
-  border-radius: calc(var(--r-l) + 4px);
-  box-shadow: var(--shadow-lift);
-  overflow: hidden;
 }
 .hero > :not(.backdrop) {
   position: relative;
@@ -993,10 +778,6 @@ progress::-moz-progress-bar {
 .hero .cover {
   width: clamp(92px, 12.5vw, 176px);
   align-self: flex-start;
-  border-radius: 14px;
-  box-shadow:
-    0 14px 36px rgba(8, 18, 44, 0.36),
-    0 0 0 1px rgba(255, 255, 255, 0.32);
 }
 .hero-body {
   flex: 1;
@@ -1015,7 +796,6 @@ progress::-moz-progress-bar {
   width: 100%;
 }
 .hero h1 {
-  font-size: clamp(22px, 2.3vw, 34px);
   overflow-wrap: anywhere;
 }
 .hero-meta {
@@ -1023,8 +803,6 @@ progress::-moz-progress-bar {
   align-items: center;
   flex-wrap: wrap;
   gap: 4px 10px;
-  font-size: 14px;
-  color: var(--body);
 }
 .hero-overview {
   max-width: 72ch;
@@ -1124,9 +902,6 @@ th {
   box-shadow: var(--shadow-lift);
 }
 .toast.notice {
-  background: var(--surface-strong);
-  backdrop-filter: var(--blur-strong);
-  -webkit-backdrop-filter: var(--blur-strong);
   border-color: var(--glass-border);
 }
 .toast.notice-ok {
@@ -1145,35 +920,17 @@ th {
     position: fixed;
     inset: auto 0 0;
     height: auto;
-    padding: 0 6px env(safe-area-inset-bottom, 0px);
-    background: var(--surface-strong);
-    backdrop-filter: var(--blur-strong);
-    -webkit-backdrop-filter: var(--blur-strong);
-    border: 0;
-    border-top: 1px solid var(--glass-border);
-    box-shadow:
-      inset 0 1px 0 var(--glass-edge),
-      0 -8px 28px rgba(14, 34, 84, 0.12);
   }
-  .sidebar .brand,
-  .sidebar-foot {
+  .sidebar .brand {
     display: none;
   }
   .sidebar nav {
     grid-auto-flow: column;
     grid-auto-columns: 1fr;
     height: var(--tabbar-h);
-    margin: 0;
   }
   .sidebar nav a,
   .sidebar nav a.selected {
-    flex-direction: column;
-    justify-content: center;
-    gap: 2px;
-    min-height: 0;
-    padding: 0;
-    font-size: 11px;
-    background: transparent;
     border-color: transparent;
     box-shadow: none;
   }
@@ -1306,17 +1063,3 @@ th {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 0.5px var(--group-line);
 }
 }
-
-/* 减少动态效果的全局重置，放在最后的 reduced-motion 层。!important 在层之间优先级相反：
-   这一层的 !important 最弱，仍压过所有普通声明与行内 style，但让各层里显式用 !important
-   保留的动画照旧生效（与分层前按特异性比较的结果一致）。 */
-@layer reduced-motion {
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
-  }
-}
-} /* @layer reduced-motion */

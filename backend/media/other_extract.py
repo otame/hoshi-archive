@@ -1,4 +1,4 @@
-"""跨库认领与提取 Other 目录中的独立电影/独立剧集（H69、H70）。
+"""跨库认领与提取 Other 目录中的独立电影/独立剧集。
 
 只读扫描未被 Plex 正篇引用的视频与同名字幕，排除多语言片尾、被正片有序章节引用的关联片段
 以及解说版/预告/菜单等附加内容；支持预览并确认后将选中原件与外挂字幕安全移动到电影库或
@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import os
 import re
@@ -21,7 +20,7 @@ from .. import plex
 from ..bd_structure import bonus_kind
 from ..catalog.metadata import get_episodes, get_work
 from . import inventory_reorg, matroska
-from .core import VIDEO_SUFFIXES, MediaError, confined, probe, stamp, token
+from .core import VIDEO_SUFFIXES, MediaError, confined, digest, probe, stamp, token
 from .naming import configured_naming, episode_stem, movie_stem, show_folder
 from .publish import _path_key
 from .subtitles import language as detect_language
@@ -58,14 +57,6 @@ _ISO_FOR_LANG = {
     "en": "en",
 }
 _KEY_RE = re.compile(r"^S(\d{2})E(\d{2,3})$")
-
-
-def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def _find_any_unit(importer, unit_id: str) -> tuple[dict, dict]:
@@ -195,7 +186,7 @@ def _subtitle_entry(sub: Path) -> dict:
         )
     return {
         **summary,
-        "sha256": _sha256(sub),
+        "sha256": digest(sub),
         "raw_tag": raw_tag,
         "suggested_code": suggested_code,
         "plex_language_warning": warning,
@@ -702,7 +693,7 @@ def apply_other_extract(importer, payload: dict) -> dict:
         for sub in item["subtitles"]:
             moved_subtitles += 1
             dest_sub = Path(sub["to_path"])
-            if _sha256(dest_sub) != sub["sha256"]:
+            if digest(dest_sub) != sub["sha256"]:
                 raise MediaError("EXTRACT_SUBTITLE_MISMATCH", f"字幕移动后摘要变化：{dest_sub.name}")
 
     importer.invalidate_snapshot()

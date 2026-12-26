@@ -17,7 +17,7 @@
 
 补字幕时另复验了过期报告造成的错集问题。连续两次让浏览器仍显示 S01E11 为待补目标，再上传标注 S01E12 的字幕。两次均自动选中 E12。向后端提交相同候选并指定 E11 均被拒绝（HTTP 422），数据库中只保存了 E12 的字幕选择，最后 12 集全部满足字幕要求并入库。
 
-复核入口包括[整季约束](../tests/test_season_packs.py)、[种子清单与延迟元数据](../tests/test_manifest_coverage.py)、[字幕包](../tests/test_season_subtitles.py)、[目录检测](../tests/test_login_wallpapers_and_paths.py)、[下载控制](../tests/test_download_controls.py)、[真实下载器验收](../scripts/verify_download_controls.py)和 [Chrome 测试](../frontend/e2e)。
+复核入口包括[整季约束](../../tests/test_season_packs.py)、[种子清单与延迟元数据](../../tests/test_manifest_coverage.py)、[字幕包](../../tests/test_season_subtitles.py)、[目录检测](../../tests/test_login_wallpapers_and_paths.py)、[下载控制](../../tests/test_download_controls.py)、[真实下载器验收](../../scripts/verify_download_controls.py)和 [Chrome 测试](../../frontend/e2e)。
 
 ## 部署后复核
 

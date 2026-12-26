@@ -10,8 +10,6 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ..settings_ui import settings_metadata
-
 _PLACES = {"query": "查询参数", "path": "路径参数", "header": "请求头", "cookie": "Cookie"}
 
 
@@ -113,6 +111,9 @@ class SettingsError(HTTPException):
     """保留 HTTPException 的字符串 detail，把定位信息放到响应顶层。"""
 
     def __init__(self, detail, field, *related, index=None, status_code=422, code=None, unknown=False):
+        # 在这里导入：settings_ui 的面板字段来自设置项登记表，登记表的校验函数又要用本类。
+        from ..settings_ui import settings_metadata
+
         super().__init__(status_code, detail)
         self.metadata = settings_metadata(field, *related, index=index)
         if unknown:
@@ -135,6 +136,8 @@ _SETTINGS_BODIES = {
 
 
 async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    from ..settings_ui import settings_metadata
+
     errors = exc.errors()
     body = {"detail": summary(errors)}
     if errors and request.url.path in _SETTINGS_BODIES:

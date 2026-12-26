@@ -5,18 +5,19 @@ import os
 import re
 import subprocess
 import sys
-import types
-import typing
+import time
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated
 
 import pytest
+from api_shapes import check_shape
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
-from pydantic import BaseModel
 
 from backend.app import create_app
+from backend.clock import AdjustableClock
 from backend.schemas import requests as rq
 from backend.schemas import responses as rs
 from backend.schemas import uploads
@@ -55,7 +56,11 @@ def drain(library):
 @pytest.fixture(scope="module")
 def seeded(tmp_path_factory, request):
     """演示数据：一张下载并整理完的收藏片单，一张拉过订阅源的追番片单。"""
-    app = create_app(tmp_path_factory.mktemp("contract"), "demo", start_worker=False)
+    # 虚构的当季番在 2026 年 10 月开播：把日子固定在那年秋天，首页货架和当季在播才有内容可校验。
+    autumn = AdjustableClock(datetime(2026, 11, 7, 12).timestamp() - time.time())
+    app = create_app(
+        tmp_path_factory.mktemp("contract"), "demo", start_worker=False, clock=autumn
+    )
     request.addfinalizer(app.state.library.close)
     client = TestClient(app)
     library = app.state.library
@@ -81,38 +86,6 @@ def seeded(tmp_path_factory, request):
 
 
 # ---- 响应形状 ----
-
-
-def _options(annotation):
-    if typing.get_origin(annotation) in (typing.Union, types.UnionType):
-        return [a for a in typing.get_args(annotation) if a is not type(None)]
-    return [annotation]
-
-
-def _undocumented(annotation, value, path, found):
-    """响应里有、模型里没写的字段（模型允许额外字段，校验本身发现不了）。"""
-    for option in _options(annotation):
-        origin = typing.get_origin(option)
-        if isinstance(option, type) and issubclass(option, BaseModel) and isinstance(value, dict):
-            for key, item in value.items():
-                if key in option.model_fields:
-                    _undocumented(option.model_fields[key].annotation, item, f"{path}.{key}", found)
-                else:
-                    found.add(f"{path}.{key}")
-        elif origin is list and isinstance(value, list):
-            (inner,) = typing.get_args(option) or (typing.Any,)
-            for item in value:
-                _undocumented(inner, item, path + "[]", found)
-        elif origin is dict and isinstance(value, dict) and typing.get_args(option):
-            for item in value.values():
-                _undocumented(typing.get_args(option)[1], item, path + "{}", found)
-
-
-def check_shape(model, data):
-    model.model_validate(data)
-    found = set()
-    _undocumented(model, data, model.__name__, found)
-    assert not found, f"响应里有文档没写的字段，请补进 backend/schemas/responses.py：{sorted(found)}"
 
 
 def documented_get(seeded, route, model, *, cid=None, params=None):
@@ -273,7 +246,7 @@ def test_request_bodies_are_documented(seeded):
         else:
             assert schema == {"$ref": f"#/components/schemas/{model.__name__}"}
     artwork = paths["/api/artwork/custom"]["post"]["requestBody"]["content"]
-    assert set(artwork) == {"multipart/form-data", "application/json"}
+    assert set(artwork) == {"multipart/form-data"}
     feeds = seeded.app.openapi()["components"]["schemas"]["SubscriptionUpsert"]["properties"]
     assert feeds["feeds"]["anyOf"][0]["items"] == {"$ref": "#/components/schemas/FeedSpec"}
 
@@ -444,8 +417,8 @@ def test_describe_covers_common_pydantic_errors():
     assert describe(
         {"type": "literal_error", "loc": ("query", "kind"), "ctx": {"expected": "'tv' or 'movie'"}}
     ) == "查询参数 kind 只能是 'tv'、'movie'"
-    assert describe({"type": "string_type", "loc": ("body", "content_base64")}) == (
-        "字段 content_base64 需要是文本"
+    assert describe({"type": "string_type", "loc": ("body", "torrent_base64")}) == (
+        "字段 torrent_base64 需要是文本"
     )
     assert describe({"type": "something_new", "loc": ("path", "cid")}) == "路径参数 cid 格式无效"
     many = [{"type": "missing", "loc": ("body", f"f{i}")} for i in range(8)]

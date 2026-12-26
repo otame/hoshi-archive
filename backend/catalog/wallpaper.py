@@ -8,19 +8,15 @@ from ..clock import local_today
 from . import archive, fixtures
 from .common import db_at
 
-# 登录页海报墙的封面：正式模式取 Bangumi 图床上的当季封面；演示模式取演示包自带的封面，
-# 虚构条目库是本地图片，默认的 TRIGGER 片库是 TMDB 图片 CDN 上的海报。
-_COVER_HOSTS = {
-    "live": {"api.bgm.tv", "lain.bgm.tv", "lain.bangumi.tv"},
-    "demo": {"image.tmdb.org"},
-}
+# 登录页海报墙的封面：取 Bangumi 图床上的当季封面；离线测试环境用虚构条目自带的本地图片。
+_COVER_HOSTS = {"api.bgm.tv", "lain.bgm.tv", "lain.bangumi.tv"}
 
 
 def _allowed_cover(poster, mode):
-    if mode == "demo" and poster.startswith("/art/cover-"):
-        return True
+    if mode == "demo":
+        return poster.startswith("/art/cover-")
     url = urlsplit(poster)
-    return url.scheme == "https" and url.hostname in _COVER_HOSTS.get(mode, ())
+    return url.scheme == "https" and url.hostname in _COVER_HOSTS
 
 
 def _annual_cards(folder, mode, today):

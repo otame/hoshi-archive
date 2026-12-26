@@ -7,65 +7,42 @@
 
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, create_model
 
+from ..settings import CHOICE, FLAG, LIST, MAP, SETTINGS
 from .base import SettingsLocation, SettingsTarget, Shape
-from .requests import FeedType, PathMapping, TrackingRules
+from .requests import FeedType, TrackingRules
 
 SourceTier = Literal["bd", "dvd", "web", "mixed", "unknown"]
 
 # ---- 设置 ----
 
 
-class SettingsView(Shape):
+def _view_fields():
+    """登记表里不是密钥的设置项，读取时每项都有。"""
+    fields = {}
+    for setting in SETTINGS:
+        if setting.secret:
+            continue
+        if setting.view is not None:
+            kind = setting.view
+        elif setting.kind == LIST:
+            kind = list[setting.item]
+        elif setting.kind == MAP:
+            kind = dict[str, str]
+        elif setting.kind == CHOICE:
+            kind = Literal[setting.choices]
+        else:
+            kind = bool if setting.kind == FLAG else str
+        fields[setting.name] = (kind, Field(description=setting.view_about or None))
+    return fields
+
+
+# 各设置项来自设置项登记表（settings.SETTINGS）；mode 和后面几项是读取时另外算出来的。
+class SettingsView(create_model("SettingsFields", __base__=Shape, **_view_fields())):
     """当前设置。密钥类字段不返回，只在 configured 里说明是否已填写。"""
 
     mode: Literal["demo", "live"]
-    default_provider: Literal["tmdb", "tvdb"]
-    title_logo: Literal["zh", "ja", "en", "off"]
-    poster_language: Literal["zh", "ja", "en"]
-    release_type: str
-    release_resolution: str
-    release_group: str
-    qb_url: str
-    plex_url: str
-    plex_section_tiers: dict[str, str] = Field(description="Plex 媒体库 ID → bd / dvd / web")
-    plex_tracking_root: str
-    plex_web_url: str
-    plex_scan: bool
-    proxy_mode: Literal["inherit", "custom", "off"]
-    proxy_services: list[str]
-    prowlarr_url: str
-    u2_indexer: str
-    u2_mode: Literal["direct", "prowlarr"]
-    u2_retention: Literal["keep_seeding", "ratio", "hours", "retire_on_publish"]
-    u2_seed_ratio: str
-    u2_seed_hours: str
-    opensubtitles_username: str
-    subtitle_pack_autofill: bool
-    download_root: str
-    tv_root: str
-    movie_root: str
-    tracking_root: str
-    font_root: str
-    tv_folder_format: str
-    tv_episode_template: str
-    movie_folder_format: str
-    movie_file_template: str
-    path_mappings: list[PathMapping]
-    mikan_base_url: str
-    rss_global_exclude: str
-    rss_default_category: str
-    rss_v2_enabled: bool
-    tracking_season_end: bool
-    upgrade_web: Literal["off", "any", "groups"]
-    upgrade_bd: bool
-    upgrade_groups: str
-    upgrade_stall_hours: Literal["0", "24", "48", "72", "168"]
-    bangumi_sync_watched: bool
-    update_channel: Literal["stable", "prerelease"]
-    update_mirror: str
-    ffprobe: str
     configured: dict[str, bool] = Field(description="各密钥字段是否已填写")
     supported_release_groups: list[str]
     default_episode_template: str
@@ -170,6 +147,7 @@ class Target(Shape):
     date: str | None = None
     runtime: int | None = Field(None, description="单集或电影的片长（分钟），元数据未提供时为空")
     provider_episode_id: str | int | None = None
+    aired_key: str | None = Field(None, description="按剧集组排集序时，这一集在播出顺序里的集号")
     fixture_content: str | None = Field(None, description="仅演示数据：用来比对集序的内容标记")
 
 
@@ -209,6 +187,7 @@ class Issue(SettingsLocation):
 class ReportIssue(Issue):
     id: str = Field(description="问题 ID")
     asset_id: str | None = None
+    transfer_id: str | None = Field(None, description="问题出在哪个下载任务的文件上")
 
 
 class SubtitleCopy(Shape):
@@ -710,6 +689,12 @@ class ReleaseItem(Shape):
     pack_note: str | None = Field(None, description="针对特别篇或原始集号的补充核对说明")
     coverage: str | None = Field(None, description="标题标注的集数范围，如 1–24")
     estimated_targets: int | None = Field(None, description="按标题估算覆盖的目标集数")
+    codec: str | None = Field(None, description="标题里写的视频编码，如 HEVC、AV1")
+    bit_depth: int | None = Field(None, description="标题写明 10bit 时为 10")
+    coverage_verified: bool | None = Field(None, description="覆盖的集数是否已按文件清单核实，而不只是按标题估算")
+    preference_matches: list[str] | None = Field(
+        None, description="符合「下载偏好」的哪几项：片源类型、分辨率、发行组"
+    )
     pack_part: PackPart | None = None
     partial_keys: list[str] | None = Field(None, description="pack_status 为 partial 时，标题写明的几集")
     pack_options: list[PackPart] | None = Field(None, description="本地编号的合集可按偏移选择的分段")
@@ -1236,6 +1221,24 @@ class EntryPlan(Shape):
     files: list[dict[str, Any]]
     issues: list[Issue]
     summary: PlanSummary | None = Field(None, description="只更新文件命名时没有")
+    collection_id: str | None = None
+    rows: list[dict[str, Any]] | None = Field(None, description="逐集的片源、字幕和入库状态")
+    videos: list[dict[str, Any]] | None = Field(None, description="下载里认出的视频文件")
+    swaps: list[dict[str, Any]] | None = Field(None, description="要被新文件替换的已入库文件")
+    extras: list[dict[str, Any]] | None = Field(None, description="随正片入库的特典")
+    progress: Progress | None = None
+    required_bytes: int | None = Field(None, description="复制和封装要占用的空间")
+    settings_stamp: str | None = Field(None, description="生成预览时的设置指纹，设置变了预览就过期")
+    decision_stamp: str | None = Field(None, description="生成预览时的人工选择指纹")
+    layout_changes: list[dict[str, Any]] | None = Field(
+        None, description="只更新文件命名的预览：每个文件的旧路径和新路径"
+    )
+    held_subtitles: list[Any] | None = Field(None, description="因标题冲突等原因暂不入库的字幕")
+    extra_cleanup: list[list[Any]] | None = Field(None, description="随旧版移除的特典")
+    outside_extras: list[Any] | None = Field(None, description="片单目录之外、同一部作品的特典")
+    kept_extras: list[Any] | None = Field(None, description="选择保留、不随旧版移除的特典")
+    arc_mappings: list[Any] | None = Field(None, description="跨季按篇名预排的对应关系")
+    sidecars_skipped: bool | None = Field(None, description="有随片附件时，是否选择了不带附件入库")
 
 
 class PlanApplied(Shape):
@@ -1422,7 +1425,7 @@ class StagingProgress(Shape):
 
 
 class AdoptionState(Shape):
-    """H24：区分「已建立片单」与「库存文件已识别」。"""
+    """区分「已建立片单」与「库存文件已识别」。"""
 
     phase: Literal["scanning", "ready"]
     collection_created: bool
@@ -1443,7 +1446,7 @@ class ActivePlanTaskSummary(Shape):
 
 
 class OrganizeProgress(Shape):
-    """H75：分开报告下载、等待整理、识别分集、可选字幕和可入库进度及整理资源占用。"""
+    """分开报告下载、等待整理、识别分集、可选字幕和可入库进度及整理资源占用。"""
 
     stage: Literal[
         "idle",
@@ -2391,7 +2394,7 @@ class SubtitleRepaired(Shape):
     repaired_head: bool
 
 
-# ---- H18：按集重新关联成品 & 移除下载前后保留预览 ----
+# ---- 按集重新关联成品 & 移除下载前后保留预览 ----
 
 
 class RelinkVideoInfo(Shape):
@@ -2456,7 +2459,7 @@ class TransferRemovalPreview(Shape):
     summary: str
 
 
-# ---- H43：错季改号预览与执行 ----
+# ---- 错季改号预览与执行 ----
 
 
 class SeasonRemapVideo(Shape):
@@ -2531,7 +2534,7 @@ class SeasonRemapApplyResult(Shape):
     message: str
 
 
-# ---- H44：特别篇/剧集视频与字幕分开改名及重新配对 ----
+# ---- 特别篇/剧集视频与字幕分开改名及重新配对 ----
 
 
 class PairingDialogueSample(Shape):
@@ -2642,7 +2645,7 @@ class InventoryReorgUndoResult(Shape):
     message: str
 
 
-# ---- H48：片源版本特征与发行清单只读比对 ----
+# ---- 片源版本特征与发行清单只读比对 ----
 
 
 class EditionFilenameTags(Shape):

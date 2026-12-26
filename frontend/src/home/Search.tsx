@@ -39,9 +39,8 @@ export function SearchBar({
     return () => window.removeEventListener("keydown", focusSearch);
   }, []);
   const given = initial.get("provider");
-  const [q, Q] = useState(initial.get("q") || ""),
-    [chosen, S] = useState(given === "tvdb" || given === "tmdb" ? given : "");
-  const source = chosen || provider;
+  const [q, Q] = useState(initial.get("q") || "");
+  const source = given === "tvdb" || given === "tmdb" ? given : provider;
   return (
     <form
       role="search"
@@ -70,18 +69,6 @@ export function SearchBar({
         value={q}
         onChange={(e) => Q(e.target.value)}
       />
-      <kbd aria-hidden="true">Ctrl K</kbd>
-      <select
-        aria-label="搜索来源"
-        value={source}
-        onChange={(e) => S(e.target.value)}
-      >
-        <option value="tmdb">TMDB</option>
-        <option value="tvdb">TVDB</option>
-      </select>
-      <button type="submit" className="primary">
-        搜索
-      </button>
     </form>
   );
 }

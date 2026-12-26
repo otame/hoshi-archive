@@ -58,16 +58,10 @@ def job(root, transfer):
     }
 
 
-def test_lost_library_mount_stops_publishing_and_keeps_the_report(setup, tmp_path, monkeypatch):  # noqa: F811
+def test_lost_library_mount_stops_publishing_and_keeps_the_report(setup, tmp_path):  # noqa: F811
     lib, root, qb, add, refresh = setup
     qb.ack = False  # keep the source, as if the cleanup were still waiting
     cid, _ = add()
-    # A path inside the container's own layer is never published to.
-    with monkeypatch.context() as patch:
-        patch.setattr(library_roots, "container_unmounted", lambda path: True)
-        assert refresh(cid)["issues"][-1]["code"] == "LIBRARY_UNMOUNTED"
-        assert not (tmp_path / "tv").exists() and not qb.commands
-        assert (root / "Show S01E01.mkv").exists()
     first = refresh(cid)
     assert first["progress"]["published"] == 1
     tv = tmp_path / "tv"
@@ -175,6 +169,15 @@ def test_new_decision_during_copy_keeps_the_file_but_not_a_confirmation(
     assert current["progress"]["published"] == 1 and not qb.commands
     dest = Path(current["report"]["rows"][0]["destination"])
     assert scans == [[str(dest.parent.parent)]]
+
+
+def test_container_layer_is_never_published_to(setup, tmp_path, monkeypatch):  # noqa: F811
+    _, root, qb, add, refresh = setup
+    monkeypatch.setattr(library_roots, "container_unmounted", lambda path: True)
+    cid, _ = add()
+    assert refresh(cid)["issues"][-1]["code"] == "LIBRARY_UNMOUNTED"
+    assert not (tmp_path / "tv").exists() and not qb.commands
+    assert (root / "Show S01E01.mkv").exists()
 
 
 def test_library_filled_by_an_earlier_version_is_accepted_only_when_visible(tmp_path):
@@ -419,7 +422,7 @@ def test_deleted_order_releases_its_episode_order_once_its_files_are_gone(setup)
         publish.order_allowed(lib.folder, root, other)
 
 
-def test_commands_and_uploads_proceed_during_a_long_copy(setup, monkeypatch):  # noqa: F811
+def test_commands_and_uploads_proceed_during_a_long_copy(setup, monkeypatch, buffered_copy):  # noqa: F811
     lib, _root, qb, add, refresh = setup
     cid, _ = add()
     copying, finish = threading.Event(), threading.Event()
@@ -492,7 +495,14 @@ def test_manual_plan_reports_a_busy_worker(setup, monkeypatch):  # noqa: F811
 
 
 def test_previews_wait_in_line_once_per_order_while_the_library_is_busy(tmp_path, monkeypatch):
-    monkeypatch.setattr("backend.library.plan_jobs.START_WAIT", 0.05)
+    def start_wait(seconds):
+        monkeypatch.setattr("backend.library.plan_jobs.START_WAIT", seconds)
+
+    # 片库被占着时任务开始不了，等多久都是白等：等一下就拿任务号。
+    busy_wait = 0.05
+    # 片库空闲时当场出结果，任务一开始就不再等；机器再忙也只是慢一点，不会被当成排队。
+    idle_wait = 60
+    start_wait(busy_wait)
     monkeypatch.setattr("backend.library.BUSY_TIMEOUT", 0.1)  # 等不到就重排，不报错。
     app = create_app(tmp_path, "demo", start_worker=False)
     lib = app.state.library
@@ -523,7 +533,7 @@ def test_previews_wait_in_line_once_per_order_while_the_library_is_busy(tmp_path
         assert one["task"] == again["task"] and (one["state"], one["position"]) == ("queued", 1)
         assert one.get("retry_after") and one["position"] == 1
         assert two["position"] == 2 and not planned
-        # H75：整理繁忙时详情接口展示分离后的整理阶段与活动预览任务，POST /refresh 不阻塞且幂等返回 Retry-After。
+        # 整理繁忙时详情接口展示分离后的整理阶段与活动预览任务，POST /refresh 不阻塞且幂等返回 Retry-After。
         det = client.get(f"/api/collections/{first}").json()
         assert det["organize_progress"]["active_plan_task"]["task"] == one["task"]
         r1 = client.post(f"/api/collections/{first}/refresh")
@@ -549,12 +559,14 @@ def test_previews_wait_in_line_once_per_order_while_the_library_is_busy(tmp_path
             assert job["state"] == "done" and job["plan"]["plan_version"]
         assert planned == [first, second]
         assert client.get(f"{urls[1]}/{one['task']}").status_code == 404
+        start_wait(idle_wait)
         ready = client.post(urls[0]).json()  # 空闲时当场返回预览。
 
         # 确认入库时片库正忙：按这一版计划排队，轮到再核对；期间计划变了就不执行，历史里写明。
         monkeypatch.setattr("backend.library.planning.CONFIRM_WAIT", 0.05)
         url, body = f"/api/plans/{ready['id']}/apply", {"plan_version": ready["plan_version"]}
         for changed in (False, True):
+            start_wait(busy_wait)
             held.clear()
             release.clear()
             worker = threading.Thread(target=organise)
@@ -576,6 +588,7 @@ def test_previews_wait_in_line_once_per_order_while_the_library_is_busy(tmp_path
                 assert job["state"] == "failed" and "重新预览" in job["message"]
             else:
                 assert job["state"] == "done" and job["applied"]["scheduled"] is True
+                start_wait(idle_wait)
                 ready = client.post(urls[0]).json()
                 url, body = f"/api/plans/{ready['id']}/apply", {"plan_version": ready["plan_version"]}
         history = client.get(f"/api/collections/{first}").json()["history"]

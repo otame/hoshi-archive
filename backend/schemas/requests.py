@@ -6,8 +6,9 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SkipValidation, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation, StrictBool, create_model
 
+from ..settings import CHOICE, FLAG, LIST, MAP, SETTINGS
 from .base import JsonBody, Shape
 
 # ---- 共用的嵌套结构 ----
@@ -28,11 +29,6 @@ class DownloadPolicy(Shape):
     strict_simplified: bool = False
     text_only: bool = False
     allow_traditional: bool = True
-
-
-class PathMapping(Shape):
-    remote: str = Field(description="下载器或 Plex 看到的路径前缀")
-    local: str = Field(description="本应用看到的绝对路径")
 
 
 # dmhy、nyaa 已不在订阅面板里提供，只为旧订阅保留。
@@ -334,23 +330,38 @@ class AudioNote(JsonBody):
 class SubtitleInputJson(JsonBody):
     """JSON 形式的字幕操作：renew_candidate_id 重新获取授权，search_forum 搜索字幕论坛。
 
-    单份字幕文件请用 multipart/form-data 上传（file 字段）；filename + content_base64
-    的 JSON 上传已弃用，只为兼容旧页面保留。字幕包请走整季预览接口。
+    单份字幕文件请用 multipart/form-data 上传（file 字段）。字幕包请走整季预览接口。
     """
 
     renew_candidate_id: SkipValidation[str | None] = None
     search_forum: SkipValidation[bool | None] = None
     page: SkipValidation[int] = Field(1, description="search_forum 的页码")
-    filename: SkipValidation[str | None] = Field(None, description="已弃用：字幕文件名")
-    content_base64: SkipValidation[str | None] = Field(
-        None, description="已弃用：base64 编码的字幕内容，编码后不超过 48 MiB"
-    )
 
 
 # ---- 设置 ----
 
 
-class SettingsPatch(JsonBody):
+def _patch_fields():
+    """登记表里网页能改的设置项，每项都可以不发。"""
+    fields = {}
+    for setting in SETTINGS:
+        if setting.panel is None:
+            continue
+        if setting.kind == LIST:
+            # 列表由 Pydantic 检查结构并保留下标，服务名和路径仍由 validated 校验。
+            kind = list[setting.item] | None
+        elif setting.kind == MAP:
+            kind = SkipValidation[dict[str, Literal[setting.choices]] | None]
+        elif setting.kind == CHOICE:
+            kind = SkipValidation[Literal[setting.choices] | None]
+        else:
+            kind = SkipValidation[(bool if setting.kind == FLAG else str) | None]
+        fields[setting.name] = (kind, Field(None, description=setting.about or None))
+    return fields
+
+
+# 字段来自设置项登记表（settings.SETTINGS），这里不逐个声明。
+class SettingsPatch(create_model("SettingsFields", __base__=JsonBody, **_patch_fields())):
     """要修改的设置项，只发改动的键。密钥类字段读取时不返回，留空不发即保持原值。
 
     未知或只读的键（mode、ffprobe）返回 422。
@@ -358,80 +369,6 @@ class SettingsPatch(JsonBody):
 
     # 文档写成不接受额外字段：处理函数会以 422 拒绝它们。
     model_config = ConfigDict(json_schema_extra={"additionalProperties": False})
-
-    default_provider: SkipValidation[Literal["tmdb", "tvdb"] | None] = None
-    title_logo: SkipValidation[Literal["zh", "ja", "en", "off"] | None] = None
-    poster_language: SkipValidation[Literal["zh", "ja", "en"] | None] = None
-    release_type: SkipValidation[Literal["bdrip", "remux"] | None] = None
-    release_resolution: SkipValidation[
-        Literal["", "2160p", "1080p", "720p", "480p"] | None
-    ] = None
-    release_group: SkipValidation[str | None] = None
-    tmdb_token: SkipValidation[str | None] = None
-    tvdb_key: SkipValidation[str | None] = None
-    tvdb_pin: SkipValidation[str | None] = None
-    qb_url: SkipValidation[str | None] = None
-    qb_username: SkipValidation[str | None] = None
-    qb_password: SkipValidation[str | None] = None
-    qb_api_key: SkipValidation[str | None] = None
-    plex_url: SkipValidation[str | None] = None
-    plex_token: SkipValidation[str | None] = None
-    plex_section_tiers: SkipValidation[dict[str, Literal["auto", "bd", "dvd", "web"]] | None] = Field(
-        None, description="Plex 媒体库 ID → 片源标注"
-    )
-    plex_tracking_root: SkipValidation[str | None] = None
-    plex_web_url: SkipValidation[str | None] = None
-    plex_scan: SkipValidation[bool | None] = Field(None, description="入库后通知 Plex 扫描对应文件夹")
-    proxy_mode: SkipValidation[Literal["inherit", "custom", "off"] | None] = None
-    proxy_url: SkipValidation[str | None] = None
-    # 列表由 Pydantic 检查结构并保留下标，服务名和路径仍由 validated 校验。
-    proxy_services: list[str] | None = None
-    prowlarr_url: SkipValidation[str | None] = None
-    prowlarr_key: SkipValidation[str | None] = None
-    u2_indexer: SkipValidation[str | None] = None
-    u2_mode: SkipValidation[Literal["direct", "prowlarr"] | None] = None
-    u2_retention: SkipValidation[Literal["keep_seeding", "ratio", "hours", "retire_on_publish"] | None] = None
-    u2_seed_ratio: SkipValidation[str | None] = Field(None, description="U2 保种分享率，大于 0 且不超过 100")
-    u2_seed_hours: SkipValidation[str | None] = Field(None, description="U2 保种时长，1 至 8760 整数小时")
-    opensubtitles_key: SkipValidation[str | None] = None
-    opensubtitles_username: SkipValidation[str | None] = None
-    opensubtitles_password: SkipValidation[str | None] = None
-    subtitle_pack_autofill: SkipValidation[bool | None] = Field(
-        None, description="后台自动去 VCB 字幕论坛和喵萌奶茶屋找整季字幕包补全缺的字幕"
-    )
-    download_root: SkipValidation[str | None] = None
-    tv_root: SkipValidation[str | None] = None
-    movie_root: SkipValidation[str | None] = None
-    tracking_root: SkipValidation[str | None] = None
-    font_root: SkipValidation[str | None] = None
-    tv_folder_format: SkipValidation[str | None] = None
-    tv_episode_template: SkipValidation[str | None] = None
-    movie_folder_format: SkipValidation[str | None] = None
-    movie_file_template: SkipValidation[str | None] = None
-    path_mappings: list[PathMapping] | None = None
-    mikan_base_url: SkipValidation[str | None] = None
-    rss_global_exclude: SkipValidation[str | None] = None
-    rss_default_category: SkipValidation[str | None] = None
-    rss_v2_enabled: SkipValidation[bool | None] = None
-    tracking_season_end: SkipValidation[bool | None] = Field(
-        None, description="季度完结处理：下完的追番取消订阅，并从追番目录移到剧集库目录"
-    )
-    upgrade_web: SkipValidation[Literal["off", "any", "groups"] | None] = None
-    upgrade_bd: SkipValidation[bool | None] = None
-    upgrade_groups: SkipValidation[str | None] = Field(
-        None, description="洗版要换成的压制组，逗号分隔，越靠前越优先"
-    )
-    upgrade_stall_hours: SkipValidation[Literal["0", "24", "48", "72", "168"] | None] = Field(
-        None, description="洗版下载卡住多久（下载器里实际在下的小时数）换下一个发行包；0 不换"
-    )
-    bangumi_token: SkipValidation[str | None] = Field(None, description="Bangumi 个人令牌")
-    bangumi_sync_watched: SkipValidation[bool | None] = Field(
-        None, description="把 Plex 里看过的集同步到 Bangumi"
-    )
-    update_channel: SkipValidation[Literal["stable", "prerelease"] | None] = None
-    update_mirror: SkipValidation[str | None] = Field(
-        None, description="更新包下载镜像的前缀（HTTPS），拼在 GitHub 下载地址前；留空直接下载"
-    )
 
 
 class UpdateInstall(BaseModel):
@@ -465,7 +402,7 @@ class SiteTest(JsonBody):
 class ConnectionTest(JsonBody):
     service: SkipValidation[str | None] = Field(
         None,
-        description="plex、bangumi、proxy、qb、u2、prowlarr、nyaa、dmhy、mikan、tmdb、tvdb，"
+        description="plex、bangumi、proxy、qb、nyaa、dmhy、mikan、tmdb、tvdb，"
         "或 download_root、tv_root、movie_root、tracking_root、font_root 目录",
     )
     draft: SkipValidation[dict[str, Any]] = Field(
@@ -693,7 +630,7 @@ class PlexImportStart(JsonBody):
 
 
 class EpisodeRelinkApply(JsonBody):
-    """H18：确认同作品、同集号且内容一致后，将单集登记更新到更换容器后的新成品。"""
+    """确认同作品、同集号且内容一致后，将单集登记更新到更换容器后的新成品。"""
 
     path: SkipValidation[str | None] = Field(None, description="新成品在媒体库中的绝对路径")
     confirm_same_content: SkipValidation[bool] = Field(
@@ -705,7 +642,7 @@ class EpisodeRelinkApply(JsonBody):
 
 
 class SeasonRemapPreviewRequest(JsonBody):
-    """H43：错季改号只读预览请求。"""
+    """错季改号只读预览请求。"""
 
     unit_id: SkipValidation[str | None] = Field(None, description="Plex 认领单位 ID")
     target_season: SkipValidation[int | None] = Field(None, description="改号后的目标季号")
@@ -718,7 +655,7 @@ class SeasonRemapPreviewRequest(JsonBody):
 
 
 class SeasonRemapApplyRequest(JsonBody):
-    """H43：确认错季改号预览后执行改名。"""
+    """确认错季改号预览后执行改名。"""
 
     unit_id: SkipValidation[str | None] = None
     target_season: SkipValidation[int | None] = None
@@ -731,7 +668,7 @@ class SeasonRemapApplyRequest(JsonBody):
 
 
 class InventoryPairingPreviewRequest(JsonBody):
-    """H44：特别篇/剧集视频与字幕分开改名或重新配对预览。"""
+    """特别篇/剧集视频与字幕分开改名或重新配对预览。"""
 
     unit_id: SkipValidation[str | None] = None
     mode: SkipValidation[Literal["rename_only", "re_pair"] | None] = Field(
@@ -747,7 +684,7 @@ class InventoryPairingPreviewRequest(JsonBody):
 
 
 class InventoryPairingApplyRequest(InventoryPairingPreviewRequest):
-    """H44：确认双时间轴预览后执行视频与字幕改名/配对。"""
+    """确认双时间轴预览后执行视频与字幕改名/配对。"""
 
     preview_token: SkipValidation[str | None] = None
     confirm: SkipValidation[bool] = False
@@ -757,13 +694,13 @@ class InventoryPairingApplyRequest(InventoryPairingPreviewRequest):
 
 
 class InventoryReorgUndoRequest(JsonBody):
-    """H44：撤销整组改名或配对变更。"""
+    """撤销整组改名或配对变更。"""
 
     batch_id: SkipValidation[str | None] = Field(None, description="应用变更返回的批次编号")
 
 
 class EditionCompareRequest(JsonBody):
-    """H48：版本特征与发行清单只读比对。"""
+    """版本特征与发行清单只读比对。"""
 
     transfer_id: SkipValidation[str | None] = Field(None, description="选用片单内已有下载任务的清单")
     episode_offset: SkipValidation[int | None] = Field(
@@ -782,16 +719,12 @@ class PackPreviewJson(JsonBody):
     """整季字幕预览：source 为 vcb、nekomoe 时下载在线字幕包，demo 用演示字幕包。
 
     上传 ZIP、7z、RAR 字幕包请用 multipart/form-data（file 字段，加密时另带 password
-    字段）；source=upload 加 filename、content_base64 的 JSON 上传已弃用，只为兼容旧页面保留。
+    字段）。
     """
 
-    source: SkipValidation[Literal["vcb", "nekomoe", "demo", "upload"] | None] = None
+    source: SkipValidation[Literal["vcb", "nekomoe", "demo"] | None] = None
     post: SkipValidation[str] = Field("", description="在线字幕包所在的帖子")
     url: SkipValidation[str | None] = Field(None, description="在线字幕包地址")
-    filename: SkipValidation[str | None] = Field(None, description="已弃用：上传的文件名")
-    content_base64: SkipValidation[str | None] = Field(
-        None, description="已弃用：base64 编码的字幕包，编码后不超过 48 MiB"
-    )
     password: SkipValidation[str | None] = Field(
         None, description="解压密码：字幕包加密时填写，最多 127 个字符，只用于这次请求，不保存"
     )
@@ -856,7 +789,7 @@ class SubtitleOnlyJson(JsonBody):
 
 
 class OtherExtractPreviewRequest(JsonBody):
-    """H69/H70：预览将 Other 目录中的独立电影或独立剧集移入目标库。"""
+    """预览将 Other 目录中的独立电影或独立剧集移入目标库。"""
 
     unit_id: SkipValidation[str | None] = Field(None, description="来源 Plex 认领单位 ID")
     items: SkipValidation[list[dict[str, Any]]] = Field(
@@ -869,7 +802,7 @@ class OtherExtractPreviewRequest(JsonBody):
 
 
 class OtherExtractApplyRequest(OtherExtractPreviewRequest):
-    """H69/H70：确认预览并执行跨库转移。"""
+    """确认预览并执行跨库转移。"""
 
     confirm: SkipValidation[bool] = Field(False, description="明确确认执行移动")
     preview_token: SkipValidation[str | None] = Field(None, description="预览返回的校验令牌")

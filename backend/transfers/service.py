@@ -16,7 +16,7 @@ from ..release_groups import credited_groups
 from ..settings import u2_retention
 from ..settings_ui import settings_metadata, settings_path
 from . import cloud_jobs, controls, search, season_pack, u2, web
-from .client import QBittorrent, actual_files, forget_login, lookup, torrent_identity
+from .client import QBittorrent, actual_files, lookup, torrent_identity
 from .sources import BASES, classify, digest, is_audio_release, source_http
 from .store import db, dumps, load, public_transfer
 from .torrents import Payload, TransferError, magnet_payload, torrent_payload
@@ -346,7 +346,7 @@ def submit(root, config, c, body, search_scope=None, prepared=None, *, episode_b
     if c.get("cancelled") or c.get("state", "active") != "active":
         raise TransferError("INACTIVE", "请先恢复片单再添加任务", 409)
     role = _role(body)
-    mode = config.get("mode", "demo")
+    mode = config.get("mode", "live")
     context = season_pack.requested(search_scope or c, body)
     if role == "episode" and body.get("season_fixed") is True:
         context = {**context, "season_fixed": True}
@@ -1513,14 +1513,8 @@ def test_connection(config, service):
     if config.get("mode") == "demo":
         return {"ok": True, "message": "演示模式使用本地夹具"}
     if service in ("qb", "qbittorrent", "downloader"):
-        forget_login(config)
         version = QBittorrent(config).version()
         return {"ok": True, "message": "qBittorrent " + version}
-    if service in ("u2", "prowlarr"):
-        from .sources import query_source
-
-        query_source("u2", "BDRip", config)
-        return {"ok": True, "message": "U2 索引器可用"}
     if service in BASES:
         from .sources import query_source
 

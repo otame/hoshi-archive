@@ -675,6 +675,7 @@ def interrupted_publish(tmp_path, source, stage):
             os._exit(56)
 
     shutil.copyfileobj = copy
+    publish._copy_file_range_all = lambda *_: None  # 走缓冲复制，才能停在半路。
     publish._write = write
     staging.write = prepare
     publish._rename_new = rename

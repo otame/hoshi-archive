@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import { useLoad } from "../api/load";
-import { pollTimeout, usePollTick } from "../lib/polling";
+import { inFlight } from "../components/readiness";
+import { pollTimeout, usePolling } from "../lib/polling";
 import type { CollectionDetail, IssueDecision } from "../api/types";
 
 export type MappingUpdate = {
@@ -45,9 +46,8 @@ export function useCollectionDetail(
   record: boolean,
 ) {
   const [tick, T] = useState(0);
-  const poll = usePollTick(2500, { restartOn: id });
   // keep：在片库或首页片架的卡片上悬停时已经预取过（prefetchCollection），点进来直接用。
-  const { data, error } = useLoad<CollectionDetail>("/collections/" + id, tick + poll, true);
+  const { data, error, refresh } = useLoad<CollectionDetail>("/collections/" + id, tick, true);
   const [mapping, setMapping] = useState<MappingUpdate | null>(null);
   const change = () => T((v) => v + 1);
   const issueAction = async (payload: IssueDecision) => {
@@ -70,6 +70,12 @@ export function useCollectionDetail(
   };
 
   const waiting = mapping && !mapping.saving && data && awaitingMapping(data, mapping);
+  // 片单自己有事在走、或者在等刚保存的集号核对完时照 2.5 秒盯着，都停着就放慢。
+  // 读取出错时也盯着，服务一恢复就接上。
+  usePolling(refresh, {
+    fastMs: 2500,
+    active: !!error || !!mapping || (!!data && inFlight(data)),
+  });
   useEffect(() => {
     if (!mapping || mapping.saving) return;
     if (!waiting) {

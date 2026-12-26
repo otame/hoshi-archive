@@ -339,7 +339,7 @@ def _fetch_inner(
     later=(),
     previous_u2="",
 ):
-    mode = config.get("mode", "demo")
+    mode = config.get("mode", "live")
     if enrich:
         work = collection["work"]
         try:
@@ -740,7 +740,7 @@ def _part_path(part):
 
 
 def _cross_type_hint(root, config, collection):
-    """H66：当电影与特别篇（S00）对应同一故事时，汇总另一类型已有归档与 Plex 文件。"""
+    """当电影与特别篇（S00）对应同一故事时，汇总另一类型已有归档与 Plex 文件。"""
     if not collection:
         return None
     work = collection.get("work") or {}

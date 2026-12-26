@@ -23,6 +23,7 @@ from .core import (
     digest,
     folded_path,
     progressed,
+    rename_new,
     stamp,
     stamp_tokens,
     token,
@@ -348,37 +349,8 @@ def _copy_lock(staging, timeout=120):
 def _rename_new(tmp, dst):
     """Rename without ever replacing a file that another writer published."""
     before = _identity(tmp)
-    _rename_exclusive(tmp, dst)
+    rename_new(tmp, dst)
     _follow_rename(before, dst)
-
-
-def _rename_exclusive(tmp, dst):
-    if os.name == "nt":
-        os.rename(tmp, dst)
-        return
-    import ctypes
-
-    libc = ctypes.CDLL(None, use_errno=True)
-    rename = getattr(libc, "renameat2", None)
-    if rename and rename(-100, os.fsencode(tmp), -100, os.fsencode(dst), 1) == 0:
-        return
-    err = ctypes.get_errno()
-    if rename and err not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
-        raise OSError(err, os.strerror(err), str(dst))
-    try:
-        os.link(tmp, dst)
-    except OSError as exc:
-        if exc.errno not in (
-            errno.EOPNOTSUPP,
-            errno.EINVAL,
-            errno.ENOSYS,
-            errno.EPERM,
-            errno.EACCES,
-        ):
-            raise
-        if dst.exists() or dst.is_symlink():
-            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(dst)) from exc
-        os.rename(tmp, dst)
 
 
 def _check_target(src, dst, root, expected):
@@ -439,7 +411,6 @@ def _clone(source, out):
         return False
 
 
-_ORIG_COPYFILEOBJ = shutil.copyfileobj
 _COPY_RANGE_CHUNK = 8 * 1024 * 1024
 _COPY_BUF_SIZE = 4 * 1024 * 1024
 
@@ -491,11 +462,7 @@ def copy_to_staging(src: Path, tmp: Path) -> None:
             # A clone takes no space, so a nearly full volume only matters from here on.
             if shutil.disk_usage(tmp.parent).free < expected_size:
                 raise MediaError("NO_SPACE", "目标卷空间不足")
-            copied = (
-                _copy_file_range_all(source, out, expected_size)
-                if shutil.copyfileobj is _ORIG_COPYFILEOBJ
-                else None
-            )
+            copied = _copy_file_range_all(source, out, expected_size)
             if copied is not None:
                 verified_write = copied == expected_size
             else:
@@ -837,7 +804,7 @@ def order_allowed(data_dir, root, collection, *, claim=False):
                 (_path_key(root), identity),
             ).fetchone()
             if existing and existing[0] != ordering:
-                # H74：剧集组不含特别篇时，S00（aired）可与同库剧集组共存且不改写整剧集序。
+                # 剧集组不含特别篇时，S00（aired）可与同库剧集组共存且不改写整剧集序。
                 if specials_only and str(existing[0]).startswith(work["provider"] + ":group:"):
                     continue
                 if _claim_is_stale(data_dir, db, root, identity, existing[0]):

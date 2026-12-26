@@ -1213,7 +1213,7 @@ def _attach_library_state(root, cards, config=None, library=None):
         return []
     overrides = get_source_overrides(
         root,
-        namespace(config or {"mode": "demo"}),
+        namespace(config or {}),
         [c.get("subject_id") for c in cards if c.get("subject_id") is not None],
     )
     index = _index_collection_headers(inventory.load_collection_headers(root, library))

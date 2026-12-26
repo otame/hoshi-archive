@@ -12,20 +12,12 @@ import zlib
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlencode, urlsplit
-from urllib.request import (
-    HTTPRedirectHandler,
-    ProxyHandler,
-    Request,
-    build_opener,
-    urlopen,
-)
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from .. import USER_AGENT
 from ..db import catalog_path, transaction
 from ..settings import PROXY_HOSTS, proxy_address
 from ..settings_ui import settings_path
-
-_ORIG_BUILD_OPENER = build_opener
-_ORIG_URLOPEN = urlopen
 
 
 def _origin(url):
@@ -229,7 +221,7 @@ def read_url(
     method=None,
 ):
     base_headers = {
-        "User-Agent": "AnimeBD/1.0 (personal Blu-ray catalog)",
+        "User-Agent": USER_AGENT,
         "Accept": "application/json",
     }
     if data is not None:
@@ -240,7 +232,6 @@ def read_url(
         headers={**base_headers, **(headers or {})},
         method=method,
     )
-    open_request = urlopen
     routing = config or {}
     service = PROXY_HOSTS.get(request.host)
     proxy_handler = None
@@ -258,10 +249,8 @@ def read_url(
             proxy_handler = ProxyHandler({})
     elif request.type == "https" and config is not None and routing.get("proxy_mode") == "off":
         proxy_handler = ProxyHandler({})
-    untouched = build_opener is _ORIG_BUILD_OPENER and urlopen is _ORIG_URLOPEN
     if (
-        untouched
-        and proxy_handler is not None
+        proxy_handler is not None
         and request.host in _POOLED_HOSTS
         and data is None
         and (method or "GET") == "GET"
@@ -276,15 +265,11 @@ def read_url(
             if len(result) > limit:
                 raise CatalogError("上游响应超过大小限制", 502)
             return result
-    if untouched:
-        handlers = [_SafeAuthRedirectHandler()]
-        if proxy_handler is not None:
-            handlers.append(proxy_handler)
-        open_request = build_opener(*handlers).open
-    elif proxy_handler is not None:
-        open_request = build_opener(proxy_handler).open
+    handlers = [_SafeAuthRedirectHandler()]
+    if proxy_handler is not None:
+        handlers.append(proxy_handler)
     try:
-        with open_request(request, timeout=timeout) as response:
+        with build_opener(*handlers).open(request, timeout=timeout) as response:
             result = response.read(limit + 1)
     except HTTPError as exc:
         exc.close()
@@ -491,7 +476,8 @@ def db_at(root):
 
 
 def namespace(config):
-    return "demo" if config.get("mode", "demo") == "demo" else "live"
+    """Which catalogue a setup reads: its own, or the offline tests' when it says so."""
+    return "demo" if config.get("mode") == "demo" else "live"
 
 
 def compact(obj):

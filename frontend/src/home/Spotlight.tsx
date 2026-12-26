@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api } from "../api/client";
+import { keepCache } from "../api/cache";
 import { Icon } from "../components/icons";
 import { useLogoTone } from "../lib/logoTone";
 import { warmCollection } from "../work/artwork";
@@ -17,8 +17,21 @@ const typeNames: Record<string, string> = { Movie: "剧场版" };
 
 // 上一次的结果先同步画出来，再在后台换成新的：从详情页返回时滚动位置原样恢复，
 // 新开的页面也不用干等主视觉，海报墙更不会在它到达时被一下推到下面去。
-// 内存里一份；本机再存一份，只拿当天的来画，更早的只借它的片架排布占位。
+// 内存里一份（规则见 api/cache.ts；只有这一条，别的改动不会让它作废，退出登录才清）；
+// 本机再存一份，刷新页面后只拿当天的来画，更早的只借它的片架排布占位。
+const FEED = "/spotlight";
 const STORE = "hoshi:spotlight";
+const feed = keepCache<SpotlightFeed>({
+  max: 1,
+  staleOn: ["hoshi:signed-out"],
+  onStale: () => {
+    try {
+      localStorage.removeItem(STORE);
+    } catch {
+      // 本机存储不可用（隐私模式、配额满）时只留在内存里。
+    }
+  },
+});
 const stored = ((): { day: string; data: SpotlightFeed } | null => {
   try {
     const saved = JSON.parse(localStorage.getItem(STORE) || "null");
@@ -27,30 +40,22 @@ const stored = ((): { day: string; data: SpotlightFeed } | null => {
     return null;
   }
 })();
-let remembered: SpotlightFeed | null =
-  stored?.day === new Date().toDateString() ? stored.data : null;
+if (stored?.day === new Date().toDateString()) feed.put(FEED, stored.data);
 let layout: Shelf["style"][] = stored
   ? stored.data.shelves.map((shelf) => shelf.style)
   : ["poster", "lockup", "ranked"];
 
-function remember(data: SpotlightFeed) {
-  remembered = data;
+// 读一遍精选：记在内存里，本机也存一份。同时只问一次，离开首页时还在路上的那次照样记下。
+async function readFeed(): Promise<SpotlightFeed> {
+  const data = await feed.ask(FEED);
   layout = data.shelves.map((shelf) => shelf.style);
   try {
     localStorage.setItem(STORE, JSON.stringify({ day: new Date().toDateString(), data }));
   } catch {
     // 本机存储不可用（隐私模式、配额满）时只留在内存里。
   }
+  return data;
 }
-
-addEventListener("hoshi:signed-out", () => {
-  remembered = null;
-  try {
-    localStorage.removeItem(STORE);
-  } catch {
-    // 本机存储不可用（隐私模式、配额满）时只留在内存里。
-  }
-});
 
 // 画过的横幅再出现时不再从底色里淡入一遍。
 const painted = new Set<string>();
@@ -626,19 +631,17 @@ function Waiting() {
 }
 
 export function Spotlight() {
-  const [data, setData] = useState<SpotlightFeed | null>(remembered);
+  const [data, setData] = useState<SpotlightFeed | null>(() => feed.peek(FEED)?.data ?? null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    const controller = new AbortController();
-    api<SpotlightFeed>("/spotlight", "GET", undefined, controller.signal)
-      .then((fresh) => {
-        remember(fresh);
-        setData(fresh);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setFailed(true);
-      });
-    return () => controller.abort();
+    let live = true;
+    readFeed().then(
+      (fresh) => live && setData(fresh),
+      () => live && setFailed(true),
+    );
+    return () => {
+      live = false;
+    };
   }, []);
   if (!data) return failed ? null : <Waiting />;
   if (!data.hero.length) return null;

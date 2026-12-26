@@ -1,10 +1,9 @@
 import React from "react";
 import { quarterMonths, quarterNow, quarters, yearNow } from "../lib/calendar";
 import { Icon } from "../components/icons";
-import type { WallPage } from "../api/types";
-import { regions, sorts, weekdays, type Filters, type View } from "./wallOptions";
+import { sorts, weekdays, type Filters, type View } from "./wallOptions";
 
-// 海报墙页头的三块：标题与换季（当季在播时换成放送星期）、两种视图的切换、工具栏（部数、排序、筛选开关）。
+// 海报墙页头的三块：标题与换季（当季在播时换成放送星期）、两种视图的切换、工具栏（排序、筛选开关）。
 
 export function WallSeason({
   airing,
@@ -150,7 +149,6 @@ export function WallMode({
 
 export function WallTools({
   filters,
-  data,
   update,
   filterToggle,
   showFilters,
@@ -158,7 +156,6 @@ export function WallTools({
   narrowed,
 }: {
   filters: Filters;
-  data?: WallPage;
   update: (change: Partial<Filters>) => void;
   filterToggle: React.RefObject<HTMLButtonElement | null>;
   showFilters: boolean;
@@ -167,15 +164,6 @@ export function WallTools({
 }) {
   return (
     <div className="wall-tools">
-      <span className="wall-count">
-        {regions[filters.region] || filters.region}
-        {data?.complete && (
-          <>
-            {" · "}
-            <b>{data.total}</b> 部
-          </>
-        )}
-      </span>
       <label>
         排序{" "}
         <select

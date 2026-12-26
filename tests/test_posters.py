@@ -149,7 +149,7 @@ def collection(cid, source_id, poster_url="https://image.tmdb.org/t/p/w342/old.j
     return {"id": cid, "work": work}
 
 
-def test_library_and_home_show_known_posters_and_leave_the_rest(tmp_path, monkeypatch):
+def test_the_library_shows_known_posters_and_leaves_the_rest(tmp_path, monkeypatch):
     monkeypatch.setattr(metadata, "tmdb", source([]))
     config = live(tmp_path, poster_language="ja")
     posters.lookup(config, "tmdb", "tv", "42")
@@ -165,20 +165,6 @@ def test_library_and_home_show_known_posters_and_leave_the_rest(tmp_path, monkey
     # English has no poster for 42: the scraped one stays.
     out = posters.apply_collections(live(tmp_path, poster_language="en"), [collection("a", 42)])
     assert out[0]["work"]["poster"].endswith("/old.jpg")
-
-    monkeypatch.setattr(metadata, "tmdb", source([]))
-    config = live(tmp_path, poster_language="ja")
-    posters.lookup(config, "tmdb", "tv", "42")
-    item = dict(
-        subject_id=None,
-        work=dict(provider="tmdb", kind="tv", source_id="42"),
-        poster="https://image.tmdb.org/t/p/w342/old.jpg",
-        poster_fallback=None,
-    )
-    page = posters.apply_spotlight(
-        tmp_path, config, dict(hero=[], shelves=[dict(items=[item])])
-    )
-    assert page["shelves"][0]["items"][0]["poster"] == poster("ja.jpg")
 
 
 def test_posters_not_known_yet_are_looked_up_in_the_background(tmp_path, monkeypatch):
@@ -258,3 +244,19 @@ def test_wall_cards_follow_the_matched_season_and_japanese_keeps_bangumi(tmp_pat
     cards = [dict(subject_id=1, poster=bangumi)]
     posters.apply_cards(tmp_path, live(tmp_path, poster_language="ja"), cards)
     assert cards[0]["poster"] == bangumi
+
+
+def test_home_shelves_change_library_items_too(tmp_path, monkeypatch):
+    monkeypatch.setattr(metadata, "tmdb", source([]))
+    config = live(tmp_path, poster_language="ja")
+    posters.lookup(config, "tmdb", "tv", "42")
+    item = dict(
+        subject_id=None,
+        work=dict(provider="tmdb", kind="tv", source_id="42"),
+        poster="https://image.tmdb.org/t/p/w342/old.jpg",
+        poster_fallback=None,
+    )
+    page = posters.apply_spotlight(
+        tmp_path, config, dict(hero=[], shelves=[dict(items=[item])])
+    )
+    assert page["shelves"][0]["items"][0]["poster"] == poster("ja.jpg")

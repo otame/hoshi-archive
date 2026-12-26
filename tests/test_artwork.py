@@ -1,12 +1,13 @@
 import base64
 import threading
 import time
+from datetime import date
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from backend.catalog import artwork, fixtures, metadata, router, showcase
+from backend.catalog import artwork, discovery, fixtures, metadata, router
 from backend.catalog.common import CatalogError, db_at
 
 pytestmark = pytest.mark.integration
@@ -31,13 +32,13 @@ def no_pause():
 
 
 @pytest.fixture
-def trigger(monkeypatch):
-    """The scraped showcase instead of the fictional records."""
-    monkeypatch.setattr(fixtures, "PACK", "showcase")
+def autumn(monkeypatch):
+    """The fictional season premieres in October 2026: the home page as it is that autumn."""
+    monkeypatch.setattr(discovery, "_today", lambda library=None: date(2026, 11, 7))
 
 
-# 斩服少女 (Kill la Kill) as TMDB and TheTVDB know it.
-KLK, KLK_TVDB = "60728", "272074"
+# 群青列车, the one fictional series with key art, as TMDB and TheTVDB number it.
+TRAIN, TRAIN_TVDB = "900023", "810023"
 
 
 def live(tmp_path, **extra):
@@ -184,19 +185,18 @@ def test_tvdb_clear_logos_and_tmdb_fallback(tmp_path, monkeypatch):
     assert artwork.resolve(tmp_path, config, "tvdb", "tv", "82")["logo"].endswith("/mainland.png")
 
 
-def test_manual_choice_custom_upload_and_reset(client, trigger):
-    base = f"/api/works/tmdb/tv/{KLK}/artwork"
-    scraped = showcase.artwork("tmdb", "tv", KLK)
-    chinese = next(item for item in scraped["logos"] if item["language"] == "zh")
-    japanese = next(item for item in scraped["logos"] if item["language"] == "ja")
+def test_manual_choice_custom_upload_and_reset(client):
+    base = f"/api/works/tmdb/tv/{TRAIN}/artwork"
+    offered = fixtures.artwork("tmdb", "tv", TRAIN)
+    chinese = next(item for item in offered["logos"] if item["language"] == "zh")
+    japanese = next(item for item in offered["logos"] if item["language"] == "ja")
     auto = client.get(base, params={"detail": True}).json()
-    assert auto["logo"] == chinese["url"] and auto["logo_mode"] == "auto"
-    assert auto["logo"].startswith("https://image.tmdb.org/t/p/w500/")
-    assert [item["language"] for item in auto["logos"]][:2] == ["zh", "ja"]
-    assert auto["backdrop"].startswith("https://image.tmdb.org/t/p/w1280/")
+    assert auto["logo"] == chinese["url"] == "/art/title-zh.svg" and auto["logo_mode"] == "auto"
+    assert [item["language"] for item in auto["logos"]] == ["zh", "ja"]
+    assert auto["backdrop"] == auto["backdrop_full"] == "/art/backdrop-1.svg"
     assert not auto["backdrop_custom"]
     # The same work is reachable through its TheTVDB id.
-    assert client.get(f"/api/works/tvdb/tv/{KLK_TVDB}/artwork").json()["logo"] == auto["logo"]
+    assert client.get(f"/api/works/tvdb/tv/{TRAIN_TVDB}/artwork").json()["logo"] == auto["logo"]
 
     picked = client.put(base, json={"logo_mode": "image", "logo_url": japanese["url"]})
     assert picked.status_code == 200 and picked.json()["logo"] == japanese["url"]
@@ -217,6 +217,11 @@ def test_manual_choice_custom_upload_and_reset(client, trigger):
     reset = client.put(base, json={"logo_mode": "auto", "backdrop_url": ""}).json()
     assert reset["logo"] == auto["logo"] and reset["backdrop"] == auto["backdrop"]
     assert client.get(base).json()["logo_mode"] == "auto"
+    # A bundled picture can only be picked for the record that offers it.
+    other = client.put(
+        "/api/works/tmdb/tv/900022/artwork", json={"logo_mode": "image", "logo_url": japanese["url"]}
+    )
+    assert other.status_code in (400, 422)
 
 
 def test_a_season_has_its_own_poster_and_follows_the_series_for_the_rest(client):
@@ -239,12 +244,12 @@ def test_a_season_has_its_own_poster_and_follows_the_series_for_the_rest(client)
     assert client.get(base, params={"season": -1}).status_code == 422
 
 
-def test_a_logo_and_backdrop_picked_for_one_season_leave_the_series_alone(client, trigger):
-    base = f"/api/works/tmdb/tv/{KLK}/artwork"
-    scraped = showcase.artwork("tmdb", "tv", KLK)
-    chinese = next(item for item in scraped["logos"] if item["language"] == "zh")
-    japanese = next(item for item in scraped["logos"] if item["language"] == "ja")
-    other = scraped["backdrops"][-1]["url"]
+def test_a_logo_and_backdrop_picked_for_one_season_leave_the_series_alone(client):
+    base = f"/api/works/tmdb/tv/{TRAIN}/artwork"
+    offered = fixtures.artwork("tmdb", "tv", TRAIN)
+    chinese = next(item for item in offered["logos"] if item["language"] == "zh")
+    japanese = next(item for item in offered["logos"] if item["language"] == "ja")
+    other = offered["backdrops"][-1]["url"]
     auto = client.get(base).json()
     assert auto["logo"] == chinese["url"] and auto["backdrop"] != other
 
@@ -342,6 +347,7 @@ def test_season_posters_come_from_the_source_and_never_hold_up_the_rest(tmp_path
         {"logo_mode": "image"},
         {"backdrop_url": "data:image/png;base64,AAAA"},
         {"logo_mode": "sparkles"},
+        {"logo_mode": "image", "logo_url": "/art/demo/logo-tide-zh.svg"},
     ],
 )
 def test_unsafe_choices_are_refused(client, payload):
@@ -357,7 +363,7 @@ def upload(client, raw, name="image.bin"):
     )
 
 
-def test_uploads_must_be_real_images_within_the_raw_size_limit(client):
+def test_uploads_must_be_real_images(client):
     assert upload(client, b"<svg onload=alert(1)>").status_code == 422
     assert upload(client, b"").status_code == 422
     assert client.post("/api/artwork/custom", files={"other": ("a.png", PNG)}).status_code == 422
@@ -365,38 +371,30 @@ def test_uploads_must_be_real_images_within_the_raw_size_limit(client):
     assert client.get("/api/artwork/custom/..%2F..%2Fcatalog.sqlite3").status_code == 404
     assert client.get("/api/artwork/custom/" + "0" * 32 + ".png").status_code == 404
 
+
+def test_upload_limit_counts_raw_bytes(client):
     exact = PNG + b"\0" * (artwork.UPLOAD_LIMIT - len(PNG))
     assert upload(client, exact, "exact.png").json()["url"].endswith(".png")
     over = upload(client, exact + b"\0", "over.png")
     assert over.status_code == 413 and over.json() == {"detail": "图片不能超过 4 MiB"}
+    # 图片只收 multipart 的 file 字段，放进 JSON 的 base64 不再接受。
+    encoded = client.post(
+        "/api/artwork/custom", json={"content_base64": base64.b64encode(PNG).decode()}
+    )
+    assert encoded.status_code == 422 and encoded.json()["detail"][0]["loc"] == ["body", "file"]
 
 
-def test_legacy_base64_upload_is_still_accepted(client):
-    """已弃用：打开得早的页面还会把图片 base64 编码后放进 JSON。"""
-
-    def send(raw):
-        return client.post(
-            "/api/artwork/custom", json={"content_base64": base64.b64encode(raw).decode()}
-        )
-
-    stored = send(PNG).json()["url"]
-    assert client.get(stored).content == PNG
-    assert send(b"GIF89a" + b"\0" * 20).status_code == 422
-    assert client.post("/api/artwork/custom", json={"content_base64": "not base64!"}).status_code == 422
-
-
-def test_spotlight_leads_with_key_art_and_builds_shelves(client, trigger):
+def test_spotlight_leads_with_key_art_and_builds_shelves(client, autumn):
     page = client.get("/api/spotlight").json()
     hero = page["hero"]
     assert 3 <= len(hero) <= 6
-    assert all(item["backdrop"] and item["logo"] for item in hero), "shows with key art lead"
-    klk = next(item for item in hero if item["title"] == "斩服少女")
-    assert klk["work"] == {"provider": "tmdb", "kind": "tv", "source_id": KLK}
-    assert showcase.targets_of(int(klk["href"].removeprefix("#/subjects/"))) == [
-        {"type": "tv", "id": int(KLK), "season": 1}
-    ]
-    assert klk["label"] == "当季在播" and "本能字学院" in klk["overview"]
-    assert klk["logo"].startswith("https://image.tmdb.org/")
+    train = hero[0]
+    assert train["title"] == "群青列车" and train["backdrop"] and train["logo"], "key art leads"
+    assert train["work"] == {"provider": "tmdb", "kind": "tv", "source_id": TRAIN}
+    subject = {"subject_id": int(train["href"].removeprefix("#/subjects/"))}
+    assert fixtures.fixture_map(subject) == [{"type": "tv", "id": int(TRAIN), "season": 1}]
+    assert train["label"] == "当季在播" and "夜行列车" in train["overview"]
+    assert train["logo"] == "/art/title-zh.svg"
     # Two wall entries of one work do not both take a slide.
     works = [tuple(item["work"].values()) for item in hero if item["work"]]
     assert len(works) == len(set(works))
@@ -408,16 +406,17 @@ def test_spotlight_leads_with_key_art_and_builds_shelves(client, trigger):
 
     # A manual pick shows up on the home page too.
     japanese = next(
-        item["url"] for item in showcase.artwork("tmdb", "tv", KLK)["logos"] if item["language"] == "ja"
+        item["url"] for item in fixtures.artwork("tmdb", "tv", TRAIN)["logos"] if item["language"] == "ja"
     )
     client.put(
-        f"/api/works/tmdb/tv/{KLK}/artwork", json={"logo_mode": "image", "logo_url": japanese}
+        f"/api/works/tmdb/tv/{TRAIN}/artwork", json={"logo_mode": "image", "logo_url": japanese}
     )
     again = client.get("/api/spotlight").json()["hero"]
-    assert next(i for i in again if i["title"] == "斩服少女")["logo"] == japanese
+    assert next(i for i in again if i["title"] == "群青列车")["logo"] == japanese
 
 
-def test_fictional_spotlight_falls_back_to_posters(client):
+def test_spotlight_falls_back_to_posters_without_key_art(client, autumn):
     hero = client.get("/api/spotlight").json()["hero"]
-    assert hero and all(item["logo"] is None and item["backdrop"] is None for item in hero)
+    plain = [item for item in hero if item["title"] != "群青列车"]
+    assert plain and all(item["logo"] is None and item["backdrop"] is None for item in plain)
     assert all(item["poster"] for item in hero)

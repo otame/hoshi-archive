@@ -246,21 +246,14 @@ def test_lost_ack_restamps_everything_and_preserves_a_replaced_source(setup):
     assert lib.control_download(cid, "pause")["state"] == "paused"
 
 
-def test_unmounted_library_stops_cleanup_before_and_after_a_lost_ack(setup):
+def test_lost_ack_recovers_after_library_remount_without_reissuing_delete(setup):
     lib, root, qb, add, refresh = setup
     cid, _ = add()
-    # 刚入库就掉盘：连下载器都不能动。
-    assert refresh(cid, cleanup=False)["complete"]
-    marker = Path(lib.config()["tv_root"]) / library_roots.MARKER
-    original = marker.read_bytes()
-    marker.unlink()
-    assert lib.cleanup._step() == 0
-    assert not qb.commands and (root / "Show S01E01.mkv").exists()
-    marker.write_bytes(original)
-    lib.clock.advance(60)
     qb.lost = True
     assert refresh(cid)["source_cleanup"]["status"] == "pending"
     assert not qb.jobs and qb.commands == ["delete"]
+    marker = Path(lib.config()["tv_root"]) / library_roots.MARKER
+    original = marker.read_bytes()
     marker.unlink()
     lib.clock.advance(60)
     assert lib.cleanup._step() == 0
@@ -299,6 +292,15 @@ def test_failed_remote_ack_and_late_destination_loss_preserve_source(setup):
     second = refresh(cid)
     assert second["source_cleanup"]["status"] != "completed"
     assert qb.jobs and (root / "Show S01E01.mkv").exists()
+
+
+def test_cleanup_rechecks_mount_after_publication(setup):
+    lib, root, qb, add, refresh = setup
+    cid, _ = add()
+    assert refresh(cid, cleanup=False)["complete"]
+    (Path(lib.config()["tv_root"]) / library_roots.MARKER).unlink()
+    assert lib.cleanup._step() == 0
+    assert not qb.commands and (root / "Show S01E01.mkv").exists()
 
 
 def test_magnets_awaiting_metadata_do_not_stop_cleanup(setup):

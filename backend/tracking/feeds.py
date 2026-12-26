@@ -13,21 +13,21 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib import error, request
 from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit
-from xml.etree import ElementTree
 from xml.sax.saxutils import escape as xml_escape
 
 from bs4 import BeautifulSoup
 
+from .. import USER_AGENT
 from ..bd_structure import episode_evidence
 from ..rate_limit import DOMAIN_LIMITER
 from ..release_groups import credited_groups
 from ..settings import MIKAN_ALLOWED_BASES, mask_feed_url, proxy_address
 from ..transfers.sources import (
-    _xml_preview_text,
     digest,
     dmhy_keyword,
     enclosure_length,
     local,
+    rss_items,
     size_bytes,
     timestamp,
 )
@@ -385,7 +385,7 @@ def safe_custom_rss_fetch(
             handlers.append(request.ProxyHandler({}))
             handlers.append(_PinnedHTTPSHandler(pinned_map))
         opener = request.build_opener(*handlers)
-    hdr = {"User-Agent": "AnimeBDShelf/1.0", **conditional_headers(etag, last_modified)}
+    hdr = {"User-Agent": USER_AGENT, **conditional_headers(etag, last_modified)}
     req = request.Request(validated_url, headers=hdr)
     req._pinned_ips = ips
     req._pinned_host = host
@@ -507,7 +507,7 @@ def _mikan_bangumi_list_read(page) -> bool:
     return b"episode-table" in page
 
 
-def search_mikan(query: str, config: dict, *, mode: str = "demo") -> list[dict]:
+def search_mikan(query: str, config: dict, *, mode: str) -> list[dict]:
     q = str(query or "").strip()
     if not q:
         return []
@@ -762,7 +762,7 @@ def _demo_releases(bid: str, group: str) -> list[dict]:
     ]
 
 
-def mikan_subgroups(bangumi_id: str, config: dict, *, mode: str = "demo") -> list[dict]:
+def mikan_subgroups(bangumi_id: str, config: dict, *, mode: str) -> list[dict]:
     """Every subgroup of a bangumi and the day it last published, without its releases.
 
     Those come one group at a time from mikan_subgroup_releases, once a group is picked.
@@ -793,7 +793,7 @@ def mikan_subgroups(bangumi_id: str, config: dict, *, mode: str = "demo") -> lis
 
 
 def mikan_subgroup_releases(
-    bangumi_id: str, subgroup_id: str, config: dict, *, mode: str = "demo"
+    bangumi_id: str, subgroup_id: str, config: dict, *, mode: str
 ) -> dict:
     """The newest releases of one subgroup, from the table behind Mikan's 「显示更多」.
 
@@ -866,24 +866,8 @@ def parse_tracking_feed(
     """Parse RSS XML (with Mikan <torrent> support and strict XXE rejection)."""
     if not isinstance(body, (bytes, bytearray)) or not body:
         return []
-    try:
-        upper_raw = bytes(body).upper()
-        upper_text = _xml_preview_text(bytes(body)).upper()
-        if (
-            b"<!DOCTYPE" in upper_raw
-            or b"<!ENTITY" in upper_raw
-            or "<!DOCTYPE" in upper_text
-            or "<!ENTITY" in upper_text
-        ):
-            raise ValueError("xxe")
-        root = ElementTree.fromstring(body)
-        if local(root.tag) != "rss" or root.find("channel") is None:
-            raise ValueError("not_rss")
-    except (ElementTree.ParseError, ValueError):
-        raise TransferError("PARSE_FAILED", "无法识别订阅来源的 RSS 内容", 502) from None
-
     items = []
-    for item in root.findall("./channel/item"):
+    for item in rss_items(body, "无法识别订阅来源的 RSS 内容"):
         tags = {}
         attrs = {}
         torrent_meta = {}
@@ -1217,7 +1201,7 @@ def fetch_feed(
     feed_spec: dict,
     config: dict,
     *,
-    mode: str = "demo",
+    mode: str,
     data_dir: Path | str | None = None,
     work: dict | None = None,
     etag: str = "",

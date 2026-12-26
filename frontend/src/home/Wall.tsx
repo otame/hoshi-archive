@@ -130,7 +130,6 @@ export function Wall() {
         <WallMode airing={airing} switchView={switchView} />
         <WallTools
           filters={filters}
-          data={data}
           update={update}
           filterToggle={filterToggle}
           showFilters={showFilters}

@@ -94,7 +94,7 @@ test("片单页重复版本检查只读展示硬链接、重复副本、多版�
     // 严格只读：检查清单内不能有任何删除/清理按钮。
     await expect(panel.getByRole("button", { name: /删除|清理|移除/ })).toHaveCount(0);
 
-    // H48：版本特征与发行清单核对（只读）同样可用且不触发任何写入。
+    // 版本特征与发行清单核对（只读）同样可用且不触发任何写入。
     const editionPanel = page.getByRole("region", { name: "版本特征与发行清单核对" });
     await expect(editionPanel).toBeVisible();
     await editionPanel.getByRole("button", { name: "核对版本特征" }).click();

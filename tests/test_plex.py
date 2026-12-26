@@ -87,7 +87,8 @@ def plex_server():
         yield base, state
 
 
-@pytest.mark.parametrize("old_fails, scan_pending", [(True, False), (False, True)])
+@pytest.mark.parametrize("old_fails", [False, True])
+@pytest.mark.parametrize("scan_pending", [False, True])
 def test_superseded_sync_reads_the_latest_config_without_another_poll(
     tmp_path, monkeypatch, old_fails, scan_pending
 ):
@@ -335,7 +336,7 @@ def test_title_fallback_requires_unique_work_type_year_and_local_first_season(
 
     def matched(works):
         monkeypatch.setattr(
-            plex, "snapshot", lambda *a, **kw: ({"state": "ready"}, works)
+            plex, "snapshot", lambda *a, **kw: ({"state": "ready", "message": ""}, works)
         )
         return annotate(tmp_path, {"mode": "demo"}, [card])[1][0]["plex_count"]
 
@@ -356,7 +357,7 @@ def test_title_fallback_requires_unique_work_type_year_and_local_first_season(
 def test_standalone_short_series_shares_coverage_without_deduping_same_day_sibling(
     tmp_path, monkeypatch
 ):
-    """H57：同名独立短剧与主系列特别篇映射并列展示并共享覆盖，缺 1 集只报 1 集待核，同日其他短片不自动去重。"""
+    """同名独立短剧与主系列特别篇映射并列展示并共享覆盖，缺 1 集只报 1 集待核，同日其他短片不自动去重。"""
     from backend.catalog import matching, metadata
     from backend.catalog.common import compact, db_at
 
@@ -477,7 +478,7 @@ def test_standalone_short_series_shares_coverage_without_deduping_same_day_sibli
 def test_renumbered_episode_id_prevents_old_slot_overwrite_and_silent_rename(
     tmp_path, monkeypatch
 ):
-    """H58：单集由 E02 改为 E04 且 E02 分配给新内容时，原有文件只计一次于 E04、现行 E02 单独核查且禁止按旧号覆盖或静默改名。"""
+    """单集由 E02 改为 E04 且 E02 分配给新内容时，原有文件只计一次于 E04、现行 E02 单独核查且禁止按旧号覆盖或静默改名。"""
     from backend.catalog import matching, metadata
     from backend.catalog.common import compact, db_at
     from backend.catalog.plex_matches import _credential_hash

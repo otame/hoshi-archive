@@ -6,14 +6,14 @@ import { fileURLToPath } from "node:url";
 
 export * from "@playwright/test";
 
-// 每个用例文件拿到一台全新的演示后端（各自的临时数据目录），文件之间不共享片单、设置和演示时钟，
+// 应用本身只有真实运行一种模式。这里的后端是只有测试能启动的离线环境（scripts/e2e_server.py）：
+// 虚构条目、模拟的下载和入库，不连任何外部服务。
+//
+// 每个用例文件拿到一台全新的后端（各自的临时数据目录），文件之间不共享片单、设置和模拟时钟，
 // 所以多个 worker 可以并行，结果也不取决于哪些文件先在同一台后端上跑过。
 // 同一文件里的用例仍按顺序共用这一台，和以前一样可以接着上一条的状态往下测。
 //
-// 端口：第 i 个 worker 用 ANIMEBD_E2E_PORT + 2i 跑虚构条目，+1 跑 TRIGGER 作品；
-// 只开一个 worker 时与原来的 18879 / 18880 相同。
-
-export type Pack = "fixtures" | "showcase";
+// 端口：第 i 个 worker 用 ANIMEBD_E2E_PORT + i；只开一个 worker 时就是 18879。
 
 /** 片库默认是海报墙。检查列表卡片（就绪进度、下载进度、暂停、删除）的用例，
  *  在打开片库之前先调它，把「看法」记成列表，和用户点右上角的开关一样。 */
@@ -47,10 +47,7 @@ class Backend {
   private process?: ChildProcess;
   private group?: string;
 
-  constructor(
-    private readonly pack: Pack,
-    private readonly port: number,
-  ) {
+  constructor(private readonly port: number) {
     this.url = "http://127.0.0.1:" + port;
   }
 
@@ -60,17 +57,13 @@ class Backend {
     await this.stop();
     if (await healthy(this.url))
       throw new Error(
-        this.url + " 已被别的进程占用；用 ANIMEBD_E2E_PORT 换一个起始端口（每个 worker 占两个）",
+        this.url + " 已被别的进程占用；用 ANIMEBD_E2E_PORT 换一个起始端口（每个 worker 占一个）",
       );
     this.log = "";
     let failure: Error | undefined;
     const child = spawn(python, ["-m", "scripts.e2e_server"], {
       cwd: root,
-      env: {
-        ...process.env,
-        ANIMEBD_E2E_PORT: String(this.port),
-        ANIMEBD_E2E_PACK: this.pack,
-      },
+      env: { ...process.env, ANIMEBD_E2E_PORT: String(this.port) },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const record = (chunk: Buffer) => {
@@ -85,11 +78,11 @@ class Backend {
     while (!(await healthy(this.url))) {
       if (failure || child.exitCode !== null || child.signalCode !== null) {
         this.process = undefined;
-        throw new Error("演示后端（" + this.pack + "）没能启动：" + (failure ?? "") + "\n" + this.log);
+        throw new Error("测试后端没能启动：" + (failure ?? "") + "\n" + this.log);
       }
       if (Date.now() > deadline) {
         await this.stop();
-        throw new Error("演示后端（" + this.pack + "）45 秒内没有就绪：\n" + this.log);
+        throw new Error("测试后端 45 秒内没有就绪：\n" + this.log);
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
@@ -120,28 +113,21 @@ async function attachLog(testInfo: TestInfo, backend: Backend) {
     await testInfo.attach("backend.log", { body: backend.log, contentType: "text/plain" });
 }
 
-export const test = base.extend<{ pack: Pack }, { backends: Record<Pack, Backend> }>({
-  // test.use({ pack: "showcase" }) 换成人们在演示模式里看到的 TRIGGER 作品。
-  pack: ["fixtures", { option: true }],
-  backends: [
+export const test = base.extend<object, { backend: Backend }>({
+  backend: [
     // eslint-disable-next-line no-empty-pattern
     async ({}, provide, workerInfo) => {
-      const port = firstPort + 2 * workerInfo.parallelIndex;
-      const backends = {
-        fixtures: new Backend("fixtures", port),
-        showcase: new Backend("showcase", port + 1),
-      };
-      const kill = () => Object.values(backends).forEach((backend) => backend.kill());
+      const backend = new Backend(firstPort + workerInfo.parallelIndex);
+      const kill = () => backend.kill();
       process.once("exit", kill);
-      await provide(backends);
+      await provide(backend);
       process.off("exit", kill);
-      await Promise.all(Object.values(backends).map((backend) => backend.stop()));
+      await backend.stop();
     },
     { scope: "worker" },
   ],
   // 第二个参数不叫 use，免得 react-hooks 规则把它当成 React 的 use()。
-  baseURL: async ({ backends, pack }, provide, testInfo) => {
-    const backend = backends[pack];
+  baseURL: async ({ backend }, provide, testInfo) => {
     await provide(await backend.serve(testInfo.file + "#" + testInfo.repeatEachIndex));
     await attachLog(testInfo, backend);
   },

@@ -66,7 +66,7 @@ export const defaults = {
 export type Filters = typeof defaults;
 export type View = "season" | "airing";
 export const weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
-// 「今天」以服务器为准（它所在的时区，演示模式下还会随可调时钟走），和追番页一致；
+// 「今天」以服务器为准（它所在的时区，离线测试环境里还会随可调时钟走），和追番页一致；
 // 第一页回来之前先用浏览器的星期顶上。
 export const browserWeekday = () => ((new Date().getDay() + 6) % 7) + 1;
 

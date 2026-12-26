@@ -211,7 +211,7 @@ def test_excluded_first_range_does_not_renumber_watched_episodes(tmp_path, monke
     monkeypatch.setattr(fixtures, "fixture_map", lambda card: targets)
     work = dict(kind="tv", year="2023", ids=["tmdb:900001"], titles=["Test Show"],
                 seasons={"1": list(range(1, 7))}, rating_key="77")
-    monkeypatch.setattr(plex, "snapshot", lambda *a, **kw: ({"state": "ready"}, [work]))
+    monkeypatch.setattr(plex, "snapshot", lambda *a, **kw: ({"state": "ready", "message": ""}, [work]))
     watch = {"77": {(1, 1): {"watched": True}, (1, 4): {"watched": True}}}
     monkeypatch.setattr(plex, "watch_index", lambda *a: watch)
     cfg = dict(mode="demo", bangumi_sync_watched=True, plex_url="https://plex.invalid", bangumi_token=TOKEN)

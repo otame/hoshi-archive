@@ -6,9 +6,8 @@ from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from ..settings_ui import settings_path
 from . import u2_auth
-from .sources import U2_REFERENCE, integer, make_item, size_bytes, source_http, timestamp
+from .sources import U2_REFERENCE, integer, make_item, size_bytes, timestamp
 from .torrents import TransferError
-from .transport import base_url, origin
 
 _EMPTY_RE = re.compile(
     r"没有.{0,12}(?:种子|资源|结果)|沒有.{0,12}(?:種子|資源|結果)|nothing found|no torrents found",
@@ -18,17 +17,21 @@ _DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})\s*(\d{2}:\d{2}:\d{2})")
 
 
 def connection(root, config, reference=""):
-    """Old Prowlarr links and results from another binding must never use this session."""
-    direct = config.get("u2_mode") == "direct"
-    saved = u2_auth.read(root) if direct else {}
+    """The linked session, for a new search or for a result that it returned itself.
+
+    A saved result is only a reference to this binding (see U2_REFERENCE). Anything else,
+    such as a link kept from the retired Prowlarr search or a result from another account,
+    must be searched again: this session is never sent to an address taken from a result.
+    """
+    saved = u2_auth.read(root)
     if reference:
         match = U2_REFERENCE.fullmatch(reference)
-        if direct != bool(match) or (match and match[1] != saved.get("id")):
+        if not match or match[1] != saved.get("id"):
             raise TransferError("CONFIG_CHANGED", "U2 连接已变更，请重新搜索", 409)
-    if direct and not saved:
+    if not saved:
         raise TransferError(
-            "CONFIG_REQUIRED", f"请在{settings_path('u2_mode')}登录 U2，也可以上传原始种子",
-            field="u2_mode",
+            "CONFIG_REQUIRED", f"请在{settings_path('u2_session')}登录 U2，也可以上传原始种子",
+            field="u2_session",
         )
     return saved
 
@@ -221,7 +224,6 @@ def query(saved, term, page, config):
             published=_published_text(*cells[3]) if len(cells) > 3 else None,
             size=size_bytes(cells[4][1].strip(), binary=True) if len(cells) > 4 else None,
             seeds=integer(cells[5][1].strip()) if len(cells) > 5 else None,
-            config={"u2_mode": "direct"},
         )
         if item:
             items.append(item)
@@ -236,14 +238,7 @@ def query(saved, term, page, config):
 
 def download(root, config, reference):
     saved = connection(root, config, reference)
-    if not saved:
-        if not config.get("prowlarr_key") or origin(reference) != origin(
-            base_url(config.get("prowlarr_url"), "prowlarr_url")
-        ):
-            raise TransferError("CONFIG_CHANGED", "索引器连接已变更，请重新搜索", 409)
-        return source_http("u2", config).get(reference, headers={"X-Api-Key": config["prowlarr_key"]})
-
-    # Direct search stores only the verified reference, never the signed download URL.
+    # The search stores only the verified reference, never the signed download URL.
     tid = reference.rsplit(":", 1)[-1]
     details = u2_auth.get(saved, "/details.php", config, params={"id": tid})
     parser = _U2DownloadLinkParser()

@@ -95,13 +95,20 @@ function formatApiDetail(detail: unknown): string | undefined {
   return undefined;
 }
 
+/** 写接口成功后知会一声：各页的定时刷新据此马上跟进，不用等到下一个间隔（见 lib/polling.ts）。 */
+async function written<T>(method: string, reply: Promise<T>): Promise<T> {
+  const data = await reply;
+  if (method.toUpperCase() !== "GET") window.dispatchEvent(new Event("hoshi:written"));
+  return data;
+}
+
 export async function api<T = Data>(
   path: string,
   method = "GET",
   payload?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  return send<T>(path, {
+  return written(method, send<T>(path, {
     method,
     signal,
     headers: {
@@ -109,7 +116,7 @@ export async function api<T = Data>(
       ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
     },
     body: payload === undefined ? undefined : JSON.stringify(payload),
-  });
+  }));
 }
 /** 上传文件：请求头和出错处理同 api()，请求体是 multipart/form-data。
  *  不写 Content-Type，由浏览器带上分隔符。 */
@@ -119,12 +126,12 @@ export async function apiForm<T = Data>(
   method = "POST",
   signal?: AbortSignal,
 ): Promise<T> {
-  return send<T>(path, {
+  return written(method, send<T>(path, {
     method,
     signal,
     headers: { "X-Hoshi-Client": "browser" },
     body: form,
-  });
+  }));
 }
 /** 只放一个文件的表单，文件在 file 字段，文件名随文件带上。 */
 export function fileForm(file: File): FormData {
@@ -132,14 +139,6 @@ export function fileForm(file: File): FormData {
   form.append("file", file, file.name);
   return form;
 }
-export interface RequestTiming {
-  path: string;
-  networkMs: number;
-  parseMs: number;
-  serverTiming: string;
-}
-
-export const lastRequestTimings: RequestTiming[] = [];
 
 const ETAG_CACHE_MAX = 32;
 const etagCache = new Map<string, { etag: string; data: unknown }>();
@@ -153,7 +152,6 @@ function rememberEtag(path: string, etag: string, data: unknown) {
 }
 
 async function send<T>(path: string, init: RequestInit): Promise<T> {
-  const started = performance.now();
   const isGet = (init.method || "GET").toUpperCase() === "GET";
   const cached = isGet ? etagCache.get(path) : undefined;
   const reqInit: RequestInit = cached
@@ -166,17 +164,9 @@ async function send<T>(path: string, init: RequestInit): Promise<T> {
       }
     : init;
   const response = await fetch("/api" + path, reqInit);
-  const fetched = performance.now();
   if (response.status === 304 && cached) {
     const etag = response.headers.get("ETag") || cached.etag;
     rememberEtag(path, etag, cached.data);
-    lastRequestTimings.push({
-      path,
-      networkMs: Math.round((fetched - started) * 10) / 10,
-      parseMs: 0,
-      serverTiming: response.headers.get("Server-Timing") || "",
-    });
-    if (lastRequestTimings.length > 50) lastRequestTimings.shift();
     return cached.data as T;
   }
   if (
@@ -187,14 +177,6 @@ async function send<T>(path: string, init: RequestInit): Promise<T> {
     window.dispatchEvent(new Event("hoshi:login-required"));
   }
   const data = await response.json().catch(() => ({}));
-  const parsed = performance.now();
-  lastRequestTimings.push({
-    path,
-    networkMs: Math.round((fetched - started) * 10) / 10,
-    parseMs: Math.round((parsed - fetched) * 10) / 10,
-    serverTiming: response.headers.get("Server-Timing") || "",
-  });
-  if (lastRequestTimings.length > 50) lastRequestTimings.shift();
   if (!response.ok) {
     const detail = data.detail ?? data.message;
     const rawRetry = Number(response.headers.get("Retry-After") || "");

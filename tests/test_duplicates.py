@@ -392,7 +392,7 @@ def test_duplicates_api_endpoint_is_read_only_and_leaves_files_untouched(tmp_pat
 def test_edition_compare_separates_tags_tracks_history_and_cross_season_manifest(
     tmp_path, monkeypatch
 ):
-    """H48：文件名标 WEB/AAC/SRT 但实际为 FLAC 且与 BD 清单（01-25 对库内 26-50）75 处吻合；改 1 字幕只标该文件且不自动覆盖。"""
+    """文件名标 WEB/AAC/SRT 但实际为 FLAC 且与 BD 清单（01-25 对库内 26-50）75 处吻合；改 1 字幕只标该文件且不自动覆盖。"""
     from backend.media import adoption, edition_compare
 
     app = create_app(tmp_path / "state", "demo", start_worker=False)

@@ -1,13 +1,9 @@
 import os
 import re
-import threading
 import time
 import uuid
-from collections import OrderedDict
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlencode
-
-from requests.cookies import RequestsCookieJar
 
 from ..settings_ui import settings_path
 from .torrents import TransferError
@@ -16,107 +12,11 @@ from .transport import Http, base_url, json_data
 _HASH_RE = re.compile(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}")
 
 
-class _Session:
-    """一组地址和账号的登录状态，只存在内存里。"""
-
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.jar = RequestsCookieJar()
-        self.serial = 0  # 第几次登录成功；0 表示还没登录。
-        self.refused_at = 0.0
-
-
-# 同步、核对、指令和清理各自创建客户端，共用会话就不必每次都重新登录。
-_sessions = OrderedDict()
-_sessions_lock = threading.Lock()
-_MAX_SESSIONS = 4
-
-
-def _login_key(config):
-    return (
-        base_url(config.get("qb_url"), "qb_url") + "/api/v2/",
-        config.get("qb_username") or "",
-        config.get("qb_password") or "",
-    )
-
-
-def forget_login(config):
-    """下次连接时重新登录。连接测试要核实现在的密码，不能沿用以前的会话。"""
-    with _sessions_lock:
-        _sessions.pop(_login_key(config), None)
-
-
-class _LoginHttp(Http):
-    """用账号密码访问 qB。会话失效时重新登录一次，再重发被拒绝的请求。"""
-
-    def __init__(self, key, headers):
-        with _sessions_lock:
-            self.session = _sessions.setdefault(key, _Session())
-            _sessions.move_to_end(key)
-            while len(_sessions) > _MAX_SESSIONS:
-                _sessions.popitem(last=False)
-        super().__init__(
-            direct=True, rate_limit=False, field="qb_url", cookie_jar=self.session.jar
-        )
-        self.base, self.username, self.password = key
-        self.login_headers = headers
-        self._login()
-
-    def _login(self, stale=0):
-        """``stale``：被拒绝的请求用的是第几次登录。别的线程已经重新登录过就直接用新会话。"""
-        session, asked = self.session, time.monotonic()
-        with session.lock:
-            if session.serial not in (0, stale):
-                return
-            # 等锁期间别的线程已被拒绝。同一组账号不再重复尝试，免得触发 qB 的封禁。
-            if session.refused_at > asked:
-                raise self._refused()
-            session.jar.clear()
-            serial, session.serial = session.serial, 0
-            try:
-                raw = super()._request(
-                    self.base + "auth/login",
-                    data=urlencode(
-                        {"username": self.username, "password": self.password}
-                    ).encode(),
-                    headers={**self.login_headers, "Content-Type": "application/x-www-form-urlencoded"},
-                ).strip()
-                if raw.lower() == b"fails.":
-                    raise self._refused()
-                if raw != b"Ok.":
-                    # Recent 5.x releases report login via HTTP status. Verify that the
-                    # resulting session can read the version before accepting it.
-                    super()._request(self.base + "app/version", headers=self.login_headers)
-            except TransferError as exc:
-                if exc.code == "AUTH_REQUIRED":
-                    session.refused_at = time.monotonic()
-                raise
-            session.serial = max(serial, stale) + 1
-
-    @staticmethod
-    def _refused():
-        return TransferError(
-            "AUTH_REQUIRED", f"qBittorrent 账号或密码无效，请检查{settings_path('qb_username')}",
-            502, field="qb_username",
-        )
-
-    def _request(self, url, **kwargs):
-        serial = self.session.serial
-        try:
-            return super()._request(url, **kwargs)
-        except TransferError as exc:
-            if exc.code != "AUTH_REQUIRED":
-                raise
-        self._login(serial)
-        return super()._request(url, **kwargs)
-
-
 class QBittorrent:
     def __init__(self, config):
         self.base = base_url(config.get("qb_url"), "qb_url") + "/api/v2/"
         self.http = Http(direct=True, rate_limit=False, field="qb_url")
         self.headers = {"Referer": self.base.removesuffix("api/v2/")}
-        username, password = config.get("qb_username"), config.get("qb_password")
         key = (config.get("qb_api_key") or "").strip()
         if key:
             if not re.fullmatch(r"qbt_[A-Za-z0-9]{28}", key):
@@ -126,8 +26,6 @@ class QBittorrent:
                     422, field="qb_api_key",
                 )
             self.headers["Authorization"] = "Bearer " + key
-        elif username or password:
-            self.http = _LoginHttp(_login_key(config), self.headers)
         elif "qb_api_key" in config:
             raise TransferError(
                 "CONFIG_REQUIRED", f"请在{settings_path('qb_api_key')}填写 qBittorrent WebUI 的 API Key",

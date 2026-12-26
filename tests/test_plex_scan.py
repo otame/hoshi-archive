@@ -49,7 +49,7 @@ def test_a_folder_plex_sees_under_the_same_path_is_scanned_alone():
     assert targets == [("1", "/data/TV Shows/星轨档案"), ("2", "/data/Movies/剧场版")]
 
 
-def test_tracked_shows_are_scanned_under_the_plex_tracking_folder():
+def test_the_tracking_folder_is_translated_to_the_path_plex_sees():
     targets = plex.scan_targets(
         config(tracking_root="/data/追番", plex_tracking_root="D:\\Anime\\追番"),
         ["/data/追番/星轨档案"],
@@ -57,6 +57,8 @@ def test_tracked_shows_are_scanned_under_the_plex_tracking_folder():
     )
     assert targets == [("3", "D:\\Anime\\追番\\星轨档案")]
 
+
+def test_tracked_shows_in_the_tv_library_use_the_plex_tracking_folder_too():
     targets = plex.scan_targets(
         config(plex_tracking_root="/media/tv"),
         ["/data/TV Shows/星轨档案"],
@@ -65,7 +67,7 @@ def test_tracked_shows_are_scanned_under_the_plex_tracking_folder():
     assert targets == [("1", "/media/tv/星轨档案")]
 
 
-def test_unseen_paths_or_many_folders_become_full_scans(monkeypatch):
+def test_a_path_plex_cannot_see_scans_every_section_of_that_kind():
     other_tv = {**TV, "key": "4", "locations": ["/elsewhere"]}
     targets = plex.scan_targets(
         config(),
@@ -75,11 +77,6 @@ def test_unseen_paths_or_many_folders_become_full_scans(monkeypatch):
     )
     # Never a movie section for an episode; no partial scan beside a full one.
     assert targets == [("1", None), ("4", None)]
-
-    monkeypatch.setattr(plex.scan, "_scan_max_paths", 2)
-    folders = [f"/data/TV Shows/作品{n}" for n in range(3)]
-    assert plex.scan_targets(config(), folders, [TV]) == [("1", None)]
-    assert len(plex.scan_targets(config(), folders[:2], [TV])) == 2
 
 
 def test_plex_on_another_machine_scans_the_folder_under_its_own_path():
@@ -148,6 +145,13 @@ def test_mounts_come_from_files_both_sides_can_see(tmp_path):
     assert plex.library_mounts(settings, works) == [("/Volumes/video", str(share))]
     # Plex 和本应用看到的路径一样时不需要对照。
     assert plex.library_mounts(settings, [show("31", str(episode))]) == []
+
+
+def test_many_folders_in_one_section_become_one_full_scan(monkeypatch):
+    monkeypatch.setattr(plex.scan, "_scan_max_paths", 2)
+    folders = [f"/data/TV Shows/作品{n}" for n in range(3)]
+    assert plex.scan_targets(config(), folders, [TV]) == [("1", None)]
+    assert len(plex.scan_targets(config(), folders[:2], [TV])) == 2
 
 
 @contextmanager
@@ -270,18 +274,27 @@ def test_publishing_asks_plex_to_scan_the_work_folder_then_reads_it_again(
 
         # Applying the same plan again publishes no new files and needs no second scan.
         library = client.app.state.library
-        passes = []
-        ask = library._ask_plex_to_scan
+        passes, requested, asked = [], [], threading.Event()
+        ask, request_scan = library._ask_plex_to_scan, plex.request_scan
 
         def spy(c, config, plan, result):
             passes.append(result)
-            return ask(c, config, plan, result)
+            try:
+                return ask(c, config, plan, result)
+            finally:
+                asked.set()
+
+        def requesting(*args, **kwargs):
+            requested.append(args)
+            return request_scan(*args, **kwargs)
 
         monkeypatch.setattr(library, "_ask_plex_to_scan", spy)
+        monkeypatch.setattr(plex, "request_scan", requesting)
         library.wake(cid)
-        wait(lambda: passes)
-        time.sleep(0.5)
+        # 等这一轮把「要不要请 Plex 扫描」走完再看：它没有提出请求，之后也就不会有扫描。
+        assert asked.wait(25)
         assert passes[0]["published"] and not passes[0]["written"]
+        assert requested == []
         assert len(state["refreshes"]) == 1
 
 
@@ -347,17 +360,34 @@ def test_turning_the_setting_off_leaves_plex_alone(tmp_path, monkeypatch):
             "/api/settings",
             json={"plex_url": base, "plex_token": state["auth"], "plex_scan": False},
         ).is_success
+        library, asked = client.app.state.library, threading.Event()
+        ask = library._ask_plex_to_scan
+
+        def spy(*args):
+            try:
+                return ask(*args)
+            finally:
+                asked.set()
+
+        monkeypatch.setattr(library, "_ask_plex_to_scan", spy)
         publish_one_episode(client)
-        time.sleep(0.5)
+        # 入库那一轮已经走到「请 Plex 扫描」这一步并且放弃了：没有排着的扫描，之后也不会有。
+        assert asked.wait(25)
+        assert not [key for key in plex.scan._scan_coordinators if key[0] == str(library.folder)]
         assert state["refreshes"] == []
 
 
 def test_burst_scan_requests_coalesce_followup_syncs(tmp_path, monkeypatch):
     """连续入库多次触发 request_scan 时合并为唯一一组跟进同步，不叠开多线程风暴。"""
-    monkeypatch.setattr(plex.scan, "_scan_debounce", 0.05)
-    monkeypatch.setattr(plex.scan, "_scan_followups", (0.12, 0.12))
+    from backend.clock import ManualClock
+
+    # 防抖和跟进同步按假时钟走：拨到哪一刻、该发生什么都由用例决定，机器再忙结果也一样。
+    # 从整数秒起步、按整数秒拨，到期时刻不会差在浮点尾数上。
+    clock = ManualClock(monotonic_start=float(int(time.monotonic())))
+    monkeypatch.setattr(plex.scan, "time", SimpleNamespace(monotonic=clock.monotonic))
+    monkeypatch.setattr(plex.scan, "_scan_debounce", 5.0)
+    monkeypatch.setattr(plex.scan, "_scan_followups", (30.0, 150.0))
     scans, syncs = [], []
-    first_scanned = threading.Event()
     cfg = {**config(), "plex_url": "http://burst.test:32400", "plex_token": "tok"}
     # 前面的用例入库后，后台线程可能到这时才扫描；只记这条用例自己发起的。
     monkeypatch.setattr(plex.scan, "known_mounts", lambda root, cfg: [])
@@ -374,14 +404,45 @@ def test_burst_scan_requests_coalesce_followup_syncs(tmp_path, monkeypatch):
     monkeypatch.setattr(plex.scan, "_scan_folders_detail", scan)
     monkeypatch.setattr(plex.scan, "request_sync", sync)
 
+    def later(seconds):
+        """拨快时钟并叫醒协调线程，等它把到期的事做完、重新睡下或收工。"""
+        # 线程在这把锁里算还要等多久、清掉信号；拨钟和叫醒也在锁里，它不会按旧时刻睡过去。
+        with plex.scan._scan_lock:
+            clock.advance(seconds)
+            coordinator.event.set()
+        wait(lambda: not coordinator.event.is_set() or not coordinator.running)
+
+    first, second = ("/data/TV Shows/ShowA",), ("/data/Movies/FilmB",)
+    plex.request_scan(tmp_path, cfg, list(first))
+    coordinator = next(
+        c for key, c in plex.scan._scan_coordinators.items() if key[0] == str(tmp_path)
+    )
+    later(4)
+    assert scans == []  # 防抖 5 秒还没到。
+    later(1)
+    assert scans == [first]
     # 第一次扫描完成后，在跟进同步尚未到期前再次入库，两次扫描共用一组跟进。
-    plex.request_scan(tmp_path, cfg, ["/data/TV Shows/ShowA"], lambda *_: first_scanned.set())
-    assert first_scanned.wait(5)
-    plex.request_scan(tmp_path, cfg, ["/data/Movies/FilmB"])
-    wait(lambda: len(scans) == 2, timeout=5)
-    wait(lambda: len(syncs) == 2, timeout=5)
-    time.sleep(0.2)
-    assert scans == [("/data/TV Shows/ShowA",), ("/data/Movies/FilmB",)]
+    later(10)
+    assert syncs == []
+    plex.request_scan(tmp_path, cfg, list(second))
+    later(4)
+    assert scans == [first]  # 第二次入库也要等满防抖。
+    later(1)
+    assert scans == [first, second] and syncs == []
+    # 第一次跟进仍按第一次扫描的时刻算（扫描后第 30 秒），一次读回两个媒体库。
+    later(14)
+    assert syncs == []
+    later(1)
+    assert syncs == [{"1", "2"}]
+    # 第二次跟进按最近一次扫描的时刻算：第一次跟进本该到期的时刻再过 150 秒。
+    later(164)
+    assert len(syncs) == 1
+    later(1)
+    assert len(syncs) == 2
+    # 两次跟进都做完，协调线程收工；再过多久也不会多出一次。
+    later(3600)
+    assert not coordinator.running
+    assert scans == [first, second]
     assert syncs == [{"1", "2"}, {"1", "2"}]
 
 

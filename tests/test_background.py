@@ -66,8 +66,7 @@ def services():
         service.close(timeout=2)
 
 
-@pytest.mark.filterwarnings('ignore::pytest.PytestUnhandledThreadExceptionWarning')
-def test_start_runs_one_named_daemon_thread_and_revives_a_dead_one(services):
+def test_start_is_idempotent_and_runs_one_named_daemon_thread(services):
     service = Scripted()
     services.append(service)
     assert service.health() == "disabled" and service.thread is None
@@ -82,20 +81,8 @@ def test_start_runs_one_named_daemon_thread_and_revives_a_dead_one(services):
     assert [t for t in threading.enumerate() if t not in before] == [first]
     assert service.health() == "running"
 
-    # SystemExit is not an Exception: it ends the thread like an unexpected crash would.
-    service = Scripted([SystemExit()], idle=600)
-    services.append(service)
-    service.start()
-    dead = service.thread
-    dead.join(WAIT)
-    assert service.health() == "stopped"
-    service.start()
-    assert service.thread is not dead and service.started == 2
-    assert eventually(lambda: service.steps >= 2)
-    assert service.health() == "running"
 
-
-def test_close_wakes_the_idle_wait_and_reports_a_stuck_thread(services):
+def test_close_wakes_the_idle_wait_and_start_after_close_does_nothing(services):
     service = Scripted(idle=600)
     services.append(service)
     service.start()
@@ -109,6 +96,8 @@ def test_close_wakes_the_idle_wait_and_reports_a_stuck_thread(services):
     service.start()
     assert service.thread is thread and service.started == 1
 
+
+def test_close_reports_a_thread_that_did_not_stop_in_time(services):
     release = threading.Event()
 
     class Stuck(Scripted):
@@ -180,21 +169,53 @@ def test_debug_level_keeps_the_full_traceback_and_it_is_redacted(services, caplo
     assert "SECRET" not in text
 
 
-def test_wake_can_be_ignored_in_backoff_or_kept_while_busy(services):
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_health_reports_a_dead_thread_and_start_revives_it(services):
+    # SystemExit is not an Exception: it ends the thread like an unexpected crash would.
+    service = Scripted([SystemExit()], idle=600)
+    services.append(service)
+    service.start()
+    dead = service.thread
+    dead.join(WAIT)
+    assert service.health() == "stopped"
+    service.start()
+    assert service.thread is not dead and service.started == 2
+    assert eventually(lambda: service.steps >= 2)
+    assert service.health() == "running"
+
+
+def test_backoff_can_ignore_wake_until_close(services):
     class Strict(Scripted):
         wake_interrupts_backoff = False
 
-    service = Strict([RuntimeError("x")], backoff=600)
+    class Watched(threading.Event):
+        """记下谁在这个信号上等过、等多久：线程睡在哪里看得见，不用等一会儿再猜。"""
+
+        def __init__(self):
+            super().__init__()
+            self.waits, self.entered = [], threading.Event()
+
+        def wait(self, timeout=None):
+            self.waits.append(timeout)
+            self.entered.set()
+            return super().wait(timeout)
+
+    service = Strict([RuntimeError("x")], backoff=600, wake=Watched())
+    service.stopped = Watched()
     services.append(service)
     service.start()
-    assert eventually(lambda: service.failures == 1)
+    # 退避睡在停止信号上，整整 600 秒；唤醒信号上没有人等，set 了也叫不醒它。
+    assert service.stopped.entered.wait(WAIT)
+    assert service.failures == 1
     service.wake_event.set()
-    time.sleep(0.2)
+    assert (service.stopped.waits, service.wake_event.waits) == ([600], [])
     assert service.steps == 1
     began = time.monotonic()
     assert service.close() is True
     assert time.monotonic() - began < WAIT
 
+
+def test_wake_received_while_busy_can_be_kept_for_the_next_idle_wait(services):
     class Busy(Scripted):
         clear_wake_before_step = False
 
@@ -335,7 +356,7 @@ def test_refused_login_is_held_for_all_workers_until_the_user_acts(tmp_path, mon
     def connect(config):
         attempts.append(1)
         if refused:
-            raise TransferError("AUTH_REQUIRED", "账号或密码无效", 502, field="qb_username")
+            raise TransferError("AUTH_REQUIRED", "API Key 无效", 502, field="qb_api_key")
         return qb
 
     qb.version = lambda: "v5.1.0"
@@ -343,7 +364,7 @@ def test_refused_login_is_held_for_all_workers_until_the_user_acts(tmp_path, mon
     app = create_app(tmp_path, "live", start_worker=False, clock=ManualClock())
     with TestClient(app) as client:
         lib = app.state.library
-        cfg = lib.configure({"qb_url": "http://localhost:18913", "qb_username": "u", "qb_password": "p"})
+        cfg = lib.configure({"qb_url": "http://localhost:18913", "qb_api_key": "qbt_" + "a" * 28})
         c = lib.create({"title": "Show", "kind": "tv", "provider": "tmdb", "source_id": "1"},
                        "aired", [{"key": "S01E01", "season": 1, "episode": 1}], {})
         service.submit(lib.folder, cfg, c, {"magnet": "magnet:?xt=urn:btih:" + "a" * 40})
@@ -351,7 +372,7 @@ def test_refused_login_is_held_for_all_workers_until_the_user_acts(tmp_path, mon
         service.submit(lib.folder, cfg, c, {"magnet": "magnet:?xt=urn:btih:" + "b" * 40})
 
         def tries():
-            """唤醒全部线程各跑一轮，返回实际登录了几次。"""
+            """唤醒全部线程各跑一轮，返回实际连了几次下载器。"""
             attempts.clear()
             lib.downloads.wake()
             lib.downloads.step()
@@ -366,13 +387,13 @@ def test_refused_login_is_held_for_all_workers_until_the_user_acts(tmp_path, mon
             assert tries() == 0
             lib.clock.advance(1)
         assert tries() == 1
-        # 用户保存设置后马上再试。密码还是错的，就从 1 分钟重新计时。
+        # 用户保存设置后马上再试。Key 还是被拒绝，就从 1 分钟重新计时。
         assert client.put("/api/settings", json={}).status_code == 200
         assert tries() == 1 and lib.downloads.sync._step() == 60
         # 点「重新检查」同样马上再试。
         assert client.post(f"/api/collections/{c['id']}/retry").status_code == 200
         assert tries() == 1 and lib.downloads.sync._step() == 60
-        # 用户在 qB 里改好密码。后台仍在等待，连接测试通过后才立即恢复。
+        # 用户在 qB 那边修好了。后台仍在等待，连接测试通过后才立即恢复。
         refused = False
         assert tries() == 0
         assert client.post("/api/settings/test", json={"service": "qb"}).json()["ok"]

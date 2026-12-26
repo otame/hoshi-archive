@@ -1,3 +1,4 @@
+import logging
 import os
 import time
 from contextlib import asynccontextmanager
@@ -19,6 +20,14 @@ from .library import Library
 from .schemas.base import ERRORS
 from .schemas.errors import SettingsError, http_error, settings_error, validation_error
 from .settings_ui import settings_metadata
+
+log = logging.getLogger(__name__)
+
+# 产品只有真实运行这一种模式：正常启动的服务（python -m backend.server、引导器、Docker、
+# 群晖套件）都用这个默认值，环境变量改不了它。离线回归用的虚构环境（mode="demo"：虚构条目、
+# 模拟下载和入库）只能由代码打开：scripts/e2e_server.py 显式传 mode="demo"，
+# tests/conftest.py 把这个默认值改成 "demo"。
+DEFAULT_MODE = "live"
 
 
 class Received:
@@ -73,14 +82,18 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     from .transfers.cloud_worker import CloudWorker
 
     published_bind = os.environ.get("ANIMEBD_BIND")
-    mode = mode or os.environ.get("ANIMEBD_MODE", "demo")
+    # 旧版本用 ANIMEBD_MODE 选演示或真实模式，老的 compose.yaml 还会把它默认成 demo。
+    leftover = os.environ.get("ANIMEBD_MODE", "").strip()
+    if mode is None and leftover.lower() not in ("", "live"):
+        log.warning(
+            "演示模式已移除，按正常模式运行：ANIMEBD_MODE=%s 不再起作用，可以从环境变量里删掉",
+            leftover,
+        )
+    mode = mode or DEFAULT_MODE
     if mode not in ("demo", "live"):
-        raise ValueError("ANIMEBD_MODE must be demo or live")
-    # The showcase and the fictional test records are different libraries: keep their state apart.
-    showcase = mode == "demo" and catalog.fixtures.pack() == "showcase"
-    state = Path(data_dir or os.environ.get("ANIMEBD_STATE", ".state")) / (
-        "showcase" if showcase else mode
-    )
+        raise ValueError("mode must be demo or live")
+    # 真实数据一直在 <状态目录>/live。旧版本留下的 demo、showcase 文件夹不读也不删。
+    state = Path(data_dir or os.environ.get("ANIMEBD_STATE", ".state")) / mode
     effective_clock = clock if clock is not None else (AdjustableClock() if mode == "demo" else None)
     library = Library(state, mode, clock=effective_clock)
     schedule = scheduler.RefreshSchedule(library, mode)
@@ -97,7 +110,11 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
 
     @asynccontextmanager
     async def lifespan(_app):
+        if gone := library.forget_retired_settings():
+            log.info("已从设置库里清掉不再使用的设置项：%s", "、".join(gone))
         if start_worker:
+            # 更新后的试运行期间先不动文件，见 Updater.hold_until_confirmed。
+            app.state.updater.hold_until_confirmed()
             library.start()
             schedule.start()
             rss_poller.start()

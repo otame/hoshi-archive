@@ -22,7 +22,7 @@ def test_simultaneous_first_connections_initialize_all_databases(tmp_path):
     stores = [
         (db_at, "years", 6),
         (media_database, "episode_mux", 8),
-        (transfer_database, "searches", 14),
+        (lambda root: transfer_database(root, "demo"), "searches", 14),
     ]
     for index in range(3):
         root = tmp_path / str(index)
@@ -82,12 +82,12 @@ def test_progress_and_review_do_not_wait_for_the_next_media_report(tmp_path):
         old = {"transfers": [{"id": tid, "status": "submitting", "verified_keys": ["S01E01"]}]}
         with lib.store.tx() as run:
             run("UPDATE collections SET report=? WHERE id=?", (json.dumps(old), cid))
-        with transfer_database(lib.folder) as conn:
+        with transfer_database(lib.folder, "demo") as conn:
             conn.execute("UPDATE transfers SET status='downloading',progress=0.5 WHERE id=?", (tid,))
         task, = client.get(url).json()["report"]["transfers"]
         assert (task["status"], task["progress"], task["verified_keys"]) == ("downloading", 0.5, ["S01E01"])
         issue = {"code": "CHECK_SEASON_PACK", "message": "请核对"}
-        with transfer_database(lib.folder) as conn:
+        with transfer_database(lib.folder, "demo") as conn:
             conn.execute(
                 "INSERT INTO transfer_reviews(collection,transfer_id,fingerprint,issue,specials) VALUES(?,?,?,?,0)",
                 (cid, tid, "fake", json.dumps(issue)),
@@ -95,7 +95,7 @@ def test_progress_and_review_do_not_wait_for_the_next_media_report(tmp_path):
         assert client.get(url).json()["report"]["transfers"][0]["status"] == "pack_review"
         assert client.get(url + "/transfers").json()["items"][0]["status"] == "pack_review"
         assert client.get("/api/collections").json()["items"][0]["download_progress"]["statuses"] == ["pack_review"]
-        with transfer_database(lib.folder) as conn:
+        with transfer_database(lib.folder, "demo") as conn:
             conn.execute("DELETE FROM links WHERE collection=?", (cid,))
         assert client.get(url).json()["report"]["transfers"] == []
         assert lib.collection(cid)["report"] == old
@@ -116,6 +116,8 @@ def test_order_diff_and_frozen_snapshots(tmp_path):
         assert c.get(p).json()["targets"] == before
         assert create(c, "810001", "tvdb", keys=["S01E03"])["id"] == col["id"]
 
+
+def test_overlap_is_scoped_to_work_order_and_library(tmp_path):
     with TestClient(create_app(tmp_path, start_worker=False)) as client:
         original = create(client, keys=["S01E01", "S01E02"])
         create(client, "810001", "tvdb", keys=["S01E03"])

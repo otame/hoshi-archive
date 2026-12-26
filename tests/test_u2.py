@@ -5,10 +5,11 @@ import pytest
 from backend.transfers import search, service, u2_auth
 from backend.transfers.store import db
 from backend.transfers.torrents import TransferError
+from backend.transfers.transport import Http
 from tests.test_public_sources import finish
 from tests.test_transfers import INFO, C, bencode
 
-CONFIG = {"mode": "live", "u2_mode": "direct"}
+CONFIG = {"mode": "live"}
 RESULT = """<table class="torrents"><tbody><tr>
   <td>BDRip</td><td><table class="torrentname"><tr><td>
    <a href="details.php?id=42&amp;key=secret-1">[U2-Rip] 星轨档案 BDRip</a>
@@ -83,7 +84,7 @@ def test_u2_search_and_fetch_private_torrent(tmp_path, connected, monkeypatch):
 
 
 @pytest.mark.integration
-def test_u2_saved_results_do_not_follow_account_or_mode_changes(tmp_path, connected, monkeypatch):
+def test_u2_saved_results_do_not_follow_account_changes(tmp_path, connected, monkeypatch):
     requests = []
 
     def get(connection, path, config, *, params):
@@ -93,9 +94,6 @@ def test_u2_saved_results_do_not_follow_account_or_mode_changes(tmp_path, connec
     monkeypatch.setattr(u2_auth, "get", get)
     result = find(tmp_path)
     body = {"release_id": result["items"][0]["id"]}
-    with pytest.raises(TransferError) as mode:
-        service.prepare(tmp_path, {**CONFIG, "u2_mode": "prowlarr"}, C, body)
-    assert mode.value.code == "CONFIG_CHANGED"
     connected["id"] = "b" * 32
     stale = finish(tmp_path, CONFIG, search.more(tmp_path, CONFIG, result["id"], "u2", C))
     assert stale["sources"][0]["status"] == "config_changed" and len(requests) == 1
@@ -105,3 +103,35 @@ def test_u2_saved_results_do_not_follow_account_or_mode_changes(tmp_path, connec
         service.prepare(tmp_path, CONFIG, C, body)
     assert account.value.code == "CONFIG_CHANGED"
     assert requests == ["/torrents.php", "/torrents.php"]
+
+
+@pytest.mark.integration
+def test_results_saved_by_the_removed_prowlarr_search_must_be_searched_again(
+    tmp_path, connected, monkeypatch
+):
+    requests = []
+
+    def get(connection, path, config, *, params):
+        requests.append(path)
+        return RESULT
+
+    monkeypatch.setattr(u2_auth, "get", get)
+    monkeypatch.setattr(Http, "_request", lambda *a, **kw: pytest.fail("向结果里保存的地址发了请求"))
+    result = find(tmp_path)
+    body = {"release_id": result["items"][0]["id"]}
+    # 升级前经 Prowlarr 搜到的结果，保存的下载地址指向索引器，不是 U2 的种子编号。
+    link = "http://prowlarr:9696/1/download?file=42"
+    with db(tmp_path, "live") as conn:
+        saved = conn.execute("SELECT items FROM results").fetchone()["items"]
+        assert f"u2:{connected['id']}:42" in saved
+        conn.execute("UPDATE results SET items=?", (saved.replace(f"u2:{connected['id']}:42", link),))
+    config = {**CONFIG, "prowlarr_url": "http://prowlarr:9696", "prowlarr_key": "old-key"}
+    # 下载和翻页都只提示重新搜索：不访问那个地址，也不把 U2 会话发给它。
+    with pytest.raises(TransferError) as old:
+        service.prepare(tmp_path, config, C, body)
+    assert (old.value.code, old.value.status) == ("CONFIG_CHANGED", 409)
+    assert "请重新搜索" in old.value.message
+    stale = finish(tmp_path, config, search.more(tmp_path, config, result["id"], "u2", C))
+    assert stale["sources"][0]["status"] == "config_changed"
+    assert "请重新搜索" in stale["sources"][0]["message"] and not stale["sources"][0]["has_more"]
+    assert requests == ["/torrents.php"]

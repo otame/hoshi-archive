@@ -14,7 +14,7 @@
 
 第 4 项的计时终点为首屏前五张卡中至少一张匹配作品的海报完成 `img.decode()` 并经过两次绘制回调。本机发布目录包含 315 张真实缩略图。对照 1963–2026 年有条目的 254 个日本 TV 季度，默认排序首五项均包含至少一张本地缩略图。
 
-可复核用例见[登录壁纸与目录](../tests/test_login_wallpapers_and_paths.py)、[目录和分页](../tests/test_wall.py)、[下载前搜索](../tests/test_work_search.py)、[公开片源](../tests/test_public_sources.py)和 [Chrome 端到端测试](../frontend/e2e)。
+可复核用例见[登录壁纸与目录](../../tests/test_login_wallpapers_and_paths.py)、[目录和分页](../../tests/test_wall.py)、[下载前搜索](../../tests/test_work_search.py)、[公开片源](../../tests/test_public_sources.py)和 [Chrome 端到端测试](../../frontend/e2e)。
 
 ## 容器部署后复核
 

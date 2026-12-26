@@ -221,7 +221,7 @@ def ack_events(root, mode, seq):
         conn.execute("DELETE FROM transfer_events WHERE seq<=?", (seq,))
 
 
-def db(data_dir, mode="demo"):
+def db(data_dir, mode):
     """下载库上的一次事务（见 backend.db.transaction）。"""
     folder = Path(data_dir)
     folder.mkdir(parents=True, exist_ok=True)

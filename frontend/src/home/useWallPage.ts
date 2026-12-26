@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { keepCache } from "../api/cache";
 import { api } from "../api/client";
 import { pollTimeout } from "../lib/polling";
 import type { SubjectFavorite, SubjectFavoriteState, WallPage } from "../api/types";
@@ -11,35 +12,38 @@ type Load = { path: string; data?: WallPage; error?: string };
 // at once and quietly replaced when the server answers.
 const FRESH_MS = 60_000;
 const KEEP_MS = 10 * 60_000;
-const pages = new Map<string, { data: WallPage; at: number }>();
-const requests = new Map<string, { gen: number; promise: Promise<WallPage> }>();
+// 记下的几页和正在路上的请求都在这一份里（规则见 api/cache.ts）。
+// Plex 库、收藏与对照、Bangumi 标记变了，或者换了海报语言，记下的几页都不对了。
+const pages = keepCache<WallPage>({
+  max: 48,
+  staleOn: [
+    "plex-library-changed",
+    "hoshi:tracking-changed",
+    "hoshi:bangumi-changed",
+    "hoshi:settings-changed",
+  ],
+  onStale: () => wallChanged(true),
+});
 const wallListeners = new Set<() => void>();
+// 记下的几页每作废或改写一次就加一：在那之前发出的请求，回来的结果不能再用。
 let cacheGen = 0;
 // The Plex snapshot the cached pages were drawn from. A newer one changes their badges.
 let plexSeen = 0;
 
 function cachedPage(path: string) {
-  const saved = pages.get(path);
-  if (saved && saved.at + KEEP_MS < Date.now()) {
-    pages.delete(path);
-    return undefined;
-  }
-  return saved;
+  return pages.peek(path, KEEP_MS);
 }
 
-function keepPage(path: string, data: WallPage) {
+// 这一页读回来要不要记下。
+function keepPage(data: WallPage) {
   const stamp = Number(data.plex?.updated || 0);
   if (stamp && stamp !== plexSeen) {
-    if (plexSeen) pages.clear();
+    if (plexSeen) pages.drop();
     plexSeen = stamp;
   }
   // A Plex read in progress does not make the page wrong: it shows the last complete
   // snapshot, and the page is replaced once a newer one arrives (see above).
-  if (data.status !== "ready" || data.syncing || data.plex?.state === "error") return;
-  pages.delete(path);
-  pages.set(path, { data, at: Date.now() });
-  if (pages.size > 48) pages.delete(pages.keys().next().value!);
-  return data;
+  return data.status === "ready" && !data.syncing && data.plex?.state !== "error";
 }
 
 // 邻季、翻页预读和正式打开共用请求。只用仍然有效的缓存结果预热图片。
@@ -48,31 +52,16 @@ export async function prefetchPage(path: string) {
   if (saved && saved.at + FRESH_MS > Date.now()) return saved.data;
   const gen = cacheGen;
   try {
-    const data = await fetchPage(path, gen);
-    if (gen !== cacheGen) return;
-    return keepPage(path, data);
+    const data = await pages.ask(path, { keep: keepPage });
+    if (gen === cacheGen && cachedPage(path)?.data === data) return data;
   } catch {
     // 预读失败不影响当前页，用户打开时照常请求。
   }
 }
 
-function clearWallCache(broadcast = false, saved?: SubjectFavoriteState) {
+// 记下的几页刚作废或改写过：在路上的请求不再算数，眼前的页面重读，其他标签页也知会一声。
+function wallChanged(broadcast: boolean) {
   cacheGen += 1;
-  // 收藏不会改变未按收藏筛选的页码和排序，直接更新书签即可。筛选页需重读总数并补齐空位。
-  if (saved) {
-    for (const [path, page] of pages) {
-      if (new URLSearchParams(path.split("?")[1]).get("favorite") !== "all") {
-        pages.delete(path);
-        continue;
-      }
-      const index = page.data.items.findIndex((card) => card.subject_id === saved.subject_id);
-      if (index < 0) continue;
-      const items = [...page.data.items];
-      items[index] = { ...items[index], favorited_at: saved.favorited_at };
-      page.data = { ...page.data, items };
-    }
-  } else pages.clear();
-  requests.clear();
   if (broadcast) {
     try {
       localStorage.setItem("hoshi:wall-cache-gen", String(Date.now()));
@@ -83,11 +72,21 @@ function clearWallCache(broadcast = false, saved?: SubjectFavoriteState) {
   wallListeners.forEach((fn) => fn());
 }
 
-window.addEventListener("plex-library-changed", () => clearWallCache(true));
-window.addEventListener("hoshi:tracking-changed", () => clearWallCache(true));
-window.addEventListener("hoshi:bangumi-changed", () => clearWallCache(true));
-// 换了海报语言，记下的几页海报都不对了。
-window.addEventListener("hoshi:settings-changed", () => clearWallCache(true));
+function clearWallCache(broadcast = false, saved?: SubjectFavoriteState) {
+  // 收藏不会改变未按收藏筛选的页码和排序，直接更新书签即可。筛选页需重读总数并补齐空位。
+  if (saved) {
+    pages.revise((page, path) => {
+      if (new URLSearchParams(path.split("?")[1]).get("favorite") !== "all") return undefined;
+      const index = page.items.findIndex((card) => card.subject_id === saved.subject_id);
+      if (index < 0) return page;
+      const items = [...page.items];
+      items[index] = { ...items[index], favorited_at: saved.favorited_at };
+      return { ...page, items };
+    });
+  } else pages.drop();
+  wallChanged(broadcast);
+}
+
 window.addEventListener("storage", (event) => {
   if (event.key === "hoshi:wall-cache-gen") clearWallCache(false);
 });
@@ -100,19 +99,6 @@ export async function setWallFavorite(id: number, favorite: boolean) {
   const body: SubjectFavorite = { favorite };
   const saved = await api<SubjectFavoriteState>(`/discovery/${id}/favorite`, "PUT", body);
   clearWallCache(true, saved);
-}
-
-function fetchPage(path: string, gen: number) {
-  const pending = requests.get(path);
-  if (pending && pending.gen === gen) return pending.promise;
-  const entry = {
-    gen,
-    promise: api<WallPage>(path).finally(() => {
-      if (requests.get(path)?.gen === gen) requests.delete(path);
-    }),
-  };
-  requests.set(path, entry);
-  return entry.promise;
 }
 
 export function useWallPage(path: string) {
@@ -150,12 +136,15 @@ export function useWallPage(path: string) {
     async function read(force = false) {
       const gen = cacheGen;
       try {
-        const data = await fetchPage(path + (force ? "&refresh=true" : ""), gen);
+        // 强制刷新另问一遍、不接已经在路上的请求；记还是记在这一页自己的地址下。
+        const data = await pages.ask(path, {
+          keep: keepPage,
+          ...(force ? { fresh: true, read: () => api<WallPage>(path + "&refresh=true") } : {}),
+        });
         if (gen !== cacheGen) {
           if (alive) read(false);
           return;
         }
-        keepPage(path, data);
         if (!alive) return;
         choose({ path, data });
         if (data.syncing || data.status === "syncing" || data.plex?.syncing)
@@ -178,8 +167,7 @@ export function useWallPage(path: string) {
     result: view.path === path ? view : { path, data: cachedPage(path)?.data },
     retry: () => {
       cacheGen += 1;
-      pages.clear();
-      requests.clear();
+      pages.drop();
       forceNext.current = true;
       retry((n) => n + 1);
     },

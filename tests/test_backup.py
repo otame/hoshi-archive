@@ -1,6 +1,5 @@
 """python -m backend.backup：运行中的一致快照、完整性检查、manifest 与拒绝写入的情形。"""
 
-import base64
 import hashlib
 import json
 import os
@@ -68,7 +67,7 @@ def _make_state(state):
         with operations_db(folder) as conn:
             conn.execute("INSERT INTO subtitles VALUES ('c1', 's1', '{}')")
     demo = state / "demo"
-    artwork.save_upload(demo, base64.b64encode(PNG).decode())
+    artwork.save_upload(demo, PNG)
     (demo / "artwork" / "half.png.part").write_bytes(b"partial")
     imported = import_subtitles(demo, {"id": "c1"}, "ep01.chs.srt", SRT)["items"]
     assert len(imported) == 1
@@ -247,7 +246,7 @@ def test_restoring_a_backup_gives_the_same_library(state, tmp_path):
 
 
 @pytest.mark.integration
-def test_backup_refuses_unsuitable_targets_and_an_empty_state(state, tmp_path):
+def test_backup_refuses_a_folder_that_is_not_empty(state, tmp_path):
     dest = tmp_path / "used"
     dest.mkdir()
     (dest / "keep.txt").write_text("mine")
@@ -262,17 +261,22 @@ def test_backup_refuses_unsuitable_targets_and_an_empty_state(state, tmp_path):
         backup.main([str(target), "--state", str(state)])
     assert exc.value.code == f"目标不是文件夹：{target}"
 
+
+@pytest.mark.integration
+def test_backup_refuses_to_write_inside_a_mode_folder(state):
     for dest in (state / "demo" / "backups", state / "live"):
         with pytest.raises(SystemExit) as exc:
             backup.main([str(dest), "--state", str(state)])
         assert exc.value.code == f"备份不能放在数据文件夹里：{dest}"
     assert not (state / "demo" / "backups").exists()
 
-    empty = tmp_path / "empty"
-    (empty / "demo").mkdir(parents=True)
+
+@pytest.mark.integration
+def test_backup_refuses_when_there_is_no_database(tmp_path):
+    (tmp_path / "state" / "demo").mkdir(parents=True)
     with pytest.raises(SystemExit) as exc:
-        backup.main([str(tmp_path / "out"), "--state", str(empty)])
-    assert exc.value.code == f"没有找到数据库：{empty}"
+        backup.main([str(tmp_path / "out"), "--state", str(tmp_path / "state")])
+    assert exc.value.code == f"没有找到数据库：{tmp_path / 'state'}"
     assert not (tmp_path / "out").exists()
 
 
@@ -394,7 +398,7 @@ def test_drop_root_switches_to_the_account_that_owns_the_mode_folders(tmp_path, 
     assert identity.calls == [("groups", []), ("gid", 100), ("uid", 1026)]
 
 
-def test_drop_root_keeps_the_identity_when_there_is_nothing_to_switch_to(tmp_path, monkeypatch):
+def test_drop_root_stays_root_when_the_app_itself_runs_as_root(tmp_path, monkeypatch):
     # PUID=0 时入口脚本不改所有者：状态文件夹可能归宿主机用户，里面的数据归 root。
     state = _state(tmp_path, "demo")
     identity = _Identity(monkeypatch, euid=0)
@@ -402,8 +406,10 @@ def test_drop_root_keeps_the_identity_when_there_is_nothing_to_switch_to(tmp_pat
     assert backup.drop_root(state) is None
     assert identity.calls == []
 
+
+def test_drop_root_does_nothing_when_not_root_or_nothing_to_back_up(tmp_path, monkeypatch):
     identity = _Identity(monkeypatch, euid=1000)
-    assert backup.drop_root(state) is None
+    assert backup.drop_root(_state(tmp_path, "demo")) is None
     identity = _Identity(monkeypatch, euid=0)
     assert backup.drop_root(tmp_path / "missing") is None
     assert identity.calls == []

@@ -9,7 +9,6 @@ from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
-from ..catalog import fixtures
 from ..settings_ui import settings_path
 from .sources import make_item
 from .torrents import TransferError
@@ -27,18 +26,9 @@ Dialogue: 0,0:00:02.00,0:00:03.90,Default,,0,0,0,,{last}
 
 
 def _numbers(collection, season):
-    """Episodes a demo pack carries: the chosen season's own for the scraped showcase,
-    the fixed dozen the fictional test records are built around otherwise."""
-    if fixtures.pack() != "showcase":
-        return list(range(1, 13)), [12, 13]
-    chosen = sorted(
-        {
-            int(t["episode"])
-            for t in collection.get("targets") or []
-            if t.get("season") == season and t.get("episode")
-        }
-    ) or list(range(1, 13))
-    return chosen, chosen[-2:]
+    """Episodes a simulated pack carries: the dozen the fictional records are built around,
+    and the pair a later archive volume adds."""
+    return list(range(1, 13)), [12, 13]
 
 
 def _span(numbers):
@@ -80,8 +70,8 @@ def search(collection, source, query, page):
         return [], False
     if source == "u2":
         raise TransferError(
-            "CONFIG_REQUIRED", f"演示环境未连接 U2，真实连接可以在{settings_path('u2_indexer')}配置",
-            field="u2_indexer",
+            "CONFIG_REQUIRED", f"演示环境未连接 U2，真实连接可以在{settings_path('u2_session')}配置",
+            field="u2_session",
         )
     season = next(
         (

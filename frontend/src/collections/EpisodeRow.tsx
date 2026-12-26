@@ -329,7 +329,7 @@ function EpisodeDetail({
   );
 }
 
-/** H18：更换容器或手动换片后按集重新关联新成品，先核对差异并单独确认画面字幕。 */
+/** 更换容器或手动换片后按集重新关联新成品，先核对差异并单独确认画面字幕。 */
 function EpisodeRelink({
   collection,
   episodeKey,

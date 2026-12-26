@@ -31,6 +31,9 @@ from .plex_matches import (
 from .scopes import allowed_keys, episode_keys, excluded_keys, locate_season, target_groups
 
 _release = "https://github.com/open-ani/bangumi-tmdb/releases"
+# The test suite turns this off: the id table is a download from GitHub, started in the
+# background the first time a work is matched, and nothing may go out behind a test's back.
+BACKGROUND = True
 _import_lock = threading.Lock()
 _refreshing = set()
 _attempts = {}
@@ -72,6 +75,8 @@ def import_release(root, manifest, read_asset):
 
 
 def _update_background(root, config=None):
+    if not BACKGROUND:
+        return
     with db_at(root) as con:
         row = con.execute("SELECT * FROM mapping_version WHERE id=1").fetchone()
     if row and time.time() - row["refreshed"] < 86400:
@@ -378,7 +383,7 @@ def _source_signature(con, config, subject):
 
 
 def work_episode_renumbering(root, config, provider, kind, source_id, episodes) -> list[dict]:
-    """H58：读取本地 Plex 缓存快照，列出该作品在 Plex 与当前元数据源之间改过号的单集。"""
+    """读取本地 Plex 缓存快照，列出该作品在 Plex 与当前元数据源之间改过号的单集。"""
     if kind != "tv" or provider not in ("tmdb", "tvdb") or not config.get("plex_url"):
         return []
     try:
@@ -442,7 +447,7 @@ def _standalone_plex_files(root, config, provider: str, work: dict, episodes: li
 def _cross_entry_compare(
     root, config, subj: dict, provider: str, order: str, standalone_work: dict, main_s00_eps: list[dict]
 ) -> dict:
-    """H57：比对独立短剧与主系列特别篇的标题、日期及 Plex 已有文件，不改动原有归类。"""
+    """比对独立短剧与主系列特别篇的标题、日期及 Plex 已有文件，不改动原有归类。"""
     try:
         standalone_eps = [
             e
@@ -559,7 +564,7 @@ def _plex_by_id_index(root, config):
 def _annotate_renumbering_on_item(
     root, config, provider: str, order: str, item: dict, *, plex_by_id=None
 ):
-    """H58：为候选条目附上 Plex 集号与当前元数据源集号的改号对照，发现旧号被新内容占用时标为待核对。"""
+    """为候选条目附上 Plex 集号与当前元数据源集号的改号对照，发现旧号被新内容占用时标为待核对。"""
     work = item.get("work") or {}
     if work.get("kind") != "tv" or provider not in ("tmdb", "tvdb") or not config.get("plex_url"):
         return
@@ -742,7 +747,7 @@ def choices(
                 continue
             if _filter_candidate(item, rows, provider, order):
                 candidates.append(item)
-        # H57：主系列特别篇映射同时检查 Plex 中是否存在同名独立短剧，保留原有归类并列展示。
+        # 主系列特别篇映射同时检查 Plex 中是否存在同名独立短剧，保留原有归类并列展示。
         special_targets = [
             t
             for t in payload["targets"]

@@ -4,7 +4,6 @@
 
 .hoshi-login {
   --wall-veil: var(--bg);
-  --wall-opacity: 0.42;
   --login-ink: var(--ink);
   --login-muted: light-dark(var(--muted), rgba(228, 226, 218, 0.6));
   --login-field: light-dark(rgba(255, 255, 255, 0.86), rgba(255, 255, 255, 0.08));
@@ -24,14 +23,6 @@
   overflow: hidden;
   color: var(--login-ink);
   background: var(--wall-veil);
-}
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) .hoshi-login {
-    --wall-opacity: 0.5;
-  }
-}
-:root[data-theme="light"] .hoshi-login {
-  --wall-opacity: 0.5;
 }
 
 /* ---- 海报墙 ---- */
@@ -66,7 +57,6 @@
   gap: 18px;
   transform: rotate(-8deg);
   opacity: 0;
-  filter: saturate(0.85);
   transition: opacity 1.2s ease;
 }
 .hoshi-wall.is-ready .hoshi-wall-tilt {
@@ -78,10 +68,8 @@
   gap: 18px;
   flex: none;
   width: clamp(120px, 12vw, 188px);
-  animation: hoshi-wall-drift 100s linear infinite;
 }
 .hoshi-wall-column:nth-child(even) {
-  animation-direction: reverse;
   margin-top: -120px;
 }
 .hoshi-wall-column img {
@@ -109,16 +97,8 @@
 @keyframes hoshi-login-in {
   from { opacity: 0; transform: translateY(8px); }
 }
-.hoshi-login-mark {
-  width: 64px;
-  height: 64px;
-  border-radius: 15px;
-  box-shadow: 0 12px 32px -8px rgba(0, 113, 227, 0.55);
-}
 .hoshi-login-panel h1 {
-  margin: 18px 0 28px;
   font: 700 34px/1.15 -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Noto Sans SC", sans-serif;
-  letter-spacing: -0.022em;
   color: var(--login-ink);
 }
 .hoshi-login-panel form {

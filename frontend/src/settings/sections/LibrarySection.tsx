@@ -124,7 +124,7 @@ export function LibrarySection({ form }: { form: Form }) {
           <ul>
             <li>RSS 追番订阅的单集下载完成后整理到追番目录；已有片单的季度沿用原来的目录。</li>
             <li>入库并校验后，片库会移除自己管理且无需保种的下载任务，删除对应的源文件。共用同一发行包的片单全部入库后再清理。</li>
-            <li>U2 默认持续保种。可在<Jump to="download" panel="prowlarr">下载与字幕</Jump>设置新任务的保种方式。</li>
+            <li>U2 默认持续保种。可在<Jump to="download" panel="u2">下载与字幕</Jump>设置新任务的保种方式。</li>
             <li>包内的扫图、OST 和说明文件会一起删除。</li>
             <li>字体先收集到字体目录，相同的字体只存一份。</li>
             <li>有无法识别用途的文件时，整包保留不删。</li>

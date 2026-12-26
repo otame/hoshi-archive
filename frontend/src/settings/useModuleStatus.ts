@@ -29,7 +29,7 @@ function useDrive(live: boolean, endpoint: string) {
   return { ...status, refresh };
 }
 
-/** 各模块的状态：侧栏异常标记和各分区共用，切换分区不重读。live 为 false（演示模式）时不读 OpenList。 */
+/** 各模块的状态：侧栏异常标记和各分区共用，切换分区不重读。live 为 false（离线测试环境）时不读 OpenList。 */
 export function useModuleStatus(live: boolean) {
   const [plexTick, setPlexTick] = useState(0);
   const [plexRevision, setPlexRevision] = useState(0);

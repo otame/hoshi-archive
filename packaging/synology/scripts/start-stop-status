@@ -46,7 +46,6 @@ start() {
     export PATH="$(dirname "${FFPROBE}"):/usr/local/bin:/usr/bin:/bin"
     export PYTHONPATH="${TARGET}/app:${TARGET}/vendor"
     export PYTHONUNBUFFERED=1 PYTHONPYCACHEPREFIX="${VAR}/pycache"
-    export ANIMEBD_MODE="live"
     export ANIMEBD_STATE="${VAR}/state"
     export ANIMEBD_MEDIA_DIR="${VAR}/media"
     export ANIMEBD_BIND="0.0.0.0" ANIMEBD_LISTEN_HOST="0.0.0.0" ANIMEBD_LISTEN_PORT="${PORT}"

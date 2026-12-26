@@ -77,9 +77,7 @@ def test_a_later_volume_that_is_a_link_is_refused(tmp_path):
         subtitles.unpack(volumes[0].name, volumes[0], subtitles.SIDECARS)
 
 
-def test_a_set_reads_only_the_chosen_members_and_refuses_damage_or_oversize(
-    tmp_path, monkeypatch
-):
+def test_only_the_chosen_members_of_a_set_are_read(tmp_path):
     # Skipped members split across volumes must not shift the members after them.
     members = {f"{n:02d}.srt": srt(f"第{n}话。" * n) for n in range(1, 7)}
     volumes = rar5_set(tmp_path / "Subs", members, volume_size=33)
@@ -87,6 +85,8 @@ def test_a_set_reads_only_the_chosen_members_and_refuses_damage_or_oversize(
         found = rar.read(volumes[0], names, 1 << 20, 1 << 20, volumes=True)
         assert found == [(n, members[n]) for n in names]
 
+
+def test_a_corrupt_set_and_size_limits_are_refused(tmp_path, monkeypatch):
     members = {"01.srt": SC, "02.srt": TC}
     broken = rar5_set(tmp_path / "broken", members, volume_size=30, corrupt="02.srt")
     with pytest.raises(MediaError) as error:

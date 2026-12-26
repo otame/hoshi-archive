@@ -47,7 +47,7 @@
 |---|---|---|
 | L1 | 未验证 | 未取得可用于验收的 TMDB/TVDB 授权组合。两库离线协议测试及关于页署名已检查。真实剧/电影与 TVDB DVD 对照仍待授权环境。 |
 | L2 | 部分通过 | 2026-11-19，开发联调用正式适配器搜索 BDRip，动漫花园返回 500 项，抽查公开详情 731231 的 enclosure 为 magnet。Nyaa 同词返回 AUTH_REQUIRED（适配器归并 HTTP 401/403），未取得真实候选。U2 未配置会员索引器。Nyaa 和 U2 的本地协议测试另见 A04–A06。[动漫花园样本详情](http://share.dmhy.org/topics/view/731231_amp_VCB-Studio_Tsue_to_Tsurugi_no_Wistoria_10-bit_1080p_HEVC_BDRip_S1_Reseed_V2_Fin.html) |
-| L3 | 通过 | 实测官方 qBittorrent 5.3.0 的两个隔离 profile。在回环环境传输自制种子及上述 831 字节 MKV，跨卷自动复制后，原下载和目标散列均与本页开头一致。qB 强制校验后为 1/1，可继续做种。另由验收单独验证跨卷设备号、非硬链接和散列。可复现脚本为 [verify_l3.py](../scripts/verify_l3.py)。 |
+| L3 | 通过 | 实测官方 qBittorrent 5.3.0 的两个隔离 profile。在回环环境传输自制种子及上述 831 字节 MKV，跨卷自动复制后，原下载和目标散列均与本页开头一致。qB 强制校验后为 1/1，可继续做种。另由验收单独验证跨卷设备号、非硬链接和散列。可复现脚本为 [verify_l3.py](../../scripts/verify_l3.py)。 |
 | L4 | 部分通过 | 独立读取 VCB 公开字幕版面，返回 129184 字节，找到 42 条主题链接。以下真实主题返回三个公开附件。首个附件初测因动态签名轮换未能匹配，修复后通过同一路径解析出 48 份 ASS，无读取错误，含 EP01/02 的简繁版本，所有文件均保留原帖出处。未取得 OpenSubtitles 的真实账号与匹配正片，真实计费下载及播放同步仍待核实。[VCB《朱音落语》字幕帖](https://bbs.acgrip.com/thread-14218-1-1.html) |
 | L5 | 未验证 | 验收环境缺少可扫描的 Plex Movie/Plex TV Series 测试库与获准样本。已查验文件树，实际入库后的 Plex 匹配、集序显示、字幕选择及播放抽查仍待执行。 |
 | L6 | 部分通过 | 验收时独立读取 Bangumi v0 的 1970 全年两页（50＋27）。当前支持类型经筛选去重后 44 项，4 月 6 项。10404《明日之丈》为 TV，首播 1970-04-01，8.1 分、978 人评分，海报 HTTP 200、image/jpeg。真实 TMDB/TVDB 双库和两个实际分割放送范围尚未取得授权验证。[Bangumi 条目](https://bgm.tv/subject/10404) |
@@ -68,4 +68,4 @@ Set-Location frontend
 npm run test:e2e
 ```
 
-本机开发运行时另用 `node node_modules/@playwright/test/cli.js test` 执行同一前端测试入口，三条 Chrome E2E 在 11.7 秒内通过。独立验收用例见 [应用、协议与文件系统](../tests/test_acceptance.py) 及 [浏览器审计](../tests/test_acceptance_browser.py)。
+本机开发运行时另用 `node node_modules/@playwright/test/cli.js test` 执行同一前端测试入口，三条 Chrome E2E 在 11.7 秒内通过。独立验收用例见 [应用、协议与文件系统](../../tests/test_acceptance.py) 及 [浏览器审计](../../tests/test_acceptance_browser.py)。

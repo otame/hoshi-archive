@@ -1,4 +1,4 @@
-"""片源版本特征与发行清单只读比对（H48）。
+"""片源版本特征与发行清单只读比对。
 
 将每集的四类证据完全分开展示：
 1. 文件名标注（filename_tags）：仅从文件名解析出的片源（WEB/BD）、音轨与字幕标记；
@@ -331,10 +331,10 @@ def compare_collection(
     episode_offset: int | None = None,
     release_title: str | None = None,
 ) -> dict:
-    """对片单执行 H48 只读版本特征与发行清单核对。绝不修改、覆盖或删除任何文件。"""
+    """对片单执行只读的版本特征与发行清单核对。绝不修改、覆盖或删除任何文件。"""
     c = library.collection(cid)
     config = library._config_for(c)
-    mode = config.get("mode", "demo")
+    mode = config.get("mode", "live")
     history, current_dests = _load_ledger_history(library.folder, cid)
     stored_transfers = _load_transfer_manifests(library.folder, mode, cid)
     transfer_titles = {t["transfer_id"]: t["title"] for t in stored_transfers}

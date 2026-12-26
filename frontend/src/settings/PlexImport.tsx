@@ -18,7 +18,7 @@ import type {
 
 // 把 Plex 里早就有的作品收进片库：每一季（含 S00 特别篇）或一部电影建一张片单，
 // 支持按作品分页、优先返回带更新时间的最近快照、刷新时单列进度与各阶段耗时，
-// 以及错季改号预览（H43）和特别篇视频/字幕分开改名配对与整组撤销（H44）。
+// 以及错季改号预览和特别篇视频/字幕分开改名配对与整组撤销。
 
 const TIER_LABELS: Record<string, string> = { bd: "BD", dvd: "DVD", web: "WEB", mixed: "BD+WEB" };
 
@@ -44,7 +44,7 @@ function fmtUpdated(ts: number | undefined): string {
   });
 }
 
-/** H43：错季改号预览与确认面板。 */
+/** 错季改号预览与确认面板。 */
 function SeasonRemapPanel({
   unit,
   onApplied,
@@ -196,7 +196,7 @@ function SeasonRemapPanel({
   );
 }
 
-/** H44：特别篇/剧集视频与字幕分开改名及重新配对，支持双时间轴预览与整组撤销。 */
+/** 特别篇/剧集视频与字幕分开改名及重新配对，支持双时间轴预览与整组撤销。 */
 function PairingPanel({
   unit,
   onChanged,
@@ -452,7 +452,7 @@ const scanStages: Record<string, string> = {
   videos: "正在读取附加视频的片长、音轨和字幕",
 };
 
-/** H69/H70：扫描剧集或电影 Other 目录中的独立电影/独立剧集，支持预览、移动与一键撤销。 */
+/** 扫描剧集或电影 Other 目录中的独立电影/独立剧集，支持预览、移动与一键撤销。 */
 function OtherExtractPanel({
   unit,
   onChanged,

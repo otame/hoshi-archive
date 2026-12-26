@@ -12,6 +12,7 @@ from .core import (
     VIDEO_SUFFIXES,
     MediaError,
     folded_path,
+    rename_new,
     same_stamp,
     stamp,
     stamp_tokens,
@@ -466,42 +467,6 @@ def _checked(root, origin, target, signature, *, resume):
         _conflict(target, "两个位置不是同一文件")
 
 
-def _new_name(origin, target):
-    try:
-        os.link(origin, target)
-        return
-    except OSError as exc:
-        if exc.errno not in (errno.EPERM, errno.EACCES, errno.EOPNOTSUPP, errno.ENOSYS):
-            raise
-        if os.name == "nt":
-            os.rename(origin, target)  # Windows rename fails if target exists.
-            return
-        import ctypes
-
-        libc = ctypes.CDLL(None, use_errno=True)
-        if hasattr(libc, "renameat2"):
-            rc = libc.renameat2(
-                -100, os.fsencode(origin), -100, os.fsencode(target), 1
-            )  # Linux RENAME_NOREPLACE
-        elif hasattr(libc, "renamex_np"):
-            rc = libc.renamex_np(
-                os.fsencode(origin), os.fsencode(target), 4
-            )  # Darwin RENAME_EXCL
-        else:
-            raise
-        if rc:
-            err = ctypes.get_errno()
-            if err in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
-                # Fallback for filesystems without hard links or renameat2 (e.g. SMB/exFAT).
-                if target.exists() or target.is_symlink():
-                    raise FileExistsError(
-                        errno.EEXIST, os.strerror(errno.EEXIST), str(target)
-                    ) from exc
-                os.rename(origin, target)
-                return
-            raise OSError(err, os.strerror(err), str(target)) from exc
-
-
 def _relocate_proofs(db, mapping):
     if not mapping:
         return
@@ -559,7 +524,7 @@ def _move(db, root, rows, *, reverse):
         if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             _checked(root, origin, target, sig, resume=True)
-            _new_name(origin, target)
+            rename_new(origin, target, keep=True)
     relocated = {}
     for origin, target, sig in moves:
         _checked(root, origin, target, sig, resume=True)
