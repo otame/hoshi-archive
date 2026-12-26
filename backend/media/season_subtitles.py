@@ -156,7 +156,7 @@ def match_season(collection, archive_name, context, items, allowed):
     season_hint = _seasons((post + " " + archive_name).replace("_", " "))
     if season_hint and season_hint != {season}:
         return
-    # H72：整包年份与目标首播年明显冲突，或包内未标季的正篇总集数明显超过当前季时，
+    # 整包年份与目标首播年明显冲突，或包内未标季的正篇总集数明显超过当前季时，
     # 不自动标记 season_matched（防止 2019 重制版 18 集误自动匹配给 2000 年 12 集老版）。
     from ..release_titles import year_conflict_detail
 

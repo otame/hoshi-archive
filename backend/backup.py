@@ -2,9 +2,10 @@
 
     python -m backend.backup <目标文件夹> [--state <状态文件夹>]
 
-状态文件夹默认取 ANIMEBD_STATE，没有设置时为 .state（容器里是 /state）。其中每个模式
-文件夹（showcase、demo、live，见 backend/app.py 的 create_app）都会备份到
-<目标文件夹>/<模式>/ 下，保持原来的相对路径，最后写入 manifest.json。
+状态文件夹默认取 ANIMEBD_STATE，没有设置时为 .state（容器里是 /state）。应用的数据在其中的
+live 文件夹（见 backend/app.py 的 create_app），备份到 <目标文件夹>/live/ 下，保持原来的
+相对路径，最后写入 manifest.json。下文把它叫作模式文件夹：离线测试环境的数据在同级的 demo
+文件夹里，存在时一并备份；更早版本留下的 showcase 文件夹不备份。
 
 数据库用 SQLite 的在线备份 API 复制：以只读方式打开原库，一次性复制所有页面，得到的是
 某一时刻已提交内容的一致快照，WAL 中尚未合并的内容也包括在内，应用不用停。每个副本随后
@@ -15,14 +16,14 @@
 
 * artwork/：网页上传的 Logo 和横幅图，catalog.sqlite3 里的封面设置引用它们。
 * media/subtitles/：字幕池文件，media/operations.sqlite3 里的字幕记录引用它们。
-* tracking-demo-state.json：演示模式模拟 RSS 更新的进度。
+* tracking-demo-state.json：离线测试环境模拟 RSS 更新的进度。
 
 不备份：
 
 * 百度网盘连接 baidu-connection/openlist.json 和 115 连接 openlist.json。恢复后在「设置 → 下载与字幕 → 115 云下载 · OpenList」中重新配置。
 * U2 直连会话 u2-session.json。恢复后在「设置 → 下载与字幕 → U2 分享园」中重新登录。
-* 媒体库和下载目录。正式模式的媒体在 ANIMEBD_MEDIA_DIR（容器里是 /data），演示模式
-  状态文件夹里的 Movies、TV Shows、downloads 是程序生成的演示文件。媒体请另行备份。
+* 媒体库和下载目录。媒体在 ANIMEBD_MEDIA_DIR（容器里是 /data），请另行备份；离线测试
+  环境状态文件夹里的 Movies、TV Shows、downloads 是程序生成的样例文件。
 * TLS 证书。它们不在模式文件夹里（宿主机上的 ./tls 或只读挂载的 /state/tls），
   内网 CA 的私钥请另行妥善保存。
 * 可以重建的缓存：登录页壁纸由目录数据现算；目录元数据缓存在 catalog.sqlite3 里，
@@ -66,7 +67,7 @@ from .selfupdate.layout import active_version
 # 与 backend/app.py 中 FastAPI(version=...) 一致（测试会核对）。
 APP_VERSION = __version__
 MANIFEST = "manifest.json"
-MODES = ("showcase", "demo", "live")
+MODES = ("demo", "live")
 # 除数据库外恢复所需的文件和文件夹（相对模式文件夹）。文件夹对应文件池的命名规则，只复制
 # 符合规则的文件；写入时用的临时文件（tmp*、*.part）不符合，不会复制。
 EXTRA_FILES = {
@@ -205,7 +206,7 @@ def _discard(dest, created):
 def drop_root(state):
     """以 root 运行时切换到应用的运行账户，返回切换到的 (uid, gid)；没有切换时返回 None。
 
-    应用的运行账户由模式文件夹（showcase、demo、live）的所有者判断：应用自己建这些文件夹，
+    应用的运行账户由模式文件夹（live，以及测试环境的 demo）的所有者判断：应用自己建这些文件夹，
     容器以非 root 运行时入口脚本还会把整个状态卷交给 PUID:PGID。只看状态文件夹本身不可靠：
     它可能是用户在宿主机上建的、root 建的符号链接，或者 root 所有但对应用的组可写。
 

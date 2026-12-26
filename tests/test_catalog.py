@@ -9,6 +9,7 @@ from urllib.request import Request
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from http_fixtures import FakeConnection, FakeResponse
 
 from backend.catalog import common, discovery, matching, metadata, router, spotlight
 from backend.catalog.common import CatalogError, db_at
@@ -81,7 +82,7 @@ def test_download_season_suggestion_is_separate_from_verified_scope(client):
     assert split["suggested_season"] is None
 
 
-def test_download_season_suggestion_rules():
+def test_download_season_ignores_specials_and_future_fallback():
     today = date(2025, 4, 1)
     rows = [
         {"season": 0, "date": "2025-04-01"},
@@ -101,6 +102,8 @@ def test_download_season_suggestion_rules():
         }
     assert suggest({"title": "Part 1"}, rows, today)["season"] == 2
 
+
+def test_download_season_ties_and_missing_dates():
     today = date(2025, 4, 1)
     rows = [{"season": s, "date": "2024-04-01"} for s in (1, 1, 2)]
     card = {"date": "2024-04-01", "episode_count": 2}
@@ -409,7 +412,7 @@ def test_wall_title_fallback_respects_work_and_order_of_rejection(client, tmp_pa
     work = dict(provider="tmdb", kind="tv", source_id="900003", title=card["title"], year=2025)
     item = lib.create(work, "aired", [{"key": "S01E01", "season": 1, "episode": 1}], {})
     plex_work = dict(kind="tv", titles=[card["title"]], year="2025", ids=["tmdb:900003"], seasons={"1": [1]})
-    monkeypatch.setattr(plex, "snapshot", lambda *a, **kw: ({"state": "ready"}, [plex_work]))
+    monkeypatch.setattr(plex, "snapshot", lambda *a, **kw: ({"state": "ready", "message": ""}, [plex_work]))
     path = "/api/discovery/3201/matches"
     rejection = dict(provider="tvdb", kind="tv", source_id="810013", order="dvd", keys=[], action="reject")
     assert client.put(path, json=rejection).is_success
@@ -564,6 +567,21 @@ def test_one_collection_marks_every_season_tmdb_merged_into_it(tmp_path, monkeyp
     monkeypatch.setattr(metadata, "get_work", lambda *a: {**work, "orders": ["aired"], "date": "2026-04-02"})
     monkeypatch.setattr(metadata, "get_episodes", lambda *a: rows)
     assert matching.season_mapping(tmp_path, cfg, 2, "tmdb", "tv", "77", "aired") == ["S01E05", "S01E06", "S01E07"]
+
+
+@pytest.mark.integration
+def test_cards_read_without_a_setup_get_the_real_catalogue(tmp_path):
+    # The offline tests' catalogue is opt-in: a caller that names no mode reads real data.
+    card = {"subject_id": 88001, "title": "潮汐电台", "original_title": "潮汐電台",
+            "date": "2023-04-01", "type": "TV"}
+    with db_at(tmp_path) as con:
+        con.execute("INSERT INTO source_overrides VALUES('live', 88001, 'web', 0)")
+        con.execute("INSERT INTO source_overrides VALUES('demo', 88001, 'bd', 0)")
+    [bare] = discovery._attach_library_state(tmp_path, [dict(card)])
+    [real] = discovery._attach_library_state(tmp_path, [dict(card)], {"mode": "live"})
+    [offline] = discovery._attach_library_state(tmp_path, [dict(card)], {"mode": "demo"})
+    assert bare["library_source_override"] == real["library_source_override"] == "web"
+    assert offline["library_source_override"] == "bd"
 
 
 @pytest.mark.integration
@@ -727,64 +745,46 @@ def test_active_search_returns_usable_pagination(monkeypatch):
     assert called[-1] == "/search/tv"
 
 
-def test_proxy_routes_only_the_configured_sources(monkeypatch):
+def test_configured_proxy_only_routes_the_bangumi_api(monkeypatch):
     from io import BytesIO
     from types import SimpleNamespace
+    from urllib.parse import urlsplit
+    from urllib.request import ProxyHandler
 
     from backend.catalog import common
 
     routes = []
 
-    def direct(request, timeout):
-        routes.append(("direct", request.host))
-        return BytesIO(b"{}")
-
-    def proxy(handler):
-        assert handler.proxies == {"https": "http://proxy.invalid:8080"}
+    def opener(*handlers):
+        """urllib 一路：带着的代理处理器说明这次怎么走。"""
+        proxies = next((h.proxies for h in handlers if isinstance(h, ProxyHandler)), None)
+        via = "inherit" if proxies is None else urlsplit(proxies.get("https", "")).netloc or "direct"
 
         def fetch(request, timeout):
-            routes.append(("proxy", request.host))
+            routes.append((request.host, via))
             return BytesIO(b"{}")
 
         return SimpleNamespace(open=fetch)
 
+    def connection(host, port, proxy, timeout):
+        """留着连接的一路：元数据接口的普通读取。"""
+        routes.append((host, f"{proxy[0]}:{proxy[1]}" if proxy else "direct"))
+        return FakeConnection({"replies": [FakeResponse(200, b"{}")], "fail": []}, host, port, proxy, timeout)
+
     monkeypatch.delenv("ANIMEBD_BANGUMI_PROXY", raising=False)
-    monkeypatch.setattr(common, "urlopen", direct)
-    monkeypatch.setattr(common, "build_opener", proxy)
+    monkeypatch.setattr(common, "build_opener", opener)
+    monkeypatch.setattr(common, "_new_connection", connection)
+    monkeypatch.setattr(common, "_pool", {})
     common.read_url("https://api.bgm.tv/v0/subjects")
     monkeypatch.setenv("ANIMEBD_BANGUMI_PROXY", "http://proxy.invalid:8080")
     common.read_url("https://api.bgm.tv/v0/subjects/10404")
     common.read_url("https://api.themoviedb.org/3/search/tv")
     common.read_url("https://api.bgm.tv.example.org/")
     assert routes == [
-        ("direct", "api.bgm.tv"),
-        ("proxy", "api.bgm.tv"),
-        ("direct", "api.themoviedb.org"),
-        ("direct", "api.bgm.tv.example.org"),
-    ]
-    # 自定义代理只用于勾选的来源。
-    routes.clear()
-    seen = []
-
-    def custom(handler):
-        def fetch(request, timeout):
-            seen.append((request.host, handler.proxies))
-            return BytesIO(b"{}")
-
-        return SimpleNamespace(open=fetch)
-
-    monkeypatch.setattr(common, "build_opener", custom)
-    cfg = {
-        "proxy_mode": "custom",
-        "proxy_url": "http://lan-proxy:8080",
-        "proxy_services": ["tmdb", "tvdb"],
-    }
-    for host in ("api.bgm.tv", "api.themoviedb.org", "api4.thetvdb.com", "qbittorrent.lan"):
-        common.read_url("https://" + host + "/", config=cfg)
-    assert seen == [
-        ("api.bgm.tv", {}),
-        ("api.themoviedb.org", {"https": cfg["proxy_url"]}),
-        ("api4.thetvdb.com", {"https": cfg["proxy_url"]}),
+        ("api.bgm.tv", "inherit"),
+        ("api.bgm.tv", "proxy.invalid:8080"),
+        ("api.themoviedb.org", "inherit"),
+        ("api.bgm.tv.example.org", "inherit"),
     ]
 
 

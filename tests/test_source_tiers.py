@@ -529,7 +529,7 @@ def test_plex_file_path_source_tier_and_legacy_cache_compatibility(tmp_path, mon
         "year": "2023",
         "seasons": {"1": [7]},
     }
-    monkeypatch.setattr(plex, "snapshot", lambda *a, **kw: ({"state": "ready"}, [legacy_work]))
+    monkeypatch.setattr(plex, "snapshot", lambda *a, **kw: ({"state": "ready", "message": ""}, [legacy_work]))
     _, marked = annotate(
         tmp_path,
         {"mode": "demo"},
@@ -659,7 +659,7 @@ def test_discovery_and_airing_source_tier_filter_without_plex_and_cursor_signatu
 # ---------------------------------------------------------------------------
 
 
-def test_p1_1_rss_blocks_bd_v2_and_allows_web_v2(tmp_path, monkeypatch):
+def test_rss_blocks_bd_v2_and_allows_web_v2(tmp_path, monkeypatch):
     from backend.media import workflow as media_workflow
     from backend.tracking import feeds as feed_mod
     from backend.tracking import poller as poller_mod
@@ -829,7 +829,7 @@ def test_p1_1_rss_blocks_bd_v2_and_allows_web_v2(tmp_path, monkeypatch):
     assert len(transfer_service.list_transfers(lib.folder, lib.config(), cid)) == 1
 
 
-def test_p1_2_transfer_v7_retires_legacy_upgrade_links_and_blocks_idempotent_replay(
+def test_transfer_v7_retires_legacy_upgrade_links_and_blocks_idempotent_replay(
     tmp_path, monkeypatch
 ):
     import sqlite3
@@ -955,7 +955,7 @@ def test_p1_2_transfer_v7_retires_legacy_upgrade_links_and_blocks_idempotent_rep
     assert exc.value.status == 422
 
 
-def test_p1_3_and_p1_4_real_0007_startup_api_and_archive_completion(tmp_path):
+def test_real_0007_startup_api_and_archive_completion(tmp_path):
     cfg = Config()
     cfg.set_main_option(
         "script_location", str(Path(__file__).resolve().parents[1] / "backend/migrations")
@@ -1137,7 +1137,7 @@ def test_per_episode_evidence_isolation_with_download_snapshot(tmp_path):
     assert ledger.collection_source_tiers(tmp_path, [{**col_ret, "report": {"rows": []}}])[col_ret["id"]] == "bd"
 
 
-def test_p1_7_installed_ledger_stale_report_and_cancelled_collection_on_wall(tmp_path):
+def test_installed_ledger_stale_report_and_cancelled_collection_on_wall(tmp_path):
     app = create_app(tmp_path, "demo", start_worker=False)
     client = TestClient(app)
     lib: Library = app.state.library
@@ -1183,7 +1183,7 @@ def test_p1_7_installed_ledger_stale_report_and_cancelled_collection_on_wall(tmp
     assert cards_after[3101]["library_source"] == "bd"
 
 
-def test_p1_8_split_cour_3303_3304_and_movie_tv_isolation(tmp_path):
+def test_split_cour_3303_3304_and_movie_tv_isolation(tmp_path):
     app = create_app(tmp_path, "demo", start_worker=False)
     client = TestClient(app)
     lib: Library = app.state.library
@@ -1239,7 +1239,7 @@ def test_p1_8_split_cour_3303_3304_and_movie_tv_isolation(tmp_path):
     assert cards_2026[3101]["library_source"] is None
 
 
-def test_p1_9_multi_collection_and_plex_inventory_aggregation(tmp_path):
+def test_multi_collection_and_plex_inventory_aggregation(tmp_path):
     with (
         plex_server() as (base, state),
         TestClient(create_app(tmp_path, "demo", start_worker=False)) as client,
@@ -1364,7 +1364,7 @@ def test_p1_9_multi_collection_and_plex_inventory_aggregation(tmp_path):
         assert cards_unproven[3301]["library_source_count"] is None
 
 
-def test_p1_10_plex_malformed_parts_and_multi_episode_guid(tmp_path):
+def test_plex_malformed_parts_and_multi_episode_guid(tmp_path):
     from backend.catalog.common import db_at
 
     with (
@@ -1469,7 +1469,7 @@ def test_p1_10_plex_malformed_parts_and_multi_episode_guid(tmp_path):
         assert cards_multi[3304]["plex_source_tier"] == "bd"
 
 
-def test_p1_13_and_p2_2_subscription_edit_preservation_bd_guard_and_active_counts(tmp_path):
+def test_subscription_edit_preservation_bd_guard_and_active_counts(tmp_path):
     clock = ManualClock(1_791_000_000.0)
     app = create_app(tmp_path, "demo", start_worker=False, clock=clock)
     client = TestClient(app)

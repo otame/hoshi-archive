@@ -27,6 +27,7 @@ dependencies = [
 lint = ["ruff>=0.17,<0.18"]
 dev = [
     "pytest>=9.2,<10",
+    "pytest-cov>=7.1,<8",
     "httpx2>=2,<3",
     "playwright>=1.66,<2",
     "Pillow>=13",
@@ -36,3 +37,15 @@ dev = [
 [tool.uv]
 # 只装依赖，不把项目本身当成包来构建和安装：代码直接从仓库目录运行。
 package = false
+
+[tool.coverage.run]
+# 覆盖率只作参考，不设及格线（见 docs/development.md「覆盖率」）。量 backend/ 的行和分支；
+# 迁移脚本每个库只跑一次、由 tests/test_migrations.py 按结果验证，不计入。
+source = ["backend"]
+branch = true
+omit = ["backend/migrations/**"]
+
+[tool.coverage.report]
+# 没有可执行语句的文件（空的 __init__.py）不列出来；保留一位小数，小幅变化也看得出来。
+skip_empty = true
+precision = 1

@@ -38,7 +38,6 @@ def test_verified_https_and_http_share_one_lifespan_and_port(tmp_path):
     password = secrets.token_urlsafe(18)
     env = {
         **os.environ,
-        "ANIMEBD_MODE": "demo",
         "ANIMEBD_STATE": str(tmp_path / "state"),
         "ANIMEBD_ADMIN_PASSWORD": password,
         "ANIMEBD_LISTEN_HOST": ip,

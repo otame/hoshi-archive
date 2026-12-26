@@ -1142,7 +1142,7 @@ def _episode_destination(ctx, ep, audio):
 
 
 def _plex_renumbered_occupant(ctx, ep):
-    """H58：若当前目标集号在 Plex 中对应的已有文件属于另一个单集 ID（改号导致旧号被新内容占用），
+    """若当前目标集号在 Plex 中对应的已有文件属于另一个单集 ID（改号导致旧号被新内容占用），
     返回冲突说明，禁止仅按旧集号覆盖视频或静默改名。"""
     target = ctx.targets.get(ep.key) or {}
     target_ep_id = str(target.get("provider_episode_id") or "")
@@ -1955,7 +1955,7 @@ def _plan_chosen_episode(ctx, row, ep, files, swaps):
         raise MediaError(
             "EPISODE_PART_MISSING", "这一集分成几个文件，还有一段没有下载好或没有指定，补齐后再入库"
         )
-    # H58：旧集号在 Plex 中被另一个单集 ID 占用时，无论 WEB/BD 均禁止按旧号覆盖或静默改名。
+    # 旧集号在 Plex 中被另一个单集 ID 占用时，无论 WEB/BD 均禁止按旧号覆盖或静默改名。
     renum_conflict = _plex_renumbered_occupant(ctx, ep)
     if renum_conflict is not None:
         ep.replaces = []
@@ -2462,7 +2462,7 @@ def expand_candidate(entry: dict, shared_pool: dict | None) -> dict:
 
 
 def _deduplicate_candidates(plan: dict) -> None:
-    """H76：跨多集重复出现的未分集字幕候选只存入共享池一次，各集保留引用与单集差异。
+    """跨多集重复出现的未分集字幕候选只存入共享池一次，各集保留引用与单集差异。
 
     严格以 ``(id, sha256)`` 识别同一内容，绝不合并同名但内容不同的文件；保留每集原有排序、
     可选性与已选字幕（``row["subtitle"]``）的完整校验值。

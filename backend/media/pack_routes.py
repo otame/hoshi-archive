@@ -1,5 +1,3 @@
-import base64
-import binascii
 import hashlib
 import io
 import time
@@ -232,17 +230,6 @@ def _from_json(lib, c, body, password):
         if lib.config()["mode"] != "demo":
             raise HTTPException(422, "演示字幕包仅供本地演示")
         return _unpack(lib, c, *_demo_pack(c), password)
-    if source == "upload":
-        # 已弃用：base64 放在 JSON 里的上传，只为已经打开的旧页面保留。
-        encoded, name = body.get("content_base64"), body.get("filename")
-        if not isinstance(encoded, str) or len(encoded) > 48 * 1024 * 1024:
-            raise HTTPException(413, "单次上传上限为 36 MiB")
-        name = _upload_name(name)
-        try:
-            raw = base64.b64decode(encoded, validate=True)
-        except (ValueError, binascii.Error):
-            raise HTTPException(422, "字幕包编码无效") from None
-        return _unpack(lib, c, name, raw, password)
     if source in ("vcb", "nekomoe"):
         post = body.get("post", "")
         address = body.get("url")

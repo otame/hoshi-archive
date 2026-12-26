@@ -1,5 +1,6 @@
 // 设置页的骨架：4 组 10 个分区、旧链接别名、字段所在的分区与卡片，以及各项操作依赖哪些字段。
 // 后端 422 返回的 settings.section / panel 与这里的键名一一对应，改名要两边一起改。
+// 分区、卡片和 FIELDS 里每个字段的位置由 tests/test_settings_errors.py 对照后端核对。
 import type { IconName } from "../components/icons";
 import { ApiError } from "../api/client";
 
@@ -31,7 +32,7 @@ export const SECTIONS: Record<
     name: "下载与字幕",
     about: "下载器、115 与百度网盘、片源索引器、整季字幕包自动补全与在线字幕",
     icon: "download",
-    panels: ["qbittorrent", "openlist", "baidu", "prowlarr", "autofill", "opensubtitles"],
+    panels: ["qbittorrent", "openlist", "baidu", "u2", "autofill", "opensubtitles"],
   },
   library: {
     name: "目录与入库",
@@ -157,13 +158,9 @@ export const FIELDS: Record<string, FieldInfo> = {
   openlist_url: at("download", "openlist", "115 · OpenList 地址"),
   openlist_token: at("download", "openlist", "115 · OpenList 令牌"),
   openlist_folder: at("download", "openlist", "115 保存目录"),
-  u2_mode: at("download", "prowlarr", "U2 连接方式"),
-  u2_retention: at("download", "prowlarr", "U2 保种方式"),
-  u2_seed_ratio: at("download", "prowlarr", "U2 目标分享率"),
-  u2_seed_hours: at("download", "prowlarr", "U2 保种时长"),
-  prowlarr_url: at("download", "prowlarr", "Prowlarr 地址"),
-  prowlarr_key: at("download", "prowlarr", "Prowlarr API Key"),
-  u2_indexer: at("download", "prowlarr", "U2 索引器 ID"),
+  u2_retention: at("download", "u2", "U2 保种方式"),
+  u2_seed_ratio: at("download", "u2", "U2 目标分享率"),
+  u2_seed_hours: at("download", "u2", "U2 保种时长"),
   opensubtitles_key: at("download", "opensubtitles", "OpenSubtitles 应用 Key"),
   opensubtitles_username: at("download", "opensubtitles", "OpenSubtitles 账号"),
   opensubtitles_password: at("download", "opensubtitles", "OpenSubtitles 密码"),
@@ -260,7 +257,6 @@ const TEST_FIELDS: Record<string, string[]> = {
   tmdb: ["tmdb_token"],
   tvdb: ["tvdb_key", "tvdb_pin"],
   qb: ["qb_url", "qb_api_key"],
-  u2: ["u2_mode", "prowlarr_url", "prowlarr_key", "u2_indexer"],
   plex: ["plex_url", "plex_token"],
   bangumi: ["bangumi_token"],
   mikan: ["mikan_base_url"],

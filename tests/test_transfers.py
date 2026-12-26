@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from backend.transfers import router, search, service, sources
+from backend.transfers import router, search, service, sources, u2_auth
 from backend.transfers.client import map_path
 from backend.transfers.torrents import TransferError, magnet_payload, torrent_payload
 from tests.http_fixtures import serve_http
@@ -245,24 +245,14 @@ def qb_http(tmp_path):
         def log_message(self, *args):
             pass
 
-        def answer(self, payload, code=200, kind="application/json", cookie=None):
+        def answer(self, payload, code=200, kind="application/json"):
             self.send_response(code)
             self.send_header("Content-Type", kind)
-            if cookie:
-                self.send_header("Set-Cookie", f"SID={cookie}; path=/")
             self.end_headers()
             self.wfile.write(payload)
 
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            if self.path.endswith("/auth/login"):
-                if self.headers.get("Content-Type") != "application/x-www-form-urlencoded":
-                    return self.answer(b"", code=415)
-                state["logins"] = state.get("logins", 0) + 1
-                reply = state.get("login_reply", b"Ok.")
-                if reply != b"Fails.":
-                    state["sid"] = f"session-{state['logins']}"
-                return self.answer(reply, kind="text/plain", cookie=state.get("sid"))
             if self.path.endswith("/torrents/add"):
                 state["adds"] += 1
                 state["sent"] = body
@@ -289,8 +279,6 @@ def qb_http(tmp_path):
 
         def do_GET(self):
             path = urlsplit(self.path).path
-            if "sid" in state and "/api/v2/" in path and self.headers.get("Cookie") != f"SID={state['sid']}":
-                return self.answer(b"Forbidden", 403, kind="text/plain")
             if path.endswith("/torrents/info"):
                 return self.answer(json.dumps(state["rows"]).encode())
             if path.endswith("/torrents/files"):
@@ -299,16 +287,6 @@ def qb_http(tmp_path):
                 )
             if path.endswith("/app/version"):
                 return self.answer(b"v5.1.0", kind="text/plain")
-            if path == "/1/api":
-                if self.headers.get("X-Api-Key") != "test-key":
-                    return self.answer(b"", 403)
-                url = f"http://127.0.0.1:{self.server.server_port}/1/download?token=secret"
-                return self.answer(
-                    f"<rss><channel><item><title>U2 private BDRip</title><link>{url}</link></item></channel></rss>".encode()
-                )
-            if path == "/1/download" and self.headers.get("X-Api-Key") == "test-key":
-                state["torrent_requests"] = state.get("torrent_requests", 0) + 1
-                return self.answer(PRIVATE, kind="application/x-bittorrent")
             self.answer(b"", 404)
 
     with serve_http(Handler) as base:
@@ -317,18 +295,36 @@ def qb_http(tmp_path):
             {
                 "mode": "live",
                 "qb_url": base,
-                "prowlarr_url": base,
-                "prowlarr_key": "test-key",
-                "u2_indexer": "1",
                 "download_root": str(tmp_path / "unrelated"),
                 "path_mappings": [],
             },
         )
 
 
+@pytest.fixture
+def u2_site(monkeypatch):
+    """已登录的 U2：搜索页列出一个私种，详情页给出带 passkey 的下载链接。"""
+    served = []
+
+    def get(connection, path, config, *, params=None):
+        assert connection["cookie"] == "uid=test-session"
+        if path == "/torrents.php":
+            return b"""<table class="torrents"><tr><td></td><td><table class="torrentname"><tr><td>
+              <a href="details.php?id=7">U2 private BDRip</a></td></tr></table></td></tr></table>"""
+        if path == "/details.php":
+            return b'<a href="download.php?id=7&amp;passkey=test-secret">download</a>'
+        served.append(params)
+        return PRIVATE
+
+    session = {"id": "a" * 32, "method": "cookie", "cookie": "uid=test-session"}
+    monkeypatch.setattr(u2_auth, "read", lambda root: dict(session))
+    monkeypatch.setattr(u2_auth, "get", get)
+    return served
+
+
 @pytest.mark.integration
 def test_live_private_bytes_response_loss_path_and_concurrent_idempotency(
-    tmp_path, qb_http
+    tmp_path, qb_http, u2_site
 ):
     state, config = qb_http
     config.update(u2_retention="ratio", u2_seed_ratio="2.5", u2_seed_hours="48")
@@ -342,13 +338,13 @@ def test_live_private_bytes_response_loss_path_and_concurrent_idempotency(
         time.sleep(0.02)
     assert (
         result["items"]
-        and "token=secret" not in str(result)
-        and "test-key" not in str(result)
+        and "test-secret" not in str(result)
+        and "test-session" not in str(result)
     )
     body = {"release_id": result["items"][0]["id"], "idempotency_key": "click"}
     with pytest.raises(TransferError, match="115"):
         service.submit(tmp_path, config, C, {**body, "downloader": "115", "public_confirmed": True})
-    assert "torrent_requests" not in state
+    assert not u2_site
     with ThreadPoolExecutor(2) as pool:
         futures = [
             pool.submit(service.submit, tmp_path, config, C, body) for _ in range(2)
@@ -435,36 +431,6 @@ def test_windows_and_posix_mapping_boundaries(tmp_path):
     for bad in ("/downloads-old/mkv", "/downloads/../outside", "relative"):
         with pytest.raises(TransferError):
             map_path(bad, conf)
-
-
-@pytest.mark.integration
-def test_qb5_login_accepts_status_only_success(qb_http):
-    state, config = qb_http
-    config.update(qb_username="local-test", qb_password="temporary-test-value")
-    state["login_reply"] = b""
-    assert service.test_connection(config, "qb")["ok"]
-    # 上次登录的会话还有效，也要核实现在的密码。
-    state["login_reply"] = b"Fails."
-    with pytest.raises(TransferError) as error:
-        service.test_connection(config, "qb")
-    assert error.value.code == "AUTH_REQUIRED"
-
-
-@pytest.mark.integration
-def test_qb_workers_share_one_login_and_renew_it_once(qb_http):
-    state, config = qb_http
-    config.update(qb_username="shared-test", qb_password="temporary-test-value")
-
-    def read(_=None):
-        return service.QBittorrent(config).torrents()
-
-    assert [read() for _ in range(3)] == [[], [], []] and state["logins"] == 1
-    # qB 重启后旧会话失效。同时被拒绝的几个线程只重新登录一次，各自的请求都要补发成功。
-    clients = [service.QBittorrent(config) for _ in range(3)]
-    state["sid"] = "restarted"
-    with ThreadPoolExecutor(3) as pool:
-        assert list(pool.map(lambda qb: qb.torrents(), clients)) == [[], [], []]
-    assert state["logins"] == 2
 
 
 def test_magnet_rejects_newline_injection():

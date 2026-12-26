@@ -1,6 +1,9 @@
 .venv/
 .state/
 .pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
 .ruff_cache/
 __pycache__/
 *.py[cod]

@@ -43,6 +43,11 @@ class JsonBody(Shape):
         return self._raw
 
 
+class PathMapping(Shape):
+    remote: str = Field(description="下载器或 Plex 看到的路径前缀")
+    local: str = Field(description="本应用看到的绝对路径")
+
+
 def returns(model: type[BaseModel], description: str = "成功") -> dict:
     """路由的 ``responses=``：只把 200 的响应形状写进文档。
 

@@ -5,7 +5,7 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 
-from .core import MediaError, confined, same_stamp, stamp, stamp_tokens, token
+from .core import MediaError, confined, rename_new, same_stamp, stamp, stamp_tokens, token
 from .episode_audio import mux_episode
 from .publish import (
     _copy_lock,
@@ -213,9 +213,7 @@ def _install(db, cid, root, roots, op, part, staged=None):
         if dst.exists():
             os.replace(part, dst)
         else:
-            from .layout_migration import _new_name
-
-            _new_name(part, dst)
+            rename_new(part, dst, keep=True)
         # The no-replace fallback can leave two links to the same file.
         # Retire the private link before committing a completed receipt.
         part.unlink(missing_ok=True)

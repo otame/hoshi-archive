@@ -21,6 +21,8 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from urllib.parse import urlencode
 
+from requests.cookies import RequestsCookieJar
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 # 脚本直接以 python scripts/verify_l3.py 运行，要先把仓库根目录放进 sys.path 才能导入 backend。
@@ -30,6 +32,7 @@ from backend.media import apply_plan, build_plan  # noqa: E402
 from backend.transfers import service  # noqa: E402
 from backend.transfers.client import QBittorrent  # noqa: E402
 from backend.transfers.torrents import TransferError, torrent_payload  # noqa: E402
+from backend.transfers.transport import Http  # noqa: E402
 
 NAME = "Orbit - S01E01 [BD 1080p].mkv"
 COLLECTION = {
@@ -126,8 +129,6 @@ def instance(exe, folder, api_port, peer_port):
         "qb_url": f"http://127.0.0.1:{api_port}",
         "download_root": str(downloads),
         "path_mappings": [],
-        "qb_username": "local-test",
-        "qb_password": password,
     }
     qb = None
 
@@ -136,7 +137,15 @@ def instance(exe, folder, api_port, peer_port):
         if proc.poll() is not None:
             raise RuntimeError("isolated qBittorrent exited: " + str(proc.returncode))
         try:
+            # The application only speaks API keys. Signing in with the profile's
+            # password happens here, once, to issue the key for this temporary WebUI.
             candidate = QBittorrent(cfg)
+            candidate.http = Http(direct=True, rate_limit=False, cookie_jar=RequestsCookieJar())
+            candidate.http.send(
+                candidate.base + "auth/login",
+                urlencode({"username": "local-test", "password": password}).encode(),
+                candidate.headers,
+            )
             version = candidate.version()
             qb = candidate
             return version
@@ -170,8 +179,6 @@ def instance(exe, folder, api_port, peer_port):
         # Bootstrap only this temporary WebUI profile. Use a fresh Bearer-only
         # client for every download operation, including the application's submission.
         issued = json.loads(qb.http.send(qb.base + "app/rotateAPIKey", b"", qb.headers))
-        cfg.pop("qb_username")
-        cfg.pop("qb_password")
         cfg["qb_api_key"] = issued["apiKey"]
         qb = QBittorrent(cfg)
         assert qb.version() == version and not qb.torrents()

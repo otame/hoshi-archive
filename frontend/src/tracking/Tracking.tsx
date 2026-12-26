@@ -5,6 +5,7 @@ import { useAction, useLoad } from "../api/load";
 import { go } from "../lib/navigation";
 import { Icon } from "../components/icons";
 import {
+  inFlight,
   ReadyBadge,
   readyCount,
   stageLabels,
@@ -13,7 +14,7 @@ import {
   watchText,
 } from "../components/readiness";
 import type { Stage } from "../components/readiness";
-import { usePollTick } from "../lib/polling";
+import { usePolling } from "../lib/polling";
 import { PosterFlag, PosterScore, PosterTileBody } from "../components/poster";
 import type {
   CollectionSummary,
@@ -127,14 +128,17 @@ export default function Tracking() {
   const action = useAction();
   const refresh = () => setTick((n) => n + 1);
 
-  const poll = usePollTick(4000);
-
   // keep：再次打开订阅页时先画出上次的结果，后台再刷新；导航上悬停时也会先去取（main.tsx）。
-  const { data, error, loading } = useLoad<TrackingDashboard>(
+  const { data, error, loading, refresh: reread } = useLoad<TrackingDashboard>(
     "/tracking/dashboard",
-    tick + poll,
+    tick,
     true,
   );
+  // 提到的片单里有在下载、整理或等 Plex 扫描的，照 4 秒盯着；都在等下一集就放慢。
+  usePolling(reread, {
+    fastMs: 4000,
+    active: !!error || (data?.collections || []).some(inFlight),
+  });
   // 页面上提到的片单各自走到哪一步，随这一个接口一起给：不用为了这几张把整个片库读一遍。
   const byId = new Map((data?.collections || []).map((c) => [c.id, c]));
   const schedule = data?.schedule || [];

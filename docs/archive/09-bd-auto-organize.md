@@ -8,16 +8,7 @@
 
 ## 常见压制组兼容性
 
-选取 20 个在中文、RAW 和英语蓝光动画发行中常见的署名，覆盖较早的 AVC 老番和较新的 HEVC 合集。每组均有公开的 TV 蓝光发行文件树可复查。名单用来说明已验证的兼容范围，不代表各站下载量排名。
-
-| 已验证的压制组 | 样本 |
-| --- | --- |
-| VCB-Studio、Moozzi2、AI-Raws、ANK-Raws、Beatrice-Raws、ReinForce、Snow-Raws、Kawaiika-Raws、philosophy-raws、U2-Rip | [10 组发行页及文件路径](../tests/fixtures/bd_groups_a.json) |
-| Judas、EMBER、DBD-Raws、Yousei-raws、Coalgirls、THORA、Doki、OZC、UTW、Commie | [10 组发行页及文件路径](../tests/fixtures/bd_groups_b.json) |
-
-选定作品和季后，下载器文件清单和入库流程会核对正片的片名、集号和目录。例子包括 Coalgirls 的下划线集号、THORA 的 `Ep01` 加单集标题，以及 DBD-Raws 的多段方括号。含“全集+特典映像”或 `TV + SP` 的总目录可以同时包含正片和特典。正片入库至 `S01` 等季目录，季级特典入库至其中的 `Other`。外挂按集保留，DBD-Raws 的 `.scjp.ass` 与 `.tcjp.ass` 分别标记为简日、繁日。遇到互相冲突的季集号或作品名时，下载单会提示确认。
-
-回归样本包含 49 个正片文件名、36 个特典和 6 个外挂。测试使用项目自带的短视频和测试字幕验证 Plex 文件写入。[回归用例](../tests/test_bd_groups.py)
+这一节是仍在维护的参考内容，已经挪到[使用指南](../guide.md#常见压制组兼容性)。
 
 ## 整理流程复核
 
@@ -31,4 +22,4 @@
 | 共享任务与目录 | 让两个下载单共用一个种子，检查两份入库结果。另用外部种子写入同一内容目录，确认其他任务的文件得以保留。 |
 | 重试 | 重新触发后台处理后，已经入库的媒体和外挂保持对应的文件标识和修改时间。 |
 
-可通过[蓝光目录识别](../tests/test_bd_structure.py)、[布局迁移](../tests/test_layout_migration.py)和[下载源清理](../tests/test_bd_cleanup.py)复核这些行为。
+可通过[蓝光目录识别](../../tests/test_bd_structure.py)、[布局迁移](../../tests/test_layout_migration.py)和[下载源清理](../../tests/test_bd_cleanup.py)复核这些行为。

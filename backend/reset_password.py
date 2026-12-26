@@ -43,7 +43,9 @@ def _run_active(state):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--mode", default=os.environ.get("ANIMEBD_MODE", "demo"))
+    # 数据一直在 <状态目录>/live，不再跟着 ANIMEBD_MODE 走。这个参数只为旧脚本里的
+    # --mode live 留着。
+    ap.add_argument("--mode", default="live", help=argparse.SUPPRESS)
     args = ap.parse_args()
     state = Path(os.environ.get("ANIMEBD_STATE") or ".state").resolve()
     folder = state / args.mode

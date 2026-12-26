@@ -5,30 +5,12 @@
   flex: none;
   gap: 3px;
   padding: 3px;
-  background: var(--raised);
-  border: 1px solid var(--glass-border);
-  border-radius: 11px;
-  box-shadow: inset 0 1px 2px rgba(15, 32, 72, 0.08);
 }
 .switch button {
-  min-height: 32px;
-  color: var(--muted);
   background: transparent;
-  border: 1px solid transparent;
-  border-radius: 8px;
   box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-}
-.switch button[aria-pressed="true"],
-.switch button[aria-pressed="true"]:hover:not(:disabled) {
-  font-weight: 700;
-  color: var(--accent);
-  background: var(--surface-strong);
-  border-color: var(--accent-rim);
-  box-shadow:
-    inset 0 1px 0 var(--glass-edge),
-    0 2px 8px rgba(38, 102, 232, 0.14);
 }
 .pack-autofill {
   display: flex;
@@ -191,10 +173,6 @@
 }
 .pack-episode b {
   font: 600 15px/1.3 var(--font-num);
-}
-.pack-match small.is-warn,
-.pack-option small.is-warn {
-  color: var(--warn);
 }
 .pack-groups {
   display: grid;

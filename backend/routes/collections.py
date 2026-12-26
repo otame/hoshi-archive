@@ -1,8 +1,6 @@
 """片单：列表、详情、新建、暂停/恢复/删除、重新检查、停止、换集序对比、问题处理、
 整理计划和字幕导入，以及手动清理源文件。"""
 
-import base64
-import binascii
 import hashlib
 import json
 import logging
@@ -334,7 +332,7 @@ def _detail_payload(request: Request, cid: str):
 
 @router.get("/collections/{cid}/subtitles/{candidate_id}/preview")
 def subtitle_candidate_preview(request: Request, cid: str, candidate_id: str):
-    """H76：展开单条候选字幕时按需读取预览对白，避免在片单和计划响应中重复传输正文。"""
+    """展开单条候选字幕时按需读取预览对白，避免在片单和计划响应中重复传输正文。"""
     from ..media.subtitles import candidate_preview
 
     library = request.app.state.library
@@ -761,7 +759,7 @@ def edition_compare_get(
     transfer_id: str | None = None,
     episode_offset: int | None = None,
 ):
-    """H48：分开展示文件名标注、容器实际轨道、历史来源与发行清单大小核对（严格只读）。"""
+    """分开展示文件名标注、容器实际轨道、历史来源与发行清单大小核对（严格只读）。"""
     from ..media.edition_compare import compare_collection
 
     return compare_collection(
@@ -778,7 +776,7 @@ def edition_compare_post(
     cid: str,
     payload: Annotated[rq.EditionCompareRequest, Body(default_factory=rq.EditionCompareRequest)],
 ):
-    """H48：按提供的发行清单与跨季偏移核对库内视频与字幕大小（仅提示，绝不自动覆盖或删除）。"""
+    """按提供的发行清单与跨季偏移核对库内视频与字幕大小（仅提示，绝不自动覆盖或删除）。"""
     from ..media.edition_compare import compare_collection
 
     body = payload.raw()
@@ -942,7 +940,6 @@ def _import_uploaded_subtitle(library, c, upload):
 def _subtitle_json(library, c, body):
     if body.get("forum_season") or body.get("url") or body.get("attachment_url"):
         raise HTTPException(409, "字幕包已改为整季预览，请刷新页面后选择字幕包并确认匹配")
-    _reject_packs(body.get("filename"))
     if body.get("renew_candidate_id"):
         return media.renew_subtitle(library.folder, c, body["renew_candidate_id"])
     if body.get("search_forum"):
@@ -955,15 +952,6 @@ def _subtitle_json(library, c, body):
             raise HTTPException(422, "页码格式无效") from None
         with media.network.online_routes(library.config()):
             return media.search_forum(library.folder, c, page)
-    # 已弃用：base64 放在 JSON 里的上传，只为已经打开的旧页面保留。
-    content = body.get("content_base64", "")
-    filename = body.get("filename", "")
-    if not isinstance(filename, str) or not filename:
-        raise HTTPException(422, "字幕文件名无效")
-    if not isinstance(content, str) or len(content) > 48 * 1024 * 1024:
-        raise HTTPException(413, "单次上传上限为 36 MiB")
-    try:
-        raw = base64.b64decode(content, validate=True)
-    except (ValueError, binascii.Error) as exc:
-        raise HTTPException(422, "字幕内容编码无效") from exc
-    return media.import_subtitles(library.folder, c, filename, raw)
+    raise HTTPException(
+        422, "请用 multipart/form-data 上传字幕文件（file 字段），或指定 renew_candidate_id、search_forum"
+    )

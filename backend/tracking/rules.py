@@ -487,7 +487,7 @@ def preview_feeds(
     *,
     installed_versions: dict | None = None,
     in_flight: dict | None = None,
-    mode: str = "demo",
+    mode: str,
     data_dir=None,
     resolver=None,
 ) -> dict:

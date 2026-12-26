@@ -105,6 +105,30 @@ def test_verified_cour_carries_over_to_the_group_by_episode_id(client):
     assert first["suggested_season"] == {"season": 1, "reason": "date"}
 
 
+def test_collections_keep_the_group_order(tmp_path):
+    client = TestClient(create_app(tmp_path, "demo", start_worker=False))
+    ref = {"provider": "tmdb", "kind": "tv", "source_id": "900001"}
+    body = {"work_ref": ref, "order": SPLIT, "keys": keys(2, 1, 6)}
+    created = client.post("/api/collections", json=body)
+    assert created.status_code == 200, created.text
+    collection = client.get("/api/collections/" + created.json()["id"]).json()
+    assert collection["order"] == SPLIT
+    assert [t["key"] for t in collection["targets"]] == keys(2, 1, 6)
+    assert collection["targets"][0]["provider_episode_id"] == "900001-1-7"
+    # 剧集组的一季也要整季选；播出集序的集号在剧集组里不算数。
+    for wrong in (keys(2, 1, 3), ["S01E07"]):
+        response = client.post("/api/collections", json={**body, "keys": wrong})
+        assert response.status_code == 422, wrong
+    # 播出集序的片单可以和剧集组对照，同一个 TMDB 单集对得上。
+    aired = client.post(
+        "/api/collections", json={"work_ref": ref, "keys": keys(1, 1, 12)}
+    ).json()
+    diff = client.post(f"/api/collections/{aired['id']}/compare-order", json={"order": SPLIT})
+    assert diff.status_code == 200, diff.text
+    moved = {r["from"]: r["to"] for r in diff.json()["changes"]}
+    assert (moved["S01E06"], moved["S01E07"], moved["S01E12"]) == ("S01E06", "S02E01", "S02E06")
+
+
 def test_plex_numbers_count_only_when_the_show_uses_that_group():
     compatible = _plex_ordering_compatible
     assert compatible({"show_ordering": "tmdb:" + SPLIT_ID}, "tmdb", SPLIT)
@@ -373,7 +397,7 @@ def test_poster_cards_count_group_episodes_by_their_aired_numbers():
     assert view.episode_tiers == {"S01E07": "bd"} and view.published == 1
 
 
-def test_collections_keep_the_group_order_and_the_work_page_follows_it(tmp_path):
+def test_work_page_follows_the_order_the_work_already_uses(tmp_path):
     client = TestClient(create_app(tmp_path, "demo", start_worker=False))
     path = "/api/works/tmdb/tv/900001/episode-groups"
     assert client.get(path).json()["preferred_order"] == "aired"
@@ -386,31 +410,9 @@ def test_collections_keep_the_group_order_and_the_work_page_follows_it(tmp_path)
     found = {item["subject_id"]: item["keys"] for item in linked}
     assert (found[3303], found[3304]) == (keys(1, 1, 6), keys(2, 1, 6))
 
-    client = TestClient(create_app(tmp_path, "demo", start_worker=False))
-    ref = {"provider": "tmdb", "kind": "tv", "source_id": "900001"}
-    body = {"work_ref": ref, "order": SPLIT, "keys": keys(2, 1, 6)}
-    created = client.post("/api/collections", json=body)
-    assert created.status_code == 200, created.text
-    collection = client.get("/api/collections/" + created.json()["id"]).json()
-    assert collection["order"] == SPLIT
-    assert [t["key"] for t in collection["targets"]] == keys(2, 1, 6)
-    assert collection["targets"][0]["provider_episode_id"] == "900001-1-7"
-    # 剧集组的一季也要整季选；播出集序的集号在剧集组里不算数。
-    for wrong in (keys(2, 1, 3), ["S01E07"]):
-        response = client.post("/api/collections", json={**body, "keys": wrong})
-        assert response.status_code == 422, wrong
-    # 播出集序的片单可以和剧集组对照，同一个 TMDB 单集对得上。
-    aired = client.post(
-        "/api/collections", json={"work_ref": ref, "keys": keys(1, 1, 12)}
-    ).json()
-    diff = client.post(f"/api/collections/{aired['id']}/compare-order", json={"order": SPLIT})
-    assert diff.status_code == 200, diff.text
-    moved = {r["from"]: r["to"] for r in diff.json()["changes"]}
-    assert (moved["S01E06"], moved["S01E07"], moved["S01E12"]) == ("S01E06", "S02E01", "S02E06")
-
 
 def test_specials_under_group_without_s00_adopt_and_verify_without_switching_order(tmp_path, monkeypatch):
-    """H74：Plex 所选剧集组不含 S00 特别篇时，S00 仍按默认集序识别、可共存且不切换整剧排序。"""
+    """Plex 所选剧集组不含 S00 特别篇时，S00 仍按默认集序识别、可共存且不切换整剧排序。"""
     import time as time_mod
 
     from backend.media.publish import order_allowed

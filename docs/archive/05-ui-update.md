@@ -16,7 +16,7 @@
 | 10 | qB 地址与 API Key | qB 区仅显示 WebUI 地址和 API Key。实际用隔离的 qBittorrent 5.3.0 签发临时密钥，经应用设置接口测草稿、保存、再测试均成功，响应不含原始 Key。另一次扩展测试经密钥下载并逐字节核对 831 B，随后等待发送端累计上传量超时。 |
 | 11 | 左导航、中央内容、横向二级菜单、右筛选 | 1440 px 桌面中，左导航宽 184 px，海报内容横向范围为 220–1131 px，右筛选起于 1160 px。设置分类横排。390 px 宽手机视口保留可操作的左侧图标，右筛选收起后可展开，页面宽度实测仍为 390 px。 |
 
-复核入口包括[登录与会话](../tests/test_browser_sessions.py)、[设置及连接](../tests/test_connection_settings.py)、[年度缓存与地区](../tests/test_wall.py)及[浏览器用例](../frontend/e2e)。本机定向检查未发现阻断发布的问题。
+复核入口包括[登录与会话](../../tests/test_browser_sessions.py)、[设置及连接](../../tests/test_connection_settings.py)、[年度缓存与地区](../../tests/test_wall.py)及[浏览器用例](../../frontend/e2e)。本机定向检查未发现阻断发布的问题。
 
 ## 部署后复核
 

@@ -6,7 +6,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
-from backend.catalog import fixtures
 from backend.catalog.common import db_at
 from backend.directory_probe import ephemeral_mount, probe_directory
 
@@ -20,14 +19,6 @@ def test_login_artwork_comes_from_public_catalog(tmp_path, monkeypatch):
         assert all(set(option) == {"id", "title", "image"} for option in choices)
         assert all(option["image"].startswith("/art/cover-") for option in choices)
         assert client.get("/api/settings").status_code == 401
-
-    # 默认的 TRIGGER 演示片库没有本地封面，登录页用它在 TMDB 图片 CDN 上的海报。
-    monkeypatch.setattr(fixtures, "PACK", "showcase")
-    with TestClient(create_app(tmp_path / "showcase", "demo", start_worker=False)) as client:
-        choices = client.get("/api/auth/wallpapers").json()["items"]
-        assert len(choices) >= 2
-        assert all(option["image"].startswith("https://image.tmdb.org/") for option in choices)
-    monkeypatch.setattr(fixtures, "PACK", "fixtures")
 
     year = date.today().year
     cards = [

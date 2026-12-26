@@ -4,14 +4,25 @@ const PIXEL = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   "base64",
 );
-// 斩服少女（Kill la Kill）在 TMDB 上的编号。
-const KLK = "60728";
-const TMDB_LOGO = /^https:\/\/image\.tmdb\.org\/t\/p\/w500\/[\w-]+\.png$/;
-const TMDB_WIDE = /^https:\/\/image\.tmdb\.org\/t\/p\/w1280\/[\w-]+\.jpg$/;
+// 虚构条目里只有「群青列车」带标题 Logo 和横幅（frontend/public/art 里的本地图片），
+// 其余条目没有，主视觉退回海报和文字标题。
+const TRAIN = "900023";
+const LOGO = /^\/art\/title-zh\.svg$/;
+const WIDE = /^\/art\/backdrop-1\.svg$/;
 
-test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
-  test.use({ pack: "showcase" });
+// 虚构的当季番在 2026 年 10 月开播，放送表只列最近一年开播的。把这台后端的时钟拨到那年秋天，
+// 首页的精选和片架一年到头都是同一批；海报墙默认停在哪一季由浏览器的日期决定，一并固定。
+test.beforeEach(async ({ page, request }) => {
+  const autumn = new Date("2026-11-07T12:00:00+08:00");
+  await page.clock.setFixedTime(autumn);
+  await request.post("/api/demo/tracking/advance", { data: { action: "reset_clock" } });
+  const moved = await request.post("/api/demo/tracking/advance", {
+    data: { action: "advance_clock", seconds: (autumn.getTime() - Date.now()) / 1000 },
+  });
+  expect(moved.ok()).toBe(true);
+});
 
+test.describe("带主视觉的作品：标题 Logo 和横幅", () => {
   test("首页以通栏主视觉开场：标题 Logo、翻页、片架，海报墙仍在其下", async ({ page }) => {
     await page.goto("/#/wall");
     const hero = page.getByRole("region", { name: "精选" });
@@ -24,15 +35,14 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
 
     const slides = hero.getByRole("button", { name: /^精选 \d+：/ });
     expect(await slides.count()).toBeGreaterThanOrEqual(3);
-    await hero.getByRole("button", { name: /^精选 \d+：斩服少女$/ }).click();
-    // 标题以刮削到的 Logo 呈现，读屏和测试仍能读到作品名。
-    const title = hero.getByRole("heading", { level: 2, name: "斩服少女" });
+    // 带横幅的排在最前面。
+    await expect(slides.first()).toHaveAccessibleName("精选 1：群青列车");
+    await hero.getByRole("button", { name: /^精选 \d+：群青列车$/ }).click();
+    // 标题以 Logo 呈现，读屏和测试仍能读到作品名。
+    const title = hero.getByRole("heading", { level: 2, name: "群青列车" });
     await expect(title).toBeVisible();
-    await expect(title.locator("img")).toHaveAttribute("src", TMDB_LOGO);
-    await expect(hero.locator(".spot-slide.is-active .spot-wide")).toHaveAttribute(
-      "src",
-      TMDB_WIDE,
-    );
+    await expect(title.locator("img")).toHaveAttribute("src", LOGO);
+    await expect(hero.locator(".spot-slide.is-active .spot-wide")).toHaveAttribute("src", WIDE);
     // 这里不播放：还没收的作品，主按钮就是去收它。
     // 按钮已经说明没收，评分、年份那一行不再贴状态，标题上方也没有「当季在播」标签。
     await expect(hero.locator(".spot-facts")).toBeVisible();
@@ -60,15 +70,15 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
 
     // 主视觉里的作品点进去，落在它匹配到的 TMDB 作品页。
     await page.goto("/#/wall");
-    await hero.getByRole("button", { name: /^精选 \d+：斩服少女$/ }).click();
+    await hero.getByRole("button", { name: /^精选 \d+：群青列车$/ }).click();
     await hero.getByRole("link", { name: "订阅追更" }).click();
-    await expect(page).toHaveURL(new RegExp(`#/work/tmdb/tv/${KLK}\\?subject=\\d+`));
-    await expect(page.getByRole("heading", { level: 1, name: "斩服少女" })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`#/work/tmdb/tv/${TRAIN}\\?subject=\\d+`));
+    await expect(page.getByRole("heading", { level: 1, name: "群青列车" })).toBeVisible();
   });
 
   test("切回首页时，深浅色横幅的底边都不会闪出原图", async ({ page }) => {
-    // 用高反差的纯色图暴露漏出的单行像素，避免依赖远端海报的颜色。
-    await page.route("https://image.tmdb.org/**", (route) =>
+    // 用高反差的纯色图暴露漏出的单行像素，不依赖横幅本身的颜色。
+    await page.route("**/art/backdrop-*.svg", (route) =>
       route.fulfill({
         contentType: "image/svg+xml",
         body:
@@ -113,9 +123,19 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
   });
 
   test("片架和海报墙左右留白一致，按住鼠标可以左右拖动，不显示滚动条", async ({ page }) => {
+    // 虚构的口碑榜只有 7 部，再拖一张卡片就到头了。补满 10 部，才有距离拖动、看中途的吸附。
+    await page.route("**/api/spotlight", async (route) => {
+      const reply = await route.fetch();
+      const data = await reply.json();
+      const shelf = data.shelves.find((one: { style: string }) => one.style === "ranked");
+      const more = shelf.items.slice(0, 10 - shelf.items.length);
+      shelf.items.push(...more.map((item: { key: string }) => ({ ...item, key: item.key + ":again" })));
+      await route.fulfill({ response: reply, json: data });
+    });
     await page.goto("/#/wall");
     const chart = page.getByRole("region", { name: "本季口碑榜" });
     await expect(chart).toBeVisible();
+    await expect(chart.locator(".shelf-card")).toHaveCount(10);
     await expect(page.locator(".wall-posters")).toBeVisible();
     // 片架（标题和滑动区）与下面的海报墙左右对齐，卡片不会露到两侧留白里；主视觉仍然通栏。
     const edges = await page.evaluate(() => {
@@ -166,31 +186,33 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     await expect(page).not.toHaveURL(url);
   });
 
-  test("历年的海报墙和搜索都是 TRIGGER 的作品", async ({ page }) => {
-    const wall = await page.request.get("/api/discovery?year=2013&types=TV,Movie,OVA,WEB");
+  test("历年的海报墙和搜索都是虚构条目", async ({ page }) => {
+    const wall = await page.request.get("/api/discovery?year=2023&types=TV,Movie,OVA,WEB");
     const titles = (await wall.json()).items.map((item: { title: string }) => item.title);
-    expect(titles).toContain("斩服少女");
-    expect(titles).toContain("小魔女学园");
-    const found = await page.request.get("/api/works?provider=tmdb&q=promare");
-    expect((await found.json()).items[0]).toMatchObject({ title: "普罗米亚", kind: "movie" });
-    // 测试用的虚构条目不在演示片库里。
-    const fictional = await page.request.get("/api/works?provider=tmdb&q=星轨档案");
-    expect((await fictional.json()).items).toHaveLength(0);
+    expect(titles).toContain("星轨档案");
+    expect(titles).toContain("轨道来信");
+    const found = await page.request.get("/api/works?provider=tmdb&q=hoshi kiroku movie");
+    expect((await found.json()).items[0]).toMatchObject({ title: "星轨档案 剧场版", kind: "movie" });
+    // 测试环境里没有真实作品。
+    for (const real of ["promare", "斩服少女"]) {
+      const none = await page.request.get("/api/works?provider=tmdb&q=" + encodeURIComponent(real));
+      expect((await none.json()).items).toHaveLength(0);
+    }
   });
 
   test("作品页显示标题 Logo，可在「标题样式」里改选、上传、改回文字", async ({ page }) => {
-    await page.goto(`/#/work/tmdb/tv/${KLK}`);
+    await page.goto(`/#/work/tmdb/tv/${TRAIN}`);
     const banner = page.getByRole("region", { name: "主视觉" });
-    const heading = page.getByRole("heading", { level: 1, name: "斩服少女" });
+    const heading = page.getByRole("heading", { level: 1, name: "群青列车" });
     await expect(heading).toBeVisible();
     const logo = banner.locator("h1 img");
-    await expect(logo).toHaveAttribute("src", TMDB_LOGO);
+    await expect(logo).toHaveAttribute("src", LOGO);
     const chinese = await logo.getAttribute("src");
     // 和首页精选一样通栏、顶到页面最上方，简介和年份都在画面里。
-    await expect(banner.locator(".spot-wide").first()).toHaveAttribute("src", TMDB_WIDE);
+    await expect(banner.locator(".spot-wide").first()).toHaveAttribute("src", WIDE);
     expect((await banner.boundingBox())!.width).toBe(page.viewportSize()!.width);
     expect((await banner.boundingBox())!.y).toBeLessThanOrEqual(1);
-    await expect(banner.locator(".spot-facts")).toContainText("TMDB " + KLK);
+    await expect(banner.locator(".spot-facts")).toContainText("TMDB " + TRAIN);
 
     // 「标题样式」和核对匹配等次要操作一起收在主视觉角落的「更多」菜单里。
     await banner.getByLabel("更多操作").click();
@@ -203,8 +225,7 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     await expect(dialog.getByRole("button", { name: "Logo 1（中文）" })).toBeVisible();
     try {
       await dialog.getByRole("button", { name: "Logo 2（日文）" }).click();
-      await expect(logo).toHaveAttribute("src", TMDB_LOGO);
-      await expect(logo).not.toHaveAttribute("src", chinese!);
+      await expect(logo).toHaveAttribute("src", "/art/title-ja.svg");
 
       await dialog.getByLabel("上传 Logo ").setInputFiles({
         name: "logo.png",
@@ -219,13 +240,13 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
 
       await dialog.getByRole("button", { name: "只用文字标题" }).click();
       await expect(logo).toHaveCount(0);
-      await expect(banner.locator("h1")).toHaveText("斩服少女");
+      await expect(banner.locator("h1")).toHaveText("群青列车");
 
       await dialog.getByLabel(" Logo 图片地址").fill("http://example.com/logo.png");
       await dialog.getByRole("button", { name: "使用" }).first().click();
       await expect(dialog.getByText("标题 Logo 需要 https 图片地址或已上传的图片")).toBeVisible();
     } finally {
-      // 演示服务在各用例间共用，把这部作品恢复为自动。
+      // 这台后端在各用例间共用，把这部作品恢复为自动。
       await dialog.getByRole("button", { name: "自动选择", exact: true }).click();
       await expect(logo).toHaveAttribute("src", chinese!);
     }
@@ -235,16 +256,16 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
   });
 
   test("没有横幅的作品，主视觉退回海报；没有 Logo 的用文字标题", async ({ page }) => {
-    const art = `**/api/works/tmdb/tv/${KLK}/artwork`;
+    const art = `**/api/works/tmdb/tv/${TRAIN}/artwork`;
     await page.route(art, async (route) => {
       const found = await (await route.fetch()).json();
       await route.fulfill({ json: { ...found, backdrop: null, backdrop_full: null } });
     });
-    await page.goto(`/#/work/tmdb/tv/${KLK}`);
+    await page.goto(`/#/work/tmdb/tv/${TRAIN}`);
     const banner = page.getByRole("region", { name: "主视觉" });
     await expect(banner.locator(".spot-poster")).toBeVisible();
     await expect(banner.locator(".spot-wide")).toHaveCount(0);
-    await expect(banner.locator("h1 img")).toHaveAttribute("src", TMDB_LOGO);
+    await expect(banner.locator("h1 img")).toHaveAttribute("src", LOGO);
 
     await page.unroute(art);
     await page.route(art, (route) =>
@@ -253,7 +274,7 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
       }),
     );
     await page.reload();
-    await expect(banner.getByRole("heading", { level: 1, name: "斩服少女" })).toBeVisible();
+    await expect(banner.getByRole("heading", { level: 1, name: "群青列车" })).toBeVisible();
     await expect(banner.locator("h1 img")).toHaveCount(0);
     await expect(banner.locator(".spot-poster")).toBeVisible();
     await banner.getByLabel("更多操作").click();
@@ -268,7 +289,7 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     });
     await page.goto("/#/wall");
     const hero = page.getByRole("region", { name: "精选" });
-    await hero.getByRole("button", { name: /^精选 \d+：斩服少女$/ }).click();
+    await hero.getByRole("button", { name: /^精选 \d+：群青列车$/ }).click();
     await page.evaluate(() => {
       const seen: { main: string; height: number; shown: boolean; title: string; text: string }[] = [];
       (window as unknown as { __frames: typeof seen }).__frames = seen;
@@ -291,8 +312,8 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
       requestAnimationFrame(tick);
     });
     await hero.getByRole("link", { name: "订阅追更" }).click();
-    await expect(page).toHaveURL(new RegExp(`#/work/tmdb/tv/${KLK}\\?subject=\\d+`));
-    await expect(page.getByRole("heading", { level: 1, name: "斩服少女" })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`#/work/tmdb/tv/${TRAIN}\\?subject=\\d+`));
+    await expect(page.getByRole("heading", { level: 1, name: "群青列车" })).toBeVisible();
     await expect(page.getByLabel("下载季")).toBeVisible();
     await page.waitForTimeout(300);
     const frames: { main: string; height: number; shown: boolean; title: string; text: string }[] =
@@ -306,7 +327,7 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     const firstShown = frames.findIndex((f) => f.shown);
     expect(firstShown).toBeGreaterThan(0);
     expect(frames.slice(firstShown).every((f) => f.shown)).toBe(true);
-    expect(new Set(frames.map((f) => f.title).filter(Boolean))).toEqual(new Set(["斩服少女"]));
+    expect(new Set(frames.map((f) => f.title).filter(Boolean))).toEqual(new Set(["群青列车"]));
     // 中间不再闪过条目页、「作品详情」占位或「正在读取季集」之类的半成品。
     for (const frame of frames) {
       expect(frame.text).not.toContain("正在匹配作品");
@@ -504,7 +525,7 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
 });
 
 test("没有刮削到图的作品，主视觉退回海报和文字标题", async ({ page }) => {
-  // 默认的测试服务用虚构条目，它们没有 Logo 和横幅。
+  // 「海边的夏末」没有 Logo 和横幅。
   await page.goto("/#/wall");
   const hero = page.getByRole("region", { name: "精选" });
   await hero.getByRole("button", { name: /^精选 \d+：海边的夏末$/ }).click();
@@ -517,6 +538,8 @@ test("精选的文字、主按钮与海报随系统或手动配色一起切换",
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
   await page.goto("/#/wall");
   const hero = page.getByRole("region", { name: "精选" });
+  // 换到一部没有横幅的：下面看的是海报这种画法。减弱动效时精选不自动翻页。
+  await hero.getByRole("button", { name: /^精选 \d+：海边的夏末$/ }).click();
   const poster = hero.locator(".spot-slide.is-active .spot-poster");
   const title = hero.getByRole("heading", { level: 2 });
   const primary = hero.locator(".spot-primary");

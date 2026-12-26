@@ -14,8 +14,6 @@ Posters come in languages too. The poster language setting picks which one a wor
 season) shows; where the source has none in that language the default poster stays.
 """
 
-import base64
-import binascii
 import hashlib
 import logging
 import re
@@ -472,6 +470,16 @@ def _allowed_url(value):
     )
 
 
+def _pickable(config, provider, kind, source_id, value):
+    """An https address or an upload; offline, also a bundled picture the records offer."""
+    if _allowed_url(value):
+        return True
+    if namespace(config) != "demo":
+        return False
+    offered = fixtures.artwork(provider, kind, numeric_id(source_id))
+    return any(item["url"] == value for slot in ("logos", "backdrops") for item in offered[slot])
+
+
 def choose(
     root,
     config,
@@ -499,14 +507,14 @@ def choose(
         if logo_mode not in ("auto", "image", "text", *(("inherit",) if scoped else ())):
             raise CatalogError("标题样式无效")
         if logo_mode == "image":
-            if not _allowed_url(logo_url):
+            if not _pickable(config, provider, kind, source_id, logo_url):
                 raise CatalogError("标题 Logo 需要 https 图片地址或已上传的图片")
             current["logo_url"] = logo_url
         else:
             current["logo_url"] = ""
         current["logo_mode"] = logo_mode
     if backdrop_url is not None:
-        if backdrop_url and not _allowed_url(backdrop_url):
+        if backdrop_url and not _pickable(config, provider, kind, source_id, backdrop_url):
             raise CatalogError("横幅背景需要 https 图片地址或已上传的图片")
         current["backdrop_url"] = backdrop_url
     with db_at(root) as con:
@@ -553,29 +561,19 @@ def _upload_dir(root):
     return Path(root) / "artwork"
 
 
-def save_upload(root, content):
+def save_upload(root, raw):
     """Keep an uploaded logo or backdrop; returns the address it is served at.
 
-    ``content`` is the image as uploaded (multipart/form-data bytes). Pages opened before
-    uploads moved to multipart still send base64 text, which is accepted but deprecated.
+    ``raw`` is the image as uploaded (multipart/form-data bytes).
     """
-    if isinstance(content, bytes):
-        # 接口最多读上限多一个字节，超出即与旧的 base64 上传一样返回 413。
-        if len(content) > UPLOAD_LIMIT:
-            raise CatalogError("图片不能超过 4 MiB", 413)
-        raw = content
-    else:
-        if not isinstance(content, str) or len(content) > UPLOAD_LIMIT * 4 // 3 + 8:
-            raise CatalogError("图片不能超过 4 MiB", 413)
-        try:
-            raw = base64.b64decode(content, validate=True)
-        except (ValueError, binascii.Error):
-            raise CatalogError("图片内容编码无效", 422) from None
+    # 接口最多读上限多一个字节，超出即返回 413。
+    if len(raw) > UPLOAD_LIMIT:
+        raise CatalogError("图片不能超过 4 MiB", 413)
     kind = next(
         ((ext, mime) for magic, ext, mime in _UPLOAD_TYPES if raw.startswith(magic)),
         ("webp", "image/webp") if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP" else None,
     )
-    if not kind or len(raw) > UPLOAD_LIMIT:
+    if not kind:
         raise CatalogError("仅支持 4 MiB 以内的 PNG、WebP 或 JPEG 图片", 422)
     folder = _upload_dir(root)
     folder.mkdir(parents=True, exist_ok=True)

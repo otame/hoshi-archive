@@ -1,19 +1,21 @@
 import { useState } from "react";
 import { useLoad } from "../api/load";
 import type { ActivityPage, ActivityQuery } from "../api/types";
-import { usePollTick } from "../lib/polling";
+import { usePolling } from "../lib/polling";
 
 export function useActivityPage({ scope, category, collection_id }: ActivityQuery) {
   const [cursors, setCursors] = useState<number[]>([]);
   const [tick, setTick] = useState(0);
   const before = cursors.at(-1);
-  const poll = usePollTick(5000, { enabled: !before });
   const params = new URLSearchParams();
   if (scope) params.set("scope", scope);
   if (category) params.set("category", category);
   if (collection_id) params.set("collection_id", collection_id);
   if (before) params.set("before", String(before));
-  const { data, loading, error } = useLoad<ActivityPage>("/activity?" + params, tick + poll);
+  const { data, loading, error, refresh: reread } = useLoad<ActivityPage>("/activity?" + params, tick);
+  // 日志自己看不出「还有事在走」：刚有新记录、刚做过操作的那一阵照 5 秒读（usePolling 的通用规则），
+  // 安静下来就放慢。翻到更早的记录时不刷新。
+  usePolling(reread, { fastMs: 5000, active: !!error, enabled: !before });
   const next = data?.next_before;
   return {
     data,

@@ -161,8 +161,8 @@ test("U2 账号登录失效后改用 Cookie，登录凭据不会进设置草稿"
   await page.route("**/api/u2/test", route => route.fulfill({
     status: 409, json: { code: "AUTH_REQUIRED", detail: "U2 登录已失效" },
   }));
-  await page.goto("/#/settings?section=download&panel=prowlarr");
-  const card = page.locator("#settings-panel-prowlarr");
+  await page.goto("/#/settings?section=download&panel=u2");
+  const card = page.locator("#settings-panel-u2");
   await card.getByRole("button", { name: "账号登录" }).click();
   await expect(card.getByRole("img", { name: "U2 验证码" })).toBeVisible();
   await expect(card.getByLabel("U2 邮箱")).toBeFocused();
@@ -197,28 +197,24 @@ test("U2 账号登录失效后改用 Cookie，登录凭据不会进设置草稿"
   await expect(card.locator(".pill")).toHaveText("未登录");
 });
 
-test("U2 直连和 Prowlarr 共用保种设置，切换方式时只提交当前阈值", async ({ page }) => {
-  await page.goto("/#/settings?section=download&panel=prowlarr");
-  const card = page.locator("#settings-panel-prowlarr");
-  const mode = card.getByLabel("U2 连接方式");
+test("U2 保种设置换方式时只提交当前阈值", async ({ page }) => {
+  await page.goto("/#/settings?section=download&panel=u2");
+  const card = page.locator("#settings-panel-u2");
   const retention = card.getByLabel("U2 保种方式");
-  await expect(mode).toHaveValue("direct");
+  // U2 只有直连一种方式，卡片里不再有连接方式和索引器的输入。
+  await expect(card.locator("select")).toHaveCount(1);
   await expect(retention).toHaveValue("keep_seeding");
-  await mode.selectOption("prowlarr");
-  await expect(card.getByLabel("Prowlarr 地址")).toBeVisible();
   await retention.selectOption("ratio");
   await card.getByLabel("目标分享率").fill("0");
   await retention.selectOption("hours");
   await card.getByLabel("保种时长（小时）").fill("168");
   const save = page.waitForRequest(req => req.url().endsWith("/api/settings") && req.method() === "PUT");
   await dock(page).getByRole("button", { name: "保存设置" }).click();
-  expect((await save).postDataJSON()).toEqual({ u2_mode: "prowlarr", u2_retention: "hours", u2_seed_hours: "168" });
+  expect((await save).postDataJSON()).toEqual({ u2_retention: "hours", u2_seed_hours: "168" });
   await expect(page.getByText("设置已保存")).toBeVisible();
   await page.reload();
-  await expect(mode).toHaveValue("prowlarr");
-  await mode.selectOption("direct");
+  await expect(retention).toHaveValue("hours");
   await expect(card.getByLabel("保种时长（小时）")).toHaveValue("168");
-  await dock(page).getByRole("button", { name: "撤销更改" }).click();
 });
 
 test("每张服务卡各自保留测试结果，只在影响它的字段改动时失效，失败时侧栏标出异常", async ({ page }) => {

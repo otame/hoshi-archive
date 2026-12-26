@@ -3,14 +3,14 @@ import re
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
-from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit
 from xml.etree import ElementTree
 
 from ..release_groups import credited_groups
 from ..settings import proxy_address
 from ..settings_ui import settings_path
 from .torrents import TransferError, magnet_payload
-from .transport import Http, base_url, origin
+from .transport import Http
 
 BASES = {"nyaa": "https://nyaa.si", "dmhy": "https://share.dmhy.org"}
 SOURCES = (*BASES, "u2")
@@ -152,21 +152,8 @@ def safe_link(source, url, config, *, detail=False):
     if not url:
         return ""
     if source == "u2":
-        if config.get("u2_mode") == "direct":
-            return url if not detail and U2_REFERENCE.fullmatch(url) else ""
-        try:
-            # Details can carry private tracker tokens. Expose only the origin label.
-            if detail or origin(url) != origin(base_url(config.get("prowlarr_url"), "prowlarr_url")):
-                return ""
-            parsed = urlsplit(url)
-            if parsed.query:
-                pairs = parse_qsl(parsed.query, keep_blank_values=True)
-                filtered = [(k, v) for k, v in pairs if k.lower() != "apikey"]
-                if len(filtered) != len(pairs):
-                    return parsed._replace(query=urlencode(filtered)).geturl()
-            return url
-        except (ValueError, TransferError):
-            return ""
+        # Details can carry private tracker tokens, so only the download reference is kept.
+        return url if not detail and U2_REFERENCE.fullmatch(url) else ""
     if not detail and url.startswith("magnet:?"):
         return url
     if source == "mikan":
@@ -299,8 +286,14 @@ def _xml_preview_text(body):
     return body.decode("utf-8", "replace")
 
 
-def parse_feed(body, source, config):
+def rss_items(body, unreadable="无法识别来源的 RSS 内容"):
+    """The <item> elements of an RSS document, for the search sources and the tracked feeds alike.
+
+    A document that declares a DOCTYPE or entities is refused before it reaches the XML
+    parser (entity expansion, external entities), in whatever encoding it claims to be.
+    """
     try:
+        body = bytes(body)
         upper_raw = body.upper()
         upper_text = _xml_preview_text(body).upper()
         if (
@@ -314,9 +307,13 @@ def parse_feed(body, source, config):
         if local(root.tag) != "rss" or root.find("channel") is None:
             raise ValueError
     except (ElementTree.ParseError, ValueError):
-        raise TransferError("PARSE_FAILED", "无法识别来源的 RSS 内容", 502) from None
+        raise TransferError("PARSE_FAILED", unreadable, 502) from None
+    return root.findall("./channel/item")
+
+
+def parse_feed(body, source, config):
     result = []
-    for item in root.findall("./channel/item"):
+    for item in rss_items(body):
         tags = {local(i.tag): (i.text or "").strip() for i in item}
         attrs = {
             i.get("name"): i.get("value", "") for i in item if local(i.tag) == "attr"
@@ -331,7 +328,7 @@ def parse_feed(body, source, config):
             (
                 u
                 for u in links
-                if u and (source == "u2" or u.startswith("magnet:") or ".torrent" in u)
+                if u and (u.startswith("magnet:") or ".torrent" in u)
             ),
             "",
         )
@@ -509,10 +506,7 @@ def source_http(source, config):
     proxy = ""
     if source in BASES and source in config.get("proxy_services", []):
         proxy = proxy_address(config)
-    return Http(
-        direct=True, proxy=proxy, timeout=config.get("probe_timeout", 12),
-        field="prowlarr_url" if source == "u2" else None,
-    )
+    return Http(direct=True, proxy=proxy, timeout=config.get("probe_timeout", 12))
 
 
 def public_page(http, source, config, url, params):
@@ -550,33 +544,8 @@ def dmhy_keyword(query):
 
 
 def query_source(source, query, config, page=0):
+    """Search a public site. U2 is searched with its own session, see u2.query."""
     http = source_http(source, config)
-    if source == "u2":
-        url, key, index = (
-            config.get("prowlarr_url"),
-            config.get("prowlarr_key"),
-            str(config.get("u2_indexer") or ""),
-        )
-        if not url or not key or not index.isdecimal():
-            field = "prowlarr_url" if not url else "prowlarr_key" if not key else "u2_indexer"
-            raise TransferError(
-                "CONFIG_REQUIRED",
-                f"请在{settings_path(field)}配置 Prowlarr 和 U2 索引器，也可以上传原始种子",
-                field=field,
-            )
-        api = base_url(url, "prowlarr_url") + "/" + index + "/api"
-        body = http.get(
-            api,
-            params={"t": "search", "q": query, "limit": 100, "offset": page * 100},
-            headers={"X-Api-Key": key},
-        )
-        if b"<error " in body[:2048].lower():
-            raise TransferError(
-                "INDEXER_ERROR", "U2 搜索失败，请在 Prowlarr 检查索引器及登录状态", 502,
-                field="u2_indexer",
-            )
-        items = parse_feed(body, source, config)
-        return items, len(items) >= 100
     if source == "nyaa" and page == 0:
         url, params = BASES[source] + "/", {"page": "rss", "q": query, "c": "1_0"}
         return parse_feed(

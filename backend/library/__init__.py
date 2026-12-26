@@ -219,7 +219,7 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         }
 
     def organize_status(self, c):
-        """H75：分开报告下载、等待整理、识别分集、可选字幕和可入库阶段及队列占用。
+        """分开报告下载、等待整理、识别分集、可选字幕和可入库阶段及队列占用。
 
         ``c`` 是详情接口组装的片单，已带上 staging 和 adoption_state，这里不再读一遍账本。
         """

@@ -5,23 +5,12 @@
 @layer pages {
 
 /* ---- 类别颜色 ---- */
-.cat-all { --cat: #636366; }
-.cat-tracking { --cat: #00a896; }
-.cat-download { --cat: #0a84ff; }
-.cat-subtitle { --cat: #bf5af2; }
-.cat-library { --cat: #30b158; }
-.cat-system { --cat: #8e8e93; }
-.cat-attention,
-.needs-attention { --cat: #ff9500; }
-
 .activity-badge {
   display: grid;
   place-items: center;
   flex: none;
   width: 30px;
   height: 30px;
-  border-radius: 8px;
-  color: #fff;
   background: var(--cat);
 }
 .activity-badge svg {
@@ -65,7 +54,6 @@
 .activity-filters .activity-badge {
   width: 26px;
   height: 26px;
-  border-radius: 7px;
 }
 .activity-count {
   margin-left: auto;
@@ -161,7 +149,6 @@
   font-size: 20px;
   font-weight: 700;
   line-height: 24px;
-  letter-spacing: -0.01em;
   color: var(--ink);
 }
 .activity-feed h2 small {

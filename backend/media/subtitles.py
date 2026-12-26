@@ -328,7 +328,7 @@ def can_assign(data_dir, collection, candidate_id, key):
 
 
 def candidate_preview(data_dir, collection, candidate_id, limit=12):
-    """H76：展开候选字幕时按需读取预览对白，避免把整份预览正文在每一集里重复传输。"""
+    """展开候选字幕时按需读取预览对白，避免把整份预览正文在每一集里重复传输。"""
     with database(data_dir) as db:
         record = db.execute(
             "SELECT item FROM subtitles WHERE collection=? AND id=?",

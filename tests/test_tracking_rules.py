@@ -13,10 +13,12 @@ from backend.transfers.torrents import TransferError
 @pytest.mark.parametrize(
     "title,exp_ep,exp_rev,exp_decimal",
     [
+        ("[桜都字幕组] 潮汐电台 / Shiosai Radio [04v3][1080p][简体内嵌].mp4", 4, 3, False),
         ("[千夏字幕组][潮汐电台][第11话v2][1080p_HEVC][简繁内封].mkv", 11, 2, False),
         ("[VCB-Studio] Show [SP01][Recap][Ma10p_1080p].mkv", 1, 1, False),
         # Pure decimal episodes & unnumbered recaps MUST be flagged as DECIMAL_OR_RECAP.
         ("[喵萌奶茶屋] 潮汐电台 [12.5][1080p][简中内嵌].mp4", None, 1, True),
+        ("[ANi] 潮汐电台 S01E07.5 [1080p WEB-DL].mp4", None, 1, True),
         ("[桜都字幕组] 潮汐电台 第12.5话 [1080p].mp4", None, 1, True),
         ("[SubsPlease] Shiosai Radio - Recap (1080p).mkv", None, 1, True),
     ],

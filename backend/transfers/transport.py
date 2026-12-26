@@ -1,11 +1,12 @@
 import http.client
 import json
 import threading
-from urllib import error, parse, request
+from urllib import parse
 
 import requests
 from requests.adapters import HTTPAdapter
 
+from .. import USER_AGENT
 from ..rate_limit import DOMAIN_LIMITER
 from ..settings_ui import settings_path
 from .torrents import TransferError
@@ -15,7 +16,6 @@ _SESSION_LOCK = threading.Lock()
 _SESSIONS: dict[tuple, requests.Session] = {}
 _MAX_POOLED_SESSIONS = 16
 _REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
-_ORIG_OPENER_OPEN = request.OpenerDirector.open
 
 
 def _pooled_session(direct: bool, proxy: str, cookie_jar):
@@ -89,18 +89,6 @@ def _check_redirect_origin(current_url, newurl, sibling_hosts):
         )
 
 
-class SafeRedirect(request.HTTPRedirectHandler):
-    """Follow redirects on the same origin, or to an explicitly trusted HTTPS sibling host."""
-
-    def __init__(self, sibling_hosts=frozenset()):
-        super().__init__()
-        self.sibling_hosts = frozenset(h.lower() for h in sibling_hosts)
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        _check_redirect_origin(req.full_url, newurl, self.sibling_hosts)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
 def conditional_headers(etag, last_modified):
     headers = {}
     if etag:
@@ -137,7 +125,9 @@ class Http:
         sibling_hosts=frozenset(),
         field=None,
         cookie_jar=None,
+        session=None,
     ):
+        """``session``：代替连接池里的会话（requests.Session 的接口），不传时按代理和登录态复用。"""
         self.field = field
         self.rate_limit = bool(rate_limit)
         self.timeout = timeout
@@ -145,25 +135,7 @@ class Http:
         self.proxy = proxy or ""
         self.sibling_hosts = frozenset(h.lower() for h in sibling_hosts)
         self.cookie_jar = cookie_jar
-        self._custom_opener = None
-
-    @property
-    def opener(self):
-        if self._custom_opener is not None:
-            return self._custom_opener
-        handlers = [
-            SafeRedirect(self.sibling_hosts),
-            request.HTTPCookieProcessor(self.cookie_jar),
-        ]
-        if self.proxy:
-            handlers.append(request.ProxyHandler({"https": self.proxy, "http": self.proxy}))
-        elif self.direct:
-            handlers.append(request.ProxyHandler({}))
-        return request.build_opener(*handlers)
-
-    @opener.setter
-    def opener(self, value):
-        self._custom_opener = value
+        self._session = session
 
     def get(self, url, *, params=None, headers=None, until=None):
         if params:
@@ -175,7 +147,8 @@ class Http:
         """只有使用用户填写的服务地址时，才引导检查对应的连接设置。"""
         if field:
             if code == "AUTH_REQUIRED":
-                field = "prowlarr_key" if field == "prowlarr_url" else "qb_api_key"
+                # 用户填写地址的服务目前只有 qBittorrent，被拒绝时该查的是它的 API Key。
+                field = "qb_api_key"
             message += f"。请核对{settings_path(field)}中的连接信息"
         return TransferError(code, message, status, field=field)
 
@@ -200,22 +173,13 @@ class Http:
     def _request(self, url, *, headers, data=None, until=None, validators=None, max_bytes=MAX_RESPONSE):
         if self.rate_limit:
             DOMAIN_LIMITER.acquire(url)
-        hdr = {"User-Agent": "AnimeBDShelf/1.0", **(headers or {})}
+        hdr = {"User-Agent": USER_AGENT, **(headers or {})}
         # Conditional requests are for feeds, not user-configured service connections.
         field = self.field
         if validators is not None:
             hdr.update(conditional_headers(*validators))
             field = None
-        if self._custom_opener is not None or request.OpenerDirector.open is not _ORIG_OPENER_OPEN:
-            return self._request_opener(
-                url, hdr, field, data=data, until=until, validators=validators, max_bytes=max_bytes
-            )
-        return self._request_pooled(
-            url, hdr, field, data=data, until=until, validators=validators, max_bytes=max_bytes
-        )
-
-    def _request_pooled(self, url, hdr, field, *, data=None, until=None, validators=None, max_bytes=MAX_RESPONSE):
-        session = _pooled_session(self.direct, self.proxy, self.cookie_jar)
+        session = self._session or _pooled_session(self.direct, self.proxy, self.cookie_jar)
         method = "POST" if data is not None else "GET"
         req_headers = {"Accept-Encoding": "gzip, deflate", **hdr}
         current_url = url
@@ -286,59 +250,6 @@ class Http:
             raise self._service_error(
                 "UPSTREAM_UNAVAILABLE", "外部服务暂时不可达，请检查连接后重试", 503, field
             ) from None
-
-    def _request_opener(self, url, hdr, field, *, data=None, until=None, validators=None, max_bytes=MAX_RESPONSE):
-        req = request.Request(url, data=data, headers=hdr)
-        try:
-            with self.opener.open(req, timeout=self.timeout) as response:
-                if until is not None:
-                    return _read_until(response, until)
-                body = response.read(max_bytes + 1)
-                if len(body) > max_bytes:
-                    raise TransferError("RESPONSE_LIMIT", "来源响应过大", 502)
-                if validators is not None:
-                    return conditional_result(response, body)
-                return body
-        except error.HTTPError as exc:
-            exc.close()
-            if exc.code == 304 and validators is not None:
-                return conditional_result(exc, b"", *validators)
-            if exc.code in (401, 403):
-                raise self._service_error(
-                    "AUTH_REQUIRED", "授权失效，请检查账号、索引器或访问权限", 502, field
-                ) from None
-            if exc.code == 429:
-                DOMAIN_LIMITER.note_retry_after(url, (exc.headers or {}).get("Retry-After"))
-                raise TransferError("RATE_LIMITED", "来源暂时限流，请稍后重试", 503) from None
-            raise TransferError(
-                "UPSTREAM_HTTP", f"外部服务返回 HTTP {exc.code}", 502, http_status=exc.code
-            ) from None
-        except (OSError, error.URLError, http.client.HTTPException) as exc:
-            if isinstance(getattr(exc, "reason", exc), TimeoutError):
-                raise self._service_error(
-                    "UPSTREAM_TIMEOUT", "连接或读取来源超时", 503, field
-                ) from None
-            raise self._service_error(
-                "UPSTREAM_UNAVAILABLE", "外部服务暂时不可达，请检查连接后重试", 503, field
-            ) from None
-
-
-def _read_until(response, done):
-    """Read piece by piece and stop as soon as done(body) holds.
-
-    Leaving early closes the connection, so the rest is never downloaded. That matters
-    for pages a server renders slowly as it sends them, with the useful part on top.
-    """
-    body = bytearray()
-    # read1 hands back what has arrived; read(n) would wait for all n bytes.
-    read = getattr(response, "read1", None) or response.read
-    while chunk := read(64 * 1024):
-        body += chunk
-        if len(body) > MAX_RESPONSE:
-            raise TransferError("RESPONSE_LIMIT", "来源响应过大", 502)
-        if done(body):
-            break
-    return bytes(body)
 
 
 def json_data(raw):

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { usePollTick } from "../../lib/polling";
+import { usePolling } from "../../lib/polling";
 import { Notice, Pill } from "../../components/ui";
 import { api } from "../../api/client";
 import { useAction, useLoad } from "../../api/load";
@@ -11,8 +11,9 @@ import { Blocked, Card, Check, FieldError, type Form, Select } from "../fields";
 // 自动洗版的现状：有几部在等新版本、几部正在下。读的是已保存的设置。
 function UpgradeOverview({ enabled, blocked, disabled }: { enabled: boolean; blocked: string; disabled: boolean }) {
   const [tick, setTick] = useState(0);
-  const poll = usePollTick(5000, { enabled });
-  const { data } = useLoad<UpgradeSummary>(enabled ? "/upgrade" : "", tick + poll);
+  const { data, refresh } = useLoad<UpgradeSummary>(enabled ? "/upgrade" : "", tick);
+  // 有洗版的下载在进行时照 5 秒读，只是在等新版本出现时放慢。
+  usePolling(refresh, { fastMs: 5000, active: !!data?.downloading, enabled });
   const action = useAction();
   const [queued, setQueued] = useState(false);
   useEffect(() => {

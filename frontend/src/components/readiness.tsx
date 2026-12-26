@@ -102,6 +102,45 @@ export function scopePending(c: Data): number {
   return c.state === "active" && !c.cancelled ? c.report?.scope_candidates?.length || 0 : 0;
 }
 
+// 下载任务自己还会往下走的几种状态。在下载器里暂停了的、被拦下等人处理的不在其中。
+const movingTransfers = ["submitting", "queued", "metadata", "checking", "downloading", "retiring"];
+// 片单页的整理进度停在这两步时，等的是人（选字幕、核对入库）。
+const heldStages = ["selectable_subtitles", "ready_to_archive"];
+
+/**
+ * 这张片单眼下有没有不用人管、自己会往下走的事：暂停、继续、删除还没做完，下载任务在排队或在下，
+ * 在整理、在写入媒体库，或者在等 Plex 扫描。定时刷新按它定间隔（lib/polling.ts 的 usePolling）：
+ * 页面上的片单都停着时不必盯得那么紧。
+ * 等人处理的（待选片源、待核对入库、缺字幕、出了问题）和只能等的（还没播出、字幕组还没发）都不算。
+ * 片库列表里的一项和片单详情都能问；详情多知道的几件事（staging 之后的）列表里没有，自然略过。
+ */
+export function inFlight(c: Data): boolean {
+  if (c.state !== "active") return c.state !== "paused";
+  if (c.cancelled) return false;
+  const stages: Record<string, number> = c.readiness?.stages || {};
+  const transfers = c.download_progress;
+  if (transfers?.statuses?.some((status: string) => movingTransfers.includes(status))) return true;
+  if (transfers?.cloud && transfers.cloud.phase !== "failed") return true;
+  if (stages.plex) return true;
+  if (
+    c.staging ||
+    c.mapping_progress?.updating ||
+    // 后端自己说「过一会儿再来看」：在等整理、在识别分集，或者有预览正在生成。
+    c.organize_progress?.retry_after ||
+    c.adoption_state?.phase === "scanning" ||
+    c.subtitle_autofill?.state === "queued"
+  )
+    return true;
+  // 下载好了还没入库的集：没停下来等人，就是后台正在整理。
+  const held =
+    c.awaiting_preview ||
+    heldStages.includes(c.organize_progress?.stage) ||
+    c.failure ||
+    c.report?.issues?.length ||
+    scopePending(c);
+  return !!stages.organizing && !held;
+}
+
 export function readyCount(c: Data): { label: string; done: number; total: number } {
   const r = c.readiness || {};
   const plex = r.plex && r.plex !== "off";

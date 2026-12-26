@@ -83,19 +83,15 @@ def test_settings_default_to_title_only_folder_and_original_episode_name(tmp_pat
         "Movies/星轨档案 剧场版 (2025) {tmdb-900002}/星轨档案 剧场版 (2025).mkv"
     )
 
-    # 没有年份时不留空括号。
-    naming = Naming("title_year", "{{season_episode}}")
-    assert plex_path("TV", {**WORK, "year": None}, EPISODE, ".MKV", naming) == Path(
-        "TV/星轨档案/S01/S01E03.mkv"
-    )
 
-
-def test_tvdb_folder_tags_use_the_series_id_or_the_known_movie_id(tmp_path):
+def test_tvdb_series_preview_uses_the_series_id_without_creating_the_path(tmp_path):
     work = {**WORK, "provider": "tvdb", "source_id": "17"}
     path = plex_path(tmp_path, work, EPISODE, ".mkv")
     assert path == tmp_path / "星轨档案 (2023) {tvdb-17}/S01/S01E03 - 星轨档案 (2023).mkv"
     assert not list(tmp_path.iterdir())
 
+
+def test_tvdb_movie_uses_tmdb_then_imdb_and_omits_an_unknown_tag():
     # TVDB 电影没有外部标识时省略标签，路径仍须清理片名里的保留字符。
     movie = {"kind": "movie", "provider": "tvdb", "source_id": "8123", "year": 2025, "title": "CON:作品"}
     assert plex_path("Movies", movie, [], ".mkv") == Path("Movies/CON_作品 (2025)/CON_作品 (2025).mkv")
@@ -109,7 +105,14 @@ def test_tvdb_folder_tags_use_the_series_id_or_the_known_movie_id(tmp_path):
     )
 
 
-def test_episode_template_variables_and_long_title_truncation():
+def test_title_year_omits_missing_year_and_keeps_the_episode_number():
+    naming = Naming("title_year", "{{season_episode}}")
+    assert plex_path("TV", {**WORK, "year": None}, EPISODE, ".MKV", naming) == Path(
+        "TV/星轨档案/S01/S01E03.mkv"
+    )
+
+
+def test_episode_template_variables_and_merged_episodes():
     template = (
         "{{season_episode}} {{original_title}} {{tmdbid}} "
         "S{{ '%02d'|format(season|int) }}E{{ '%02d'|format(episode) }}"
@@ -124,6 +127,8 @@ def test_episode_template_variables_and_long_title_truncation():
         == "S01E01-E02 Hoshi 900001 S01E01-2 A_B"
     )
 
+
+def test_long_titles_are_shortened_before_the_episode_number():
     long_work = {**WORK, "title": "長" * 120}
     stem = episode_stem(
         long_work, EPISODE, "{{title}} {{original_title}} - {{season_episode}}"
@@ -144,6 +149,7 @@ def test_episode_template_variables_and_long_title_truncation():
         ("{{title}}/S{{season}}/{{season_episode}}", "不能包含 /"),
         ("{{season_episode}}{{fileExt}}", "扩展名会自动加上"),
         ("{{ title.__class__ }}{{season_episode}}", "只支持"),
+        ("{{ range(9) }}{{season_episode}}", "只支持"),
         ("{{season_episode}}{{ title|center(99999) }}", "不支持过滤器 center"),
         ("{{season_episode}}{{ '%09999d'|format(1) }}", "宽度"),
         ("{{season_episode", "语法错误"),
@@ -316,6 +322,23 @@ def _movie_fixture(tmp_path):
         },
     ]
     return tmp_path, config, collection, assets
+
+
+@pytest.mark.integration
+def test_new_movie_defaults_to_title_only_and_places_extras_together(tmp_path):
+    data, cfg, collection, assets = _movie_fixture(tmp_path)
+    cfg = {
+        **cfg,
+        "movie_folder_format": "title",
+        "movie_file_template": DEFAULT_MOVIE_TEMPLATE,
+    }
+    plan = build_plan(data, cfg, collection, assets)
+    dest = Path(plan["rows"][0]["destination"])
+    movie_root = Path(cfg["movie_root"]).resolve()
+    assert dest == movie_root / "星轨档案 剧场版/星轨档案 剧场版.mkv"
+    assert not apply_plan(data, cfg, collection, plan)["issues"]
+    assert dest.is_file()
+    assert (movie_root / "星轨档案 剧场版/Other/Trailer.mkv").is_file()
 
 
 @pytest.mark.integration

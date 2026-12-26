@@ -2,6 +2,7 @@
 
 import io
 import zipfile
+from types import SimpleNamespace
 
 import py7zr
 import pytest
@@ -63,7 +64,7 @@ def test_subtitle_queries_are_canonical_and_follow_only_the_same_api(monkeypatch
             return Reply(301, headers={"Location": "/api/v1/subtitles?a=1"})
         return Reply(200, {"data": ["hit"]})
 
-    monkeypatch.setattr(network.requests, "request", request)
+    monkeypatch.setattr(network, "_os_session", lambda no_env, proxy: SimpleNamespace(request=request))
     params = {"type": "episode", "languages": "zh-CN", "episode_number": 1}
     assert network._os_json("GET", "subtitles", OS, params=params)["data"] == ["hit"]
     assert seen[0][1] == [
@@ -75,9 +76,8 @@ def test_subtitle_queries_are_canonical_and_follow_only_the_same_api(monkeypatch
 
     moved = Reply(301, headers={"Location": "https://elsewhere.invalid/api/v1/x"})
     calls = []
-    monkeypatch.setattr(
-        network.requests, "request", lambda *a, **k: calls.append(a) or moved
-    )
+    elsewhere = SimpleNamespace(request=lambda *a, **k: calls.append(a) or moved)
+    monkeypatch.setattr(network, "_os_session", lambda no_env, proxy: elsewhere)
     with pytest.raises(MediaError):
         network._os_json("GET", "subtitles", OS, params=params)
     assert len(calls) == 1

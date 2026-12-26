@@ -1,24 +1,24 @@
+"""片库设置：设置项登记表、默认值、保存前的校验。
+
+每个设置项只在 ``SETTINGS`` 登记表里声明一次（表排在它引用的单项校验函数后面）。默认值、
+环境变量覆盖、密钥名单、设置页的面板字段（settings_ui.PANEL_FIELDS）、PUT 和 GET
+/api/settings 的接口模型（schemas）、日志打码的字段名（logging_setup）都从表里得出。
+新增设置项时加一行，再到前端 settingsModel.ts 的 FIELDS 补上标签。
+"""
+
+import copy
 import os
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .release_groups import GROUP_NAMES
+from .schemas.base import PathMapping
 from .schemas.errors import SettingsError
-
-SECRET_FIELDS = {
-    "tmdb_token",
-    "tvdb_key",
-    "tvdb_pin",
-    "qb_password",
-    "qb_api_key",
-    "plex_token",
-    "proxy_url",
-    "prowlarr_key",
-    "opensubtitles_key",
-    "opensubtitles_password",
-    "bangumi_token",
-}
 
 PROXY_HOSTS = {
     "api.bgm.tv": "bangumi",
@@ -48,20 +48,47 @@ _MASKED_QUERY_KEYS = frozenset(
     {"token", "apikey", "api_key", "key", "passkey", "auth", "secret"}
 )
 
-BOOL_FIELDS = {
-    "rss_v2_enabled",
-    "tracking_season_end",
-    "upgrade_bd",
-    "plex_scan",
-    "bangumi_sync_watched",
-    "subtitle_pack_autofill",
-}
-UPGRADE_WEB_MODES = {"off", "any", "groups"}
-# 洗版下载卡住多久（下载器里实际在下的小时数）换下一个发行包；"0" 是不自动换。
-UPGRADE_STALL_HOURS = ("0", "24", "48", "72", "168")
-LIST_FIELDS = {"path_mappings", "proxy_services"}
-DICT_FIELDS = {"plex_section_tiers"}
-NON_STRING_FIELDS = BOOL_FIELDS | LIST_FIELDS | DICT_FIELDS
+TEXT, FLAG, CHOICE, LIST, MAP = "text", "flag", "choice", "list", "map"
+
+
+@dataclass(frozen=True)
+class Setting:
+    """登记表里的一个设置项。"""
+
+    name: str
+    # 设置页上的（分区, 面板），出错时的引导文案也指到这里。None：由部署决定，网页上不能改。
+    panel: tuple[str, str] | None
+    # 默认值。可调用时传入数据目录，返回默认值。
+    default: Any = ""
+    kind: str = TEXT
+    # choice 可选的取值；map 每个键可选的取值。
+    choices: tuple[str, ...] = ()
+    # 取值不在 choices 里时的提示。
+    invalid: str = ""
+    # list 每一项的类型。
+    item: Any = str
+    # 密钥：读取设置时不返回，只说明是否已填写；日志里打码。
+    secret: bool = False
+    # 服务地址：换了以后要清空的已存凭据。
+    clears: tuple[str, ...] = ()
+    # 单项校验：收下取值，返回规范化后的值，不合格抛 SettingsError。
+    check: Callable[[Any], Any] | None = None
+    # 只校验这次提交的值；没有提交时，已保存的值原样保留。
+    changed_only: bool = False
+    # 写进接口文档的说明。
+    about: str = ""
+    # GET /api/settings 文档里的类型和说明，和上面推出的不一样时才写。
+    view: Any = None
+    view_about: str = ""
+
+    @property
+    def env(self) -> str | None:
+        """覆盖默认值的环境变量。列表和映射不从环境变量读。"""
+        return None if self.kind in (LIST, MAP) else "ANIMEBD_" + self.name.upper()
+
+    def initial(self, data: Path):
+        """全新安装时的取值；``data`` 是下载和媒体库默认所在的数据目录。"""
+        return self.default(data) if callable(self.default) else copy.deepcopy(self.default)
 
 
 def known_media_roots(config) -> list[str]:
@@ -265,13 +292,6 @@ def _endpoint_key(value):
 
 
 def defaults(folder: Path, mode: str):
-    # Imported here: the media package imports this module.
-    from .media.naming import (
-        DEFAULT_EPISODE_TEMPLATE,
-        DEFAULT_FOLDER_FORMAT,
-        DEFAULT_MOVIE_TEMPLATE,
-    )
-
     data = (
         folder
         if mode == "demo"
@@ -279,86 +299,16 @@ def defaults(folder: Path, mode: str):
     )
     values = dict(
         mode=mode,
-        default_provider="tmdb",
-        # Which language of title logo to prefer; "off" keeps plain text titles.
-        title_logo="zh",
-        # Which language of poster the poster wall and the library show, where one exists.
-        poster_language="zh",
-        release_type="bdrip",
-        release_resolution="",
-        release_group="",
-        tmdb_token="",
-        tvdb_key="",
-        tvdb_pin="",
-        qb_url="",
-        qb_username="",
-        qb_password="",
-        qb_api_key="",
-        plex_url="",
-        plex_token="",
-        plex_section_tiers={},
-        plex_tracking_root="",
-        plex_web_url="",
-        # 入库后请 Plex 扫描写入的作品目录，不必等它自己发现新文件。
-        plex_scan=True,
-        proxy_mode="inherit",
-        proxy_url="",
-        proxy_services=["bangumi", "nyaa", "dmhy", "mikan", "anibt", "animegarden", "github"],
-        prowlarr_url="",
-        prowlarr_key="",
-        u2_indexer="",
-        u2_mode="direct",
-        u2_retention="keep_seeding",
-        u2_seed_ratio="1.5",
-        u2_seed_hours="72",
-        opensubtitles_key="",
-        opensubtitles_username="",
-        opensubtitles_password="",
-        # 后台给缺字幕的片单去 VCB 字幕论坛和喵萌奶茶屋找整季字幕包，对得上就下载选用。
-        subtitle_pack_autofill=True,
-        # Bangumi 个人令牌：海报墙标出收藏，首页列出在看；勾选后把 Plex 看完的集标为看过。
-        bangumi_token="",
-        bangumi_sync_watched=False,
-        download_root=str(data / "downloads"),
-        tv_root=str(data / "TV Shows"),
-        movie_root=str(data / "Movies"),
-        # Empty: tracked shows are published into tv_root like everything else.
-        tracking_root="",
-        font_root=str(data / "Fonts"),
-        tv_folder_format=DEFAULT_FOLDER_FORMAT,
-        tv_episode_template=DEFAULT_EPISODE_TEMPLATE,
-        movie_folder_format=DEFAULT_FOLDER_FORMAT,
-        movie_file_template=DEFAULT_MOVIE_TEMPLATE,
-        path_mappings=[],
-        mikan_base_url="https://mikanani.me",
-        rss_global_exclude="720p|合集|BIG5|招募",
-        rss_default_category="",
-        rss_v2_enabled=False,
-        # 季度完结处理：下完的追番在新季度开始时（或下完 7 天后）取消订阅、移到剧集库目录。
-        tracking_season_end=False,
-        # 自动洗版。upgrade_web：已入库的 WEB 扫到 BD 整季包时怎么办（off 不换 / any 任意 BD /
-        # groups 只换成指定压制组）。upgrade_bd：已入库的 BD 换成排名更靠前的指定压制组。
-        # upgrade_groups：指定压制组，逗号分隔，越靠前越优先。
-        # upgrade_stall_hours：洗版下载卡住多久换下一个发行包（小时，"0" 不换）。
-        upgrade_web="off",
-        upgrade_bd=False,
-        upgrade_groups="",
-        upgrade_stall_hours="48",
-        # 应用内更新：stable 只看正式版，prerelease 也看预发布版。镜像前缀拼在 GitHub 下载地址前。
-        update_channel="stable",
-        update_mirror="",
-        ffprobe=os.environ.get("FFPROBE_PATH", ""),
+        **{setting.name: setting.initial(data) for setting in SETTINGS},
     )
-    for key in values.keys() - {"mode", *LIST_FIELDS, *DICT_FIELDS}:
-        setting = os.environ.get("ANIMEBD_" + key.upper())
-        if setting is None:
+    for setting in SETTINGS:
+        raw = os.environ.get(setting.env) if setting.env else None
+        if raw is None:
             continue
-        if key in BOOL_FIELDS:
-            values[key] = _parse_env_bool(setting, values[key])
+        if setting.kind == FLAG:
+            values[setting.name] = _parse_env_bool(raw, values[setting.name])
         else:
-            values[key] = setting
-    if values["prowlarr_url"] and "ANIMEBD_U2_MODE" not in os.environ:
-        values["u2_mode"] = "prowlarr"
+            values[setting.name] = raw
     return values
 
 
@@ -373,11 +323,7 @@ def public_settings(config):
     from .media.naming import DEFAULT_EPISODE_TEMPLATE, DEFAULT_MOVIE_TEMPLATE
 
     return {
-        **{
-            k: v
-            for k, v in config.items()
-            if k not in SECRET_FIELDS and k != "qb_username"
-        },
+        **{k: v for k, v in config.items() if k not in SECRET_FIELDS},
         "configured": {key: bool(config.get(key)) for key in sorted(SECRET_FIELDS)},
         "supported_release_groups": GROUP_NAMES,
         "default_episode_template": DEFAULT_EPISODE_TEMPLATE,
@@ -420,18 +366,21 @@ def _reject_unknown_fields(config, patch):
     for key in patch:
         # The probe executable is chosen by the deployment (FFPROBE_PATH): a web session
         # must not be able to point the application at an arbitrary program.
-        if key not in config or key in {"mode", "ffprobe"}:
+        if key not in config or key in READ_ONLY:
             raise SettingsError("未知或只读设置字段", key, unknown=True)
+
+
+def _check_choice(value, *names):
+    """这几项的取值须在登记表列出的可选值里。"""
+    for name in names:
+        setting = SETTING[name]
+        if value[name] not in setting.choices:
+            raise SettingsError(setting.invalid, name)
 
 
 def _check_choices_and_types(value, patch):
     """元数据源、标题 Logo 和海报语言是否可选，文本字段是否为文本、开关字段是否为布尔值。"""
-    if value["default_provider"] not in ("tmdb", "tvdb"):
-        raise SettingsError("元数据源无效", "default_provider")
-    if value["title_logo"] not in ("zh", "ja", "en", "off"):
-        raise SettingsError("标题 Logo 语言无效", "title_logo")
-    if value["poster_language"] not in ("zh", "ja", "en"):
-        raise SettingsError("海报语言无效", "poster_language")
+    _check_choice(value, "default_provider", "title_logo", "poster_language")
     for key, item in value.items():
         # 旧版保存的 Plex 侧路径可能不符合现行规则，无关修改不应被它拦下。
         if key == "plex_tracking_root" and key not in patch:
@@ -451,13 +400,14 @@ def _mikan_base_url(raw):
     return url
 
 
-def _check_global_exclude(pattern):
+def _rss_global_exclude(pattern):
     """全局排除正则留空可以；填了须能安全编译。"""
     if pattern:
         try:
             validate_safe_regex(pattern, max_len=500)
         except ValueError as exc:
             raise SettingsError(f"全局排除正则无效：{exc}", "rss_global_exclude") from None
+    return pattern
 
 
 def _rss_default_category(raw):
@@ -468,11 +418,9 @@ def _rss_default_category(raw):
     return category
 
 
-def _proxy_services(mode, services):
-    """校验代理模式和走代理的服务，返回去重后的服务列表。"""
-    message = "请选择有效的代理模式和服务"
-    if mode not in {"inherit", "custom", "off"}:
-        raise SettingsError(message, "proxy_mode")
+def _proxy_services(services):
+    """校验走代理的服务，返回去重后的服务列表。"""
+    message = SETTING["proxy_mode"].invalid
     if not isinstance(services, list):
         raise SettingsError(message, "proxy_services")
     for index, service in enumerate(services):
@@ -493,28 +441,17 @@ def _check_proxy_url(mode, address):
 
 
 def _qb_api_key(raw):
-    """去掉首尾空白后的 qBittorrent API Key，须是 WebUI 生成的格式。"""
+    """去掉首尾空白后的 qBittorrent API Key，须是 WebUI 生成的格式。留空是清除已保存的 Key。"""
+    if not raw:
+        return raw
     key = raw.strip()
     if not re.fullmatch(r"qbt_[A-Za-z0-9]{28}", key):
         raise SettingsError("请输入 qBittorrent WebUI 生成的 32 位 API Key", "qb_api_key")
     return key
 
 
-def _check_release_preferences(release_type, resolution):
-    """片源类型和分辨率偏好须在可选范围内。"""
-    message = "片源类型或分辨率偏好无效"
-    if release_type not in {"bdrip", "remux"}:
-        raise SettingsError(message, "release_type")
-    if resolution not in {"", "2160p", "1080p", "720p", "480p"}:
-        raise SettingsError(message, "release_resolution")
-
-
-def _upgrade_groups(upgrade_web, upgrade_bd, raw_groups, stall_hours):
-    """校验自动洗版方式、卡住换下一个的时长和指定压制组，返回规范化后的压制组文本。"""
-    if upgrade_web not in UPGRADE_WEB_MODES:
-        raise SettingsError("WEB 洗版方式无效", "upgrade_web")
-    if stall_hours not in UPGRADE_STALL_HOURS:
-        raise SettingsError("洗版下载卡住多久换下一个的时长无效", "upgrade_stall_hours")
+def _upgrade_groups(upgrade_web, upgrade_bd, raw_groups):
+    """校验指定压制组，返回规范化后的压制组文本。洗版方式用到它时不能留空。"""
     from .upgrade.rules import parse_groups
 
     wanted_groups = parse_groups(raw_groups)
@@ -533,8 +470,7 @@ def _upgrade_groups(upgrade_web, upgrade_bd, raw_groups, stall_hours):
 def u2_retention(config):
     """校验设置并转换为任务保种策略。只启用一个达标条件，避免另一个条件提前触发清理。"""
     policy = config.get("u2_retention", "keep_seeding")
-    if policy not in ("keep_seeding", "ratio", "hours", "retire_on_publish"):
-        raise SettingsError("请选择有效的 U2 保种方式", "u2_retention")
+    _check_choice({"u2_retention": policy}, "u2_retention")
     ratio = config.get("u2_seed_ratio", "1.5")
     hours = config.get("u2_seed_hours", "72")
     if not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", ratio) or not 0 < float(ratio) <= 100:
@@ -561,12 +497,18 @@ def _update_mirror(raw):
 def _check_service_url(name, address):
     """服务地址留空可以；填了就须是完整、不含凭据、查询和片段的 HTTP(S) 地址。"""
     if not address:
-        return
+        return address
     if not display_address(address) or any(c.isspace() for c in address):
         raise SettingsError(f"{name} 需要完整的 HTTP(S) 地址", name)
     url = urlsplit(address)
     if url.username or url.password or url.query or url.fragment:
         raise SettingsError(f"{name} 需要独立的 HTTP(S) 地址，凭据填写在对应字段", name)
+    return address
+
+
+def _plex_web_url(raw):
+    """去掉首尾空白后的 Plex 网页地址。"""
+    return _check_service_url("plex_web_url", str(raw).strip())
 
 
 def _credentials_to_clear(config, patch, value):
@@ -574,14 +516,15 @@ def _credentials_to_clear(config, patch, value):
     cleared = {}
     # A saved credential belongs to the address it was entered for. Testing or saving a
     # different address (or subpath) must not send it there.
-    for name, secrets in {
-        "plex_url": ("plex_token",),
-        "qb_url": ("qb_api_key", "qb_username", "qb_password"),
-        "prowlarr_url": ("prowlarr_key",),
-    }.items():
-        if name not in patch or _endpoint_key(value[name]) == _endpoint_key(config[name]):
+    for setting in SETTINGS:
+        name = setting.name
+        if (
+            not setting.clears
+            or name not in patch
+            or _endpoint_key(value[name]) == _endpoint_key(config[name])
+        ):
             continue
-        for secret in secrets:
+        for secret in setting.clears:
             if secret not in patch:
                 cleared[secret] = ""
         if name == "plex_url":
@@ -739,54 +682,236 @@ def _check_path_mappings(mappings, library_dirs):
             )
 
 
+def _data_dir(name):
+    """默认放在数据目录下的文件夹。"""
+    return lambda data: str(data / name)
+
+
+def _naming_default(name):
+    def default(_data):
+        # Imported here: the media package imports this module.
+        from .media import naming
+
+        return getattr(naming, name)
+
+    return default
+
+
+_RELEASE_INVALID = "片源类型或分辨率偏好无效"
+
+# 设置项登记表。先后就是读取设置时各项的先后；面板键与前端 settingsModel.ts 的 FIELDS 对应。
+SETTINGS: tuple[Setting, ...] = (
+    Setting(
+        "default_provider", ("metadata", "preferences"), "tmdb",
+        CHOICE, ("tmdb", "tvdb"), "元数据源无效",
+    ),
+    # Which language of title logo to prefer; "off" keeps plain text titles.
+    Setting(
+        "title_logo", ("metadata", "logo"), "zh",
+        CHOICE, ("zh", "ja", "en", "off"), "标题 Logo 语言无效",
+    ),
+    # Which language of poster the poster wall and the library show, where one exists.
+    Setting(
+        "poster_language", ("metadata", "poster"), "zh",
+        CHOICE, ("zh", "ja", "en"), "海报语言无效",
+    ),
+    Setting(
+        "release_type", ("release", "preferences"), "bdrip",
+        CHOICE, ("bdrip", "remux"), _RELEASE_INVALID, view=str,
+    ),
+    Setting(
+        "release_resolution", ("release", "preferences"), "",
+        CHOICE, ("", "2160p", "1080p", "720p", "480p"), _RELEASE_INVALID, view=str,
+    ),
+    Setting("release_group", ("release", "preferences")),
+    Setting("tmdb_token", ("metadata", "tmdb"), secret=True),
+    Setting("tvdb_key", ("metadata", "tvdb"), secret=True),
+    Setting("tvdb_pin", ("metadata", "tvdb"), secret=True),
+    Setting(
+        "qb_url", ("download", "qbittorrent"),
+        clears=("qb_api_key",), check=partial(_check_service_url, "qb_url"),
+    ),
+    Setting(
+        "qb_api_key", ("download", "qbittorrent"),
+        secret=True, check=_qb_api_key, changed_only=True,
+    ),
+    Setting(
+        "plex_url", ("plex", "connection"),
+        clears=("plex_token",), check=partial(_check_service_url, "plex_url"),
+    ),
+    Setting(
+        "plex_token", ("plex", "connection"),
+        secret=True, check=_plex_token, changed_only=True,
+    ),
+    Setting(
+        "plex_section_tiers", ("plex", "sections"), {},
+        MAP, ("auto", "bd", "dvd", "web"), check=_plex_section_tiers,
+        about="Plex 媒体库 ID → 片源标注", view_about="Plex 媒体库 ID → bd / dvd / web",
+    ),
+    Setting(
+        "plex_tracking_root", ("plex", "scan"), check=_plex_tracking_root, changed_only=True
+    ),
+    Setting("plex_web_url", ("plex", "connection"), check=_plex_web_url),
+    # 入库后请 Plex 扫描写入的作品目录，不必等它自己发现新文件。
+    Setting("plex_scan", ("plex", "scan"), True, FLAG, about="入库后通知 Plex 扫描对应文件夹"),
+    Setting(
+        "proxy_mode", ("proxy", "proxy"), "inherit",
+        CHOICE, ("inherit", "custom", "off"), "请选择有效的代理模式和服务",
+    ),
+    Setting("proxy_url", ("proxy", "proxy"), secret=True),
+    Setting(
+        "proxy_services", ("proxy", "services"),
+        ["bangumi", "nyaa", "dmhy", "mikan", "anibt", "animegarden", "github"],
+        LIST, check=_proxy_services,
+    ),
+    Setting(
+        "u2_retention", ("download", "u2"), "keep_seeding",
+        CHOICE, ("keep_seeding", "ratio", "hours", "retire_on_publish"),
+        "请选择有效的 U2 保种方式",
+    ),
+    Setting(
+        "u2_seed_ratio", ("download", "u2"), "1.5", about="U2 保种分享率，大于 0 且不超过 100"
+    ),
+    Setting(
+        "u2_seed_hours", ("download", "u2"), "72", about="U2 保种时长，1 至 8760 整数小时"
+    ),
+    Setting("opensubtitles_key", ("download", "opensubtitles"), secret=True),
+    Setting("opensubtitles_username", ("download", "opensubtitles")),
+    Setting("opensubtitles_password", ("download", "opensubtitles"), secret=True),
+    # 后台给缺字幕的片单去 VCB 字幕论坛和喵萌奶茶屋找整季字幕包，对得上就下载选用。
+    Setting(
+        "subtitle_pack_autofill", ("download", "autofill"), True, FLAG,
+        about="后台自动去 VCB 字幕论坛和喵萌奶茶屋找整季字幕包补全缺的字幕",
+    ),
+    # Bangumi 个人令牌：海报墙标出收藏，首页列出在看；勾选后把 Plex 看完的集标为看过。
+    Setting(
+        "bangumi_token", ("bangumi", "account"),
+        secret=True, check=_bangumi_token, changed_only=True, about="Bangumi 个人令牌",
+    ),
+    Setting(
+        "bangumi_sync_watched", ("bangumi", "watched"), False, FLAG,
+        about="把 Plex 里看过的集同步到 Bangumi",
+    ),
+    Setting("download_root", ("library", "roots"), _data_dir("downloads")),
+    Setting("tv_root", ("library", "roots"), _data_dir("TV Shows")),
+    Setting("movie_root", ("library", "roots"), _data_dir("Movies")),
+    # Empty: tracked shows are published into tv_root like everything else.
+    Setting("tracking_root", ("library", "roots"), check=str.strip),
+    Setting("font_root", ("library", "roots"), _data_dir("Fonts")),
+    Setting("tv_folder_format", ("library", "naming"), _naming_default("DEFAULT_FOLDER_FORMAT")),
+    Setting(
+        "tv_episode_template", ("library", "naming"),
+        _naming_default("DEFAULT_EPISODE_TEMPLATE"), check=str.strip,
+    ),
+    Setting(
+        "movie_folder_format", ("library", "naming"), _naming_default("DEFAULT_FOLDER_FORMAT")
+    ),
+    Setting(
+        "movie_file_template", ("library", "naming"),
+        _naming_default("DEFAULT_MOVIE_TEMPLATE"), check=str.strip,
+    ),
+    Setting("path_mappings", ("library", "mappings"), [], LIST, item=PathMapping),
+    Setting(
+        "mikan_base_url", ("tracking", "mikan"), "https://mikanani.me", check=_mikan_base_url
+    ),
+    Setting(
+        "rss_global_exclude", ("tracking", "filters"), "720p|合集|BIG5|招募",
+        check=_rss_global_exclude,
+    ),
+    Setting("rss_default_category", ("tracking", "filters"), check=_rss_default_category),
+    Setting("rss_v2_enabled", ("tracking", "revisions"), False, FLAG),
+    # 季度完结处理：下完的追番在新季度开始时（或下完 7 天后）取消订阅、移到剧集库目录。
+    Setting(
+        "tracking_season_end", ("tracking", "season_end"), False, FLAG,
+        about="季度完结处理：下完的追番取消订阅，并从追番目录移到剧集库目录",
+    ),
+    # 自动洗版。upgrade_web：已入库的 WEB 扫到 BD 整季包时怎么办（off 不换 / any 任意 BD /
+    # groups 只换成指定压制组）。upgrade_bd：已入库的 BD 换成排名更靠前的指定压制组。
+    # upgrade_groups：指定压制组，逗号分隔，越靠前越优先。
+    # upgrade_stall_hours：洗版下载卡住多久换下一个发行包（小时，"0" 不换）。
+    Setting(
+        "upgrade_web", ("release", "upgrade"), "off",
+        CHOICE, ("off", "any", "groups"), "WEB 洗版方式无效",
+    ),
+    Setting("upgrade_bd", ("release", "upgrade"), False, FLAG),
+    Setting(
+        "upgrade_groups", ("release", "upgrade"),
+        about="洗版要换成的压制组，逗号分隔，越靠前越优先",
+    ),
+    Setting(
+        "upgrade_stall_hours", ("release", "upgrade"), "48",
+        CHOICE, ("0", "24", "48", "72", "168"), "洗版下载卡住多久换下一个的时长无效",
+        about="洗版下载卡住多久（下载器里实际在下的小时数）换下一个发行包；0 不换",
+    ),
+    # 应用内更新：stable 只看正式版，prerelease 也看预发布版。镜像前缀拼在 GitHub 下载地址前。
+    Setting(
+        "update_channel", ("system", "source"), "stable",
+        CHOICE, ("stable", "prerelease"), "请选择有效的更新渠道",
+    ),
+    Setting(
+        "update_mirror", ("system", "source"), check=_update_mirror,
+        about="更新包下载镜像的前缀（HTTPS），拼在 GitHub 下载地址前；留空直接下载",
+    ),
+    # 探测程序由部署指定，网页上不能改，见 _reject_unknown_fields。
+    Setting("ffprobe", None, lambda _data: os.environ.get("FFPROBE_PATH", "")),
+)
+SETTING = {setting.name: setting for setting in SETTINGS}
+SECRET_FIELDS = frozenset(setting.name for setting in SETTINGS if setting.secret)
+BOOL_FIELDS = tuple(setting.name for setting in SETTINGS if setting.kind == FLAG)
+NON_STRING_FIELDS = frozenset(
+    setting.name for setting in SETTINGS if setting.kind in (FLAG, LIST, MAP)
+)
+# mode 由启动方式决定，不是设置项。
+READ_ONLY = frozenset({"mode", *(setting.name for setting in SETTINGS if setting.panel is None)})
+# 已经移除的设置项：Prowlarr 索引器和 qBittorrent 的账号密码登录。里面有密钥，升级后第一次启动就
+# 从设置库里抹掉（Records.forget_retired_settings），不等用户下次保存设置。
+RETIRED = frozenset(
+    {"prowlarr_url", "prowlarr_key", "u2_indexer", "u2_mode", "qb_username", "qb_password"}
+)
+
+
 def validated(config, patch):
     """所有设置写入共用的校验：按固定顺序逐项检查，返回合并、规范化后的完整设置。
 
-    任何一项不合格都抛出 422，并且只报最先检查到的那一项。
+    任何一项不合格都抛出 422，并且只报最先检查到的那一项。所以单项规则写在登记表里，
+    先后和跨字段的规则写在这里。
     """
     _reject_unknown_fields(config, patch)
     value = {**config, **patch}
     _check_choices_and_types(value, patch)
-    value["mikan_base_url"] = _mikan_base_url(value["mikan_base_url"])
-    _check_global_exclude(value["rss_global_exclude"])
-    value["rss_default_category"] = _rss_default_category(value["rss_default_category"])
-    value["proxy_services"] = _proxy_services(value["proxy_mode"], value["proxy_services"])
+
+    def check(*names):
+        """按登记表的单项规则校验，并换成规范化后的值。"""
+        for name in names:
+            setting = SETTING[name]
+            if name in patch or not setting.changed_only:
+                value[name] = setting.check(value[name])
+
+    check("mikan_base_url", "rss_global_exclude", "rss_default_category")
+    _check_choice(value, "proxy_mode")
+    check("proxy_services")
     _check_proxy_url(value["proxy_mode"], value["proxy_url"])
-    if value["qb_api_key"] and "qb_api_key" in patch:
-        value["qb_api_key"] = _qb_api_key(value["qb_api_key"])
-        value["qb_username"] = value["qb_password"] = ""
-    _check_release_preferences(value["release_type"], value["release_resolution"])
-    value["upgrade_groups"] = _upgrade_groups(
-        value["upgrade_web"],
-        value["upgrade_bd"],
-        value["upgrade_groups"],
-        value["upgrade_stall_hours"],
+    check("qb_api_key")
+    _check_choice(
+        value, "release_type", "release_resolution", "upgrade_web", "upgrade_stall_hours"
     )
-    if value["u2_mode"] not in ("direct", "prowlarr"):
-        raise SettingsError("请选择 U2 直连或 Prowlarr", "u2_mode")
+    value["upgrade_groups"] = _upgrade_groups(
+        value["upgrade_web"], value["upgrade_bd"], value["upgrade_groups"]
+    )
     u2_retention(value)
-    value["tv_episode_template"] = value["tv_episode_template"].strip()
+    check("tv_episode_template")
     if "tv_folder_format" in patch or "tv_episode_template" in patch:
         library_naming_examples(value)
-    value["movie_file_template"] = value["movie_file_template"].strip()
+    check("movie_file_template")
     if "movie_folder_format" in patch or "movie_file_template" in patch:
         movie_naming_examples(value)
-    value["plex_web_url"] = str(value["plex_web_url"]).strip()
-    for name in ("qb_url", "prowlarr_url", "plex_url", "plex_web_url"):
-        _check_service_url(name, value[name])
-    if value["update_channel"] not in ("stable", "prerelease"):
-        raise SettingsError("请选择有效的更新渠道", "update_channel")
-    value["update_mirror"] = _update_mirror(value["update_mirror"])
+    check("qb_url", "plex_url", "plex_web_url")
+    _check_choice(value, "update_channel")
+    check("update_mirror")
     value.update(_credentials_to_clear(config, patch, value))
-    if "bangumi_token" in patch:
-        value["bangumi_token"] = _bangumi_token(value["bangumi_token"])
-    if "plex_token" in patch:
-        value["plex_token"] = _plex_token(value["plex_token"])
-    value["plex_section_tiers"] = _plex_section_tiers(value["plex_section_tiers"])
-    if "plex_tracking_root" in patch:
-        value["plex_tracking_root"] = _plex_tracking_root(value["plex_tracking_root"])
+    check("bangumi_token", "plex_token", "plex_section_tiers", "plex_tracking_root")
     roots = _library_roots(value, patch)
-    value["tracking_root"] = value["tracking_root"].strip()
+    check("tracking_root")
     tracking = _tracking_dir(value["tracking_root"], roots, patch)
     library_dirs = {
         "tv_root": roots["tv_root"],

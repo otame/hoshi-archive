@@ -1,15 +1,15 @@
 """蜜柑搜索、字幕组发布和镜像跳转。"""
 
 from unittest import mock
-from urllib.request import Request
 
 import pytest
 from fastapi.testclient import TestClient
+from http_fixtures import FakeReply, FakeSession
 from tracking_fixtures import _make_demo_app
 
 from backend.tracking import feeds
 from backend.transfers.torrents import TransferError
-from backend.transfers.transport import Http, SafeRedirect
+from backend.transfers.transport import Http
 
 
 def _row(title, size, when, ident):
@@ -66,29 +66,11 @@ MIKAN_PAGE = f"""<html><body><div class="central-container">
 </div></body></html>""".encode()
 
 
-class _Trickle:
-    """A response that hands a page out a little at a time, as Mikan does while rendering it."""
-
-    def __init__(self, page, step=256):
-        self.page, self.step, self.sent = page, step, 0
-
-    def read1(self, n=-1):
-        chunk = self.page[self.sent : self.sent + min(n, self.step)]
-        self.sent += len(chunk)
-        return chunk
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-
 def _trickled(page, call):
     """Run call() against a Mikan that trickles out page; return its result and the bytes read."""
-    response = _Trickle(page)
-    http = Http(direct=True, rate_limit=False)
-    http.opener = mock.Mock(open=lambda req, timeout=None: response)
+    # 每次只给一小块：Mikan 边渲染边发，有用的部分在页面最上面。
+    response = FakeReply(200, page, step=256)
+    http = Http(direct=True, rate_limit=False, session=FakeSession(response))
     with mock.patch.object(feeds, "_mikan_http", lambda config: http):
         result = call()
     return result, response.sent
@@ -283,7 +265,7 @@ def _search(page, query="福星"):
     return _trickled(page, lambda: feeds.search_mikan(query, CONFIG, mode="live"))
 
 
-def test_mikan_search_reads_only_as_far_as_the_bangumi_list():
+def test_mikan_search_stops_reading_after_the_bangumi_list():
     # 「福星」 matched 2 bangumi and 410 torrents; Mikan took up to two minutes to send them.
     page = _mikan_search_page([("2844", "福星小子"), ("3269", "福星小子 第二季")], rows=410)
     items, sent = _search(page)
@@ -295,6 +277,8 @@ def test_mikan_search_reads_only_as_far_as_the_bangumi_list():
     list_end = page.find(b"</ul>", page.find(b"an-ul")) + len(b"</ul>")
     assert list_end <= sent < list_end + 256
 
+
+def test_mikan_search_without_bangumi_stops_at_the_torrent_table():
     page = _mikan_search_page([], rows=200)
     items, sent = _search(page, "LoliHouse")
     assert items == []
@@ -339,19 +323,24 @@ def test_demo_subgroups_list_then_releases(tmp_path):
 
 def test_mikan_mirror_may_redirect_to_its_sibling_but_not_elsewhere():
     assert {"mikanani.me", "mikanime.tv"} <= feeds._MIKAN_HOSTS
-    handler = SafeRedirect(feeds._MIKAN_HOSTS)
-    req = Request("https://mikanime.tv/RSS/Classic")
-    moved = handler.redirect_request(req, None, 302, "Found", {}, "https://mikanani.me/rss/classic")
-    assert moved.full_url == "https://mikanani.me/rss/classic"
+
+    def follow(target, sibling_hosts=feeds._MIKAN_HOSTS):
+        session = FakeSession(FakeReply(302, headers={"Location": target}), FakeReply(200, b"<rss/>"))
+        http = Http(rate_limit=False, sibling_hosts=sibling_hosts, session=session)
+        return http.get("https://mikanime.tv/RSS/Classic"), [r.url for r in session.requests]
+
+    body, asked = follow("https://mikanani.me/rss/classic")
+    assert body == b"<rss/>"
+    assert asked == ["https://mikanime.tv/RSS/Classic", "https://mikanani.me/rss/classic"]
 
     with pytest.raises(TransferError) as foreign:
-        handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/rss")
+        follow("https://evil.example/rss")
     assert foreign.value.code == "UPSTREAM_REDIRECT"
     assert "evil.example" in foreign.value.message
     # Plain HTTP or another port on the sibling is still a different origin.
     for target in ("http://mikanani.me/rss/classic", "https://mikanani.me:8443/rss"):
         with pytest.raises(TransferError):
-            handler.redirect_request(req, None, 302, "Found", {}, target)
+            follow(target)
     # Without sibling hosts every cross-origin hop stays blocked.
     with pytest.raises(TransferError):
-        SafeRedirect().redirect_request(req, None, 302, "Found", {}, "https://mikanani.me/rss/classic")
+        follow("https://mikanani.me/rss/classic", sibling_hosts=frozenset())

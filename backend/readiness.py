@@ -185,7 +185,7 @@ def describe(
         elif on_its_way(target.get("key")):
             stage = "downloading"
         elif finished_download and not rows:
-            # H75：下载已完成但后台尚未识别出逐集报告时，不标为「等待下载」，标为等待整理。
+            # 下载已完成但后台尚未识别出逐集报告时，不标为「等待下载」，标为等待整理。
             stage = "organizing"
         else:
             stage = "library" if holder is not None else "waiting"

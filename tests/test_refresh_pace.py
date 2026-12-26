@@ -269,14 +269,15 @@ def test_late_inspection_cannot_postpone_a_new_media_request(lib, archived, monk
     assert _row(lib, cid) == current
 
 
-def test_late_error_cannot_supersede_a_new_request(tmp_path, monkeypatch):
+@pytest.mark.parametrize("error", [MediaError("LIBRARY_UNMOUNTED", "未挂载"), OSError()])
+def test_late_error_cannot_supersede_a_new_request(tmp_path, monkeypatch, error):
     lib = create_app(tmp_path, "demo", start_worker=False).state.library
     cid = lib.create({**WORK, "title": "Show", "year": 2026}, "aired", [], {})["id"]
     original = _row(lib, cid)
 
     def interrupted(*args):
         lib.wake(cid)
-        raise MediaError("LIBRARY_UNMOUNTED", "未挂载")
+        raise error
 
     with monkeypatch.context() as patch:
         patch.setattr(lib, "_settle_library", interrupted)
@@ -516,7 +517,7 @@ def test_a_file_staged_during_a_pass_still_wakes_its_collection(setup, monkeypat
 
 
 @pytest.mark.parametrize("reason, kind", [("pause", "copy"), ("shutdown", "remux")])
-def test_a_long_write_stops_midway_and_can_be_made_again(setup, monkeypatch, reason, kind):  # noqa: F811
+def test_a_long_write_stops_midway_and_can_be_made_again(setup, monkeypatch, reason, kind, buffered_copy):  # noqa: F811
     import sys
 
     from backend.media import episode_audio, mux_publish, publish, staging

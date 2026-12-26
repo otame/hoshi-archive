@@ -20,7 +20,7 @@ import { prefetch, useLoad } from "./api/load";
 import { mayLeave } from "./lib/navigation";
 import { trackTouchInput } from "./lib/pointer";
 import type { NavBadges, Settings as SettingsView } from "./api/types";
-import { usePollTick } from "./lib/polling";
+import { usePolling } from "./lib/polling";
 import { useUpdates, versionSeen } from "./lib/updates";
 import { UpdateWatch } from "./components/UpdateWatch";
 import { ChunkLoadError, lazyModule, preloadWhenIdle, reloadOnce } from "./lib/lazy";
@@ -238,14 +238,10 @@ function TopBar({ children }: { children: React.ReactNode }) {
 }
 
 function Navigation({ active, badgeTick }: { active: string; badgeTick: number }) {
-  const [changes, setChanges] = useState(0);
-  useEffect(() => {
-    const refresh = () => setChanges((n) => n + 1);
-    window.addEventListener("hoshi:tracking-changed", refresh);
-    return () => window.removeEventListener("hoshi:tracking-changed", refresh);
-  }, []);
-  const badgePoll = usePollTick(12000);
-  const { data: navBadges } = useLoad<NavBadges>("/tracking/badges", badgeTick + badgePoll + changes);
+  const { data: navBadges, refresh } = useLoad<NavBadges>("/tracking/badges", badgeTick);
+  // 角标只是提醒：平时半分钟看一次。收藏、对照这类改动一发生，usePolling 会马上读一次，
+  // 随后一小段时间照 12 秒读。
+  usePolling(refresh, { fastMs: 12000, slowMs: 30000, active: false });
   const fresh = useUpdates().status?.available?.version;
   const badgeCounts: Record<string, number> = {
     tracking: navBadges?.tracking_decisions || 0,
@@ -368,13 +364,9 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
           <LogoMark className="brand-mark" />
           <span className="brand-name">
             <b>星轨片库</b>
-            <small>HOSHI ARCHIVE</small>
           </span>
         </a>
         <Navigation active={active} badgeTick={badgeTick} />
-        <div className="sidebar-foot">
-          <ShellLinks onLogout={onLogout} />
-        </div>
       </aside>
       <div className="workspace-main">
         <TopBar>

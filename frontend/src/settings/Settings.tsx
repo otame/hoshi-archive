@@ -56,7 +56,6 @@ const SERVICE_SECTION: Record<string, SectionKey> = {
   tmdb: "metadata",
   tvdb: "metadata",
   qb: "download",
-  u2: "download",
   openlist: "download",
   baidu: "download",
   plex: "plex",

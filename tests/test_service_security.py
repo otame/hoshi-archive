@@ -1,9 +1,15 @@
 """容器启动与服务关闭、健康探测和身份校验。"""
 
 import asyncio
+import os
+import socket
+import subprocess
+import sys
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
@@ -124,7 +130,76 @@ def test_strangers_cannot_lock_out_a_known_browser(tmp_path, monkeypatch):
 
 
 @pytest.mark.integration
-def test_forgotten_web_password_can_be_reset(tmp_path, monkeypatch):
+@pytest.mark.slow
+def test_a_started_server_runs_for_real_whatever_the_environment_says(tmp_path):
+    """没有演示模式：旧 compose.yaml 留下的 ANIMEBD_MODE=demo 只换来一条提示。
+
+    用真正的启动命令在新进程里起服务，这里没有 tests/conftest.py 给测试改的默认值。
+    """
+    state = tmp_path / "state"
+    for old in ("demo", "showcase"):
+        (state / old).mkdir(parents=True)
+        (state / old / "library.sqlite3").write_bytes(b"left by an older version")
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    env = {
+        **{k: v for k, v in os.environ.items() if not k.startswith("ANIMEBD_")},
+        "ANIMEBD_MODE": "demo",
+        "ANIMEBD_DEMO_PACK": "fixtures",
+        "ANIMEBD_STATE": str(state),
+        "ANIMEBD_MEDIA_DIR": str(tmp_path / "media"),
+        "ANIMEBD_LISTEN_HOST": "127.0.0.1",
+        "ANIMEBD_LISTEN_PORT": str(port),
+    }
+    process = subprocess.Popen(
+        [sys.executable, "-m", "backend.server"],
+        env=env,
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        deadline = time.monotonic() + 25
+        with httpx2.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
+            while True:
+                if process.poll() is not None:
+                    pytest.fail(process.stderr.read().decode(errors="replace")[-1500:])
+                try:
+                    if client.get("/healthz").status_code == 200:
+                        break
+                except httpx2.ConnectError:
+                    pass
+                assert time.monotonic() < deadline
+                time.sleep(0.1)
+            # 状态目录里还没有 live：第一次按真实模式启动，各后台任务都起来了。
+            health = client.get("/api/health").json()
+            assert (health["status"], health["mode"], health["worker"]) == ("ok", "live", "running")
+            settings = client.get("/api/settings").json()
+            assert settings["mode"] == "live"
+            assert settings["download_root"] == str((tmp_path / "media").resolve() / "downloads")
+            # 还没填密钥：搜索指到设置页，不会搜出测试用的虚构条目。
+            found = client.get("/api/works", params={"q": "星轨档案"})
+            assert found.status_code == 409
+            assert found.json()["settings"] == {"section": "metadata", "panel": "tmdb"}
+            # 测试环境拨时钟的接口在这里不存在。
+            turned = client.post("/api/demo/tracking/advance", json={"action": "reset_clock"})
+            assert turned.status_code == 404
+    finally:
+        process.terminate()
+        log = process.communicate(timeout=20)[1].decode(errors="replace")
+    assert log.count("演示模式已移除，按正常模式运行") == 1
+    # 数据还在老地方 <状态目录>/live；旧版本留下的两个文件夹原样不动。
+    assert (state / "live" / "library.sqlite3").is_file()
+    for old in ("demo", "showcase"):
+        assert [(f.name, f.read_bytes()) for f in (state / old).iterdir()] == [
+            ("library.sqlite3", b"left by an older version")
+        ]
+    assert sorted(f.name for f in state.iterdir()) == ["demo", "live", "showcase"]
+
+
+@pytest.mark.integration
+def test_forgotten_web_password_can_be_reset(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", "bootstrap")
     login = {"username": "admin", "password": "bootstrap"}
     with TestClient(create_app(tmp_path, "live", start_worker=False)) as client:
@@ -144,6 +219,15 @@ def test_forgotten_web_password_can_be_reset(tmp_path, monkeypatch):
     with TestClient(create_app(tmp_path, "live", start_worker=False)) as client:
         assert client.get("/api/health", headers=bearer).status_code == 401
         assert client.post("/api/auth/login", json=login).status_code == 200
+
+    # 不带参数的命令清的就是 live 里的密码，旧环境里的 ANIMEBD_MODE 不再决定去哪个文件夹找。
+    monkeypatch.setenv("ANIMEBD_STATE", str(tmp_path))
+    monkeypatch.setenv("ANIMEBD_MODE", "demo")
+    monkeypatch.setattr("sys.argv", ["reset_password"])
+    reset_password.main()
+    assert "已清除现有登录会话" in capsys.readouterr().out
+    with TestClient(create_app(tmp_path, "live", start_worker=False)) as client:
+        assert client.get("/api/settings").status_code == 401
 
     # 数据已由应用内更新的版本升级过：镜像自带的命令要转给那个版本执行。
     layout = Layout(tmp_path)

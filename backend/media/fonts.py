@@ -13,7 +13,16 @@ from pathlib import Path, PurePosixPath
 from ..settings_ui import settings_path
 from . import rar
 from .cleanup import _receipt
-from .core import FONT_SUFFIXES, MediaError, clean_segment, confined, digest, stamp, token
+from .core import (
+    FONT_SUFFIXES,
+    MediaError,
+    clean_segment,
+    confined,
+    digest,
+    rename_new,
+    stamp,
+    token,
+)
 from .library_roots import ensure_root
 from .publish import source_roots
 from .subtitles import (
@@ -119,8 +128,6 @@ def _known(data_dir, sha, root, *, known_cache=None):
 
 def _store(data_dir, root, name, temporary, sha, *, pending=None, known_cache=None):
     """Install one verified temporary file. An existing different file is never replaced."""
-    from .layout_migration import _new_name
-
     existing = _known(data_dir, sha, root, known_cache=known_cache)
     if existing:
         return existing, False
@@ -136,7 +143,7 @@ def _store(data_dir, root, name, temporary, sha, *, pending=None, known_cache=No
         if candidate.exists():
             continue
         try:
-            _new_name(temporary, candidate)
+            rename_new(temporary, candidate, keep=True)
             created = True
             break
         except FileExistsError:
@@ -280,19 +287,6 @@ def _add_file(
         temporary.unlink(missing_ok=True)
 
 
-def archive_fonts(path):
-    """Names of the font members in a ZIP, 7z or RAR, without extracting anything."""
-    if path.suffix.lower() == ".zip":
-        with zipfile.ZipFile(path) as archive:
-            return [m.filename for m in archive.infolist() if not m.is_dir() and _is_font(m.filename)]
-    if path.suffix.lower() == ".rar":
-        return [name for name in rar.files(path) if _is_font(name)]
-    import py7zr
-
-    with py7zr.SevenZipFile(path) as archive:
-        return [f.filename for f in archive.list() if not f.is_directory and _is_font(f.filename)]
-
-
 def _extract_zip(data_dir, root, archive, members, *, known_cache=None):
     files, added, pending = {}, 0, []
     budget = [LIMIT_TOTAL]
@@ -367,23 +361,6 @@ def _extract_rar(data_dir, root, path, chosen, *, known_cache=None):
     return files, added
 
 
-def _from_archive(data_dir, root, path, *, known_cache=None):
-    limits = dict(limit_file=LIMIT_FONT, limit_total=LIMIT_TOTAL, nested=True)
-    if path.suffix.lower() == ".rar":
-        chosen = _safe_members(rar.listing(path), FONT_SUFFIXES, **limits)
-        return _extract_rar(data_dir, root, path, chosen, known_cache=known_cache)
-    if path.suffix.lower() == ".zip":
-        with zipfile.ZipFile(path) as archive:
-            members = zip_members(archive, FONT_SUFFIXES, **limits)
-            return _extract_zip(data_dir, root, archive, members, known_cache=known_cache)
-    import py7zr
-
-    with py7zr.SevenZipFile(path) as archive:
-        unpacked_total = check_7z_bounds(archive, LIMIT_TOTAL)
-        chosen = seven_zip_members(archive, FONT_SUFFIXES, **limits)
-        return _extract_7z(data_dir, root, archive, chosen, unpacked_total, known_cache=known_cache)
-
-
 def _receipt_id(path, signature):
     return "fonts-v1:" + token([str(path), signature])
 
@@ -408,29 +385,6 @@ def _current(data_dir, cid, path, signature, root):
 
 _verified = OrderedDict()
 _verified_lock = threading.Lock()
-
-
-def _check_members(path):
-    """收集前先看清单：展开后的大小、路径安全和空字体，不解压任何内容。返回字体个数。"""
-    limits = dict(limit_file=LIMIT_FONT, limit_total=LIMIT_TOTAL, nested=True)
-    if path.suffix.lower() == ".rar":
-        entries = rar.listing(path)
-        chosen, sizes = _safe_members(entries, FONT_SUFFIXES, **limits), {e[0]: e[1] for e in entries}
-    elif path.suffix.lower() == ".zip":
-        with zipfile.ZipFile(path) as archive:
-            members = zip_members(archive, FONT_SUFFIXES, **limits)
-        chosen, sizes = list(members), {name: m.file_size for name, m in members.items()}
-    else:
-        import py7zr
-
-        with py7zr.SevenZipFile(path) as archive:
-            check_7z_bounds(archive, LIMIT_TOTAL)
-            chosen = seven_zip_members(archive, FONT_SUFFIXES, **limits)
-            sizes = {m.filename: m.uncompressed for m in archive.files}
-    for name in chosen:
-        if sizes[name] == 0:
-            raise MediaError("FONT_INVALID", f"字体文件为空：{name}")
-    return len(chosen)
 
 
 def _free_space(root):

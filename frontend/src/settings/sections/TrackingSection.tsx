@@ -1,4 +1,4 @@
-import { usePollTick } from "../../lib/polling";
+import { usePolling } from "../../lib/polling";
 import { useLoad } from "../../api/load";
 import type { SeasonEndItem, SeasonEndOverview } from "../../api/types";
 import {
@@ -40,8 +40,13 @@ function seasonEndText(item: SeasonEndItem) {
 
 // 季度完结处理的现状：每部追番什么时候处理。读的是已保存的设置。
 function SeasonEndPreview({ enabled }: { enabled: boolean }) {
-  const poll = usePollTick(15000);
-  const { data } = useLoad<SeasonEndOverview>("/tracking/season-end", poll);
+  const { data, refresh } = useLoad<SeasonEndOverview>("/tracking/season-end");
+  // 有到了时间、正等着处理的追番时照 15 秒读；其余的要等上几天，一分钟看一次就够。
+  usePolling(refresh, {
+    fastMs: 15000,
+    slowMs: 60000,
+    active: !!data?.items.some((i) => i.state === "due"),
+  });
   if (!data) return null;
   const ready = data.items.filter((i) => i.state !== "unfinished");
   const note = !enabled

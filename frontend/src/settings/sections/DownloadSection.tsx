@@ -188,6 +188,7 @@ export function DownloadSection({ form }: { form: Form }) {
         </Card>
       </div>
 
+      {/* 离线测试环境（mode 不是 live）不连 OpenList，这一组不出现。 */}
       {form.saved.mode === "live" && <>
         <h3 className="settings-subhead">网盘连接</h3>
         <div className="settings-grid">

@@ -1,5 +1,7 @@
 """设置页的跳转目标和中文路径。分区、面板键与前端路由共用。"""
 
+from .settings import SETTINGS
+
 SECTIONS = {
     "metadata": "元数据",
     "download": "下载与字幕",
@@ -13,53 +15,36 @@ SECTIONS = {
     "system": "系统更新",
 }
 
-# 只读面板没有可保存字段。OpenList、海报墙定时更新和改密各有独立的请求体。
-PANEL_FIELDS = {
-    ("metadata", "preferences"): ("default_provider",),
-    ("metadata", "tmdb"): ("tmdb_token",),
-    ("metadata", "tvdb"): ("tvdb_key", "tvdb_pin"),
-    ("metadata", "logo"): ("title_logo",),
-    ("metadata", "poster"): ("poster_language",),
-    ("download", "qbittorrent"): ("qb_url", "qb_username", "qb_password", "qb_api_key"),
+# 每个分区的面板，先后与设置页一致。
+PANELS = {
+    "metadata": ("preferences", "tmdb", "tvdb", "logo", "poster"),
+    "download": ("qbittorrent", "openlist", "baidu", "u2", "autofill", "opensubtitles"),
+    "library": ("roots", "mappings", "naming", "cleanup"),
+    "plex": ("connection", "scan", "index", "webhook", "sections", "import"),
+    "bangumi": ("catalog", "account", "watched"),
+    "tracking": ("mikan", "filters", "revisions", "season_end"),
+    "release": ("preferences", "upgrade", "overview"),
+    "proxy": ("proxy", "services", "sites"),
+    "system": ("update", "source"),
+    "account": ("password", "tokens"),
+}
+# 不是设置项、出错时也要指到设置页的字段。OpenList、海报墙定时更新和改密各有独立的请求体。
+# U2 的登录会话单独保存（PUT /api/u2），u2_session 只用来把「请登录 U2」指到这张卡片。
+_OTHER_FIELDS = {
     ("download", "baidu"): ("baidu_url", "baidu_folder", "baidu_token"),
     ("download", "openlist"): ("url", "folder", "token"),
-    ("download", "prowlarr"): (
-        "prowlarr_url", "prowlarr_key", "u2_indexer", "u2_mode", "u2_retention",
-        "u2_seed_ratio", "u2_seed_hours",
-    ),
-    ("download", "opensubtitles"): (
-        "opensubtitles_key", "opensubtitles_username", "opensubtitles_password",
-    ),
-    ("download", "autofill"): ("subtitle_pack_autofill",),
-    ("library", "roots"): ("download_root", "tv_root", "movie_root", "tracking_root", "font_root"),
-    ("library", "mappings"): ("path_mappings",),
-    ("library", "naming"): (
-        "tv_folder_format", "tv_episode_template", "movie_folder_format", "movie_file_template",
-    ),
-    ("library", "cleanup"): (),
-    ("plex", "connection"): ("plex_url", "plex_token", "plex_web_url"),
-    ("plex", "scan"): ("plex_scan", "plex_tracking_root"),
-    ("plex", "index"): (),
-    ("plex", "webhook"): (),
-    ("plex", "sections"): ("plex_section_tiers",),
-    ("plex", "import"): (),
+    ("download", "u2"): ("u2_session",),
     ("bangumi", "catalog"): ("days",),
-    ("bangumi", "account"): ("bangumi_token",),
-    ("bangumi", "watched"): ("bangumi_sync_watched",),
-    ("tracking", "mikan"): ("mikan_base_url",),
-    ("tracking", "filters"): ("rss_global_exclude", "rss_default_category"),
-    ("tracking", "revisions"): ("rss_v2_enabled",),
-    ("tracking", "season_end"): ("tracking_season_end",),
-    ("release", "preferences"): ("release_type", "release_resolution", "release_group"),
-    ("release", "upgrade"): ("upgrade_web", "upgrade_bd", "upgrade_groups", "upgrade_stall_hours"),
-    ("release", "overview"): (),
-    ("proxy", "proxy"): ("proxy_mode", "proxy_url"),
-    ("proxy", "services"): ("proxy_services",),
-    ("proxy", "sites"): (),
-    ("system", "update"): (),
-    ("system", "source"): ("update_channel", "update_mirror"),
     ("account", "password"): ("current_password", "new_password", "confirm_password"),
-    ("account", "tokens"): (),
+}
+# 各面板上的字段：设置项按登记表（settings.SETTINGS）归到自己的面板。只读面板没有字段。
+PANEL_FIELDS = {
+    (section, panel): (
+        *_OTHER_FIELDS.get((section, panel), ()),
+        *(setting.name for setting in SETTINGS if setting.panel == (section, panel)),
+    )
+    for section, panels in PANELS.items()
+    for panel in panels
 }
 _TARGETS = {field: target for target, fields in PANEL_FIELDS.items() for field in fields}
 _PANEL_LABELS = {
@@ -68,7 +53,7 @@ _PANEL_LABELS = {
     "qbittorrent": "qBittorrent",
     "baidu": "百度网盘 · OpenList",
     "openlist": "115 云下载 · OpenList",
-    "prowlarr": "U2 分享园",
+    "u2": "U2 分享园",
     "opensubtitles": "OpenSubtitles",
 }
 

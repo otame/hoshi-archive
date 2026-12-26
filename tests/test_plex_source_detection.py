@@ -806,7 +806,7 @@ def test_multi_season_isolation_no_cross_season_bd_web_bleed(tmp_path):
 
 
 @pytest.mark.integration
-def test_p1_1_stale_web_ledger_replaced_by_bd_and_bd_aac_not_false_mixed(tmp_path):
+def test_stale_web_ledger_replaced_by_bd_and_bd_aac_not_false_mixed(tmp_path):
     """Replaced local WEB files and Hoshi-archived BD AAC files must never create false BD/WEB."""
     from backend.media import ledger as ledger_mod
     from backend.media.subtitles import database as ops_db
@@ -1019,7 +1019,7 @@ def test_whole_season_does_not_rebind_a_rejected_or_reassigned_subject(tmp_path)
 
 
 @pytest.mark.integration
-def test_p1_2_direct_bound_whole_season_detaches_and_trims_to_cour_scope(tmp_path):
+def test_direct_bound_whole_season_detaches_and_trims_to_cour_scope(tmp_path):
     """Whole-season collection created from Cour 1 detaches link_source; legacy bound full-S01 trims to Cour 1."""
     from backend import selection
     from backend.media import ledger as ledger_mod
@@ -1089,7 +1089,7 @@ def test_p1_2_direct_bound_whole_season_detaches_and_trims_to_cour_scope(tmp_pat
 
 
 @pytest.mark.integration
-def test_p1_3_live_split_cour_community_and_title_fallback_isolation(tmp_path, monkeypatch):
+def test_live_split_cour_community_and_title_fallback_isolation(tmp_path, monkeypatch):
     """Live whole-season community mappings and title fallback do not merge two cours into BD/WEB."""
     from backend.catalog import matching as matching_mod
     from backend.catalog import plex_matches
@@ -1208,7 +1208,7 @@ def test_p1_3_live_split_cour_community_and_title_fallback_isolation(tmp_path, m
 
 
 @pytest.mark.integration
-def test_p1_4_and_p1_5_overlapping_libraries_dvd_order_and_partial_guid(tmp_path, monkeypatch):
+def test_overlapping_libraries_dvd_order_and_partial_guid(tmp_path, monkeypatch):
     """Overlapping libraries on one physical file never produce mixed; DVD ordering blocks TMDB aired numbers;
     partial episode GUIDs do not suppress number fallback for siblings lacking GUIDs."""
     from backend.catalog.plex_matches import annotate
@@ -1311,7 +1311,7 @@ def test_p1_4_and_p1_5_overlapping_libraries_dvd_order_and_partial_guid(tmp_path
 
 
 @pytest.mark.integration
-def test_p1_6_flat_shared_show_folder_and_p1_7_explicit_priority_rss_isolation(tmp_path):
+def test_flat_shared_show_folder_and_explicit_priority_rss_isolation(tmp_path):
     """Flat shared show folders never bleed across seasons; explicit markers beat weak tags;
     weak heuristics (FLAC/group) never alter RSS BD-blocking or has_bd_or_disc_source."""
     from backend.tracking import rules as tracking_rules
@@ -1403,7 +1403,7 @@ def test_p1_6_flat_shared_show_folder_and_p1_7_explicit_priority_rss_isolation(t
 
 
 @pytest.mark.integration
-def test_p1_8_remote_plex_tracking_root_and_p2_media_codecs_v1_migration_and_idempotency(tmp_path):
+def test_remote_plex_tracking_root_and_media_codecs_v1_migration_and_idempotency(tmp_path):
     """End-to-end plex_tracking_root via PUT /api/settings, accurate codec/part reasons,
     true 6-column legacy v1 plex.sqlite3 migration, stream_cache failure resilience, and idempotent overrides."""
     # 1. True legacy 6-column plex.sqlite3 (user_version=0, no sections/schema_version/config_hash)

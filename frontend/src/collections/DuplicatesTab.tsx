@@ -135,7 +135,7 @@ function DuplicateGroupCard({ group: g }: { group: DuplicateGroup }) {
   );
 }
 
-/** H48：版本特征与发行清单只读核对，分开展示文件名标注、容器实际轨道、历史来源与发行清单比对。 */
+/** 版本特征与发行清单只读核对，分开展示文件名标注、容器实际轨道、历史来源与发行清单比对。 */
 function EditionCompareSection({ collection: c }: { collection: CollectionDetail }) {
   const [transferId, setTransferId] = useState("");
   const [offsetText, setOffsetText] = useState("");

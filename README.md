@@ -50,7 +50,7 @@ cd hoshi-archive
 docker compose up --build -d
 ```
 
-打开 <http://127.0.0.1:8787>。首次启动是**演示模式**：片库是从 TMDB 刮削的 TRIGGER 作品，下载和入库是模拟的，不需要任何账号。
+打开 <http://127.0.0.1:8787>。首次启动时片库是空的：海报墙读内置的 Bangumi 索引，不用账号就能浏览；搜索作品、下载和入库要先设好管理员密码、填完设置，见[接入自己的媒体环境](#接入自己的媒体环境)。
 
 - **克隆前没装 Git LFS**：在仓库目录补跑 `git lfs pull` 再构建。
 - **不想本地构建**：把 `compose.yaml` 里的 `build: .` 换成 `image: ghcr.io/otame/hoshi-archive:latest`（amd64 / arm64）。
@@ -60,12 +60,12 @@ docker compose up --build -d
 
 ## 接入自己的媒体环境
 
-1. **切到真实模式**：复制 [`.env.example`](.env.example) 为 `.env`，设置 `ANIMEBD_MODE=live`、数据目录 `ANIMEBD_DATA_VOLUME`（要同时包含下载目录和媒体库）、状态目录 `ANIMEBD_STATE_VOLUME` 和时区 `TZ`，然后重新 `docker compose up -d`。
+1. **管理员密码和目录**：复制 [`.env.example`](.env.example) 为 `.env`，设置管理员密码 `ANIMEBD_ADMIN_PASSWORD`、数据目录 `ANIMEBD_DATA_VOLUME`（要同时包含下载目录和媒体库）、状态目录 `ANIMEBD_STATE_VOLUME` 和时区 `TZ`，然后重新 `docker compose up -d`，用 `admin` 和这个密码登录。
 2. **元数据和下载器**：「设置 → 元数据」填 TMDB 或 TVDB 的密钥，「设置 → 下载与字幕」填 qBittorrent 5.2+ 的 WebUI 地址和 API Key。
 3. **目录**：「设置 → 目录与入库」填下载目录、剧集库和电影库；下载器看到的路径和容器里不一样时，加一条「下载器路径映射」。
 4. **Plex**（可选）：「设置 → 媒体服务器」填 Plex 地址和访问令牌，保存并同步。
 
-在「设置 → 下载与字幕 → U2 分享园」里可以[直连 U2](docs/guide.md#u2-分享园)，也可继续使用原有的 Prowlarr 索引器。115 云下载和百度网盘的 OpenList 连接统一在「设置 → 下载与字幕 → 网盘连接」管理。OpenSubtitles、Bangumi 账号和 Plex Webhook 的配置方法见[使用指南](docs/guide.md)。
+在「设置 → 下载与字幕 → U2 分享园」里可以用账号或 Cookie [登录 U2](docs/guide.md#u2-分享园)。115 云下载和百度网盘的 OpenList 连接统一在「设置 → 下载与字幕 → 网盘连接」管理。OpenSubtitles、Bangumi 账号和 Plex Webhook 的配置方法见[使用指南](docs/guide.md)。
 
 ## 文档
 
@@ -85,7 +85,7 @@ docker compose up --build -d
 
 - [Bangumi 番组计划](https://bgm.tv) 与 [Bangumi Archive](https://github.com/bangumi/Archive)：海报墙的条目数据
 - [TMDB](https://www.themoviedb.org) 与 [TheTVDB](https://thetvdb.com)：作品元数据
-- [qBittorrent](https://www.qbittorrent.org)、[Plex](https://www.plex.tv)、[Prowlarr](https://prowlarr.com)、[FFmpeg](https://ffmpeg.org)
+- [qBittorrent](https://www.qbittorrent.org)、[Plex](https://www.plex.tv)、[FFmpeg](https://ffmpeg.org)
 
 在线封面和第三方元数据的署名见应用内的「数据来源」页面。
 

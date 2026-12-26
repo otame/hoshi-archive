@@ -3,9 +3,7 @@ import { api, ApiError } from "../api/client";
 import { useAction, useLoad } from "../api/load";
 import type { U2Captcha, U2Login, U2Status } from "../api/types";
 import { Notice, Pill } from "../components/ui";
-import {
-  Card, cardState, EndpointWarning, Field, type Form, Info, level, Select, State, TestButton,
-} from "./fields";
+import { Card, Field, type Form, Info, Select } from "./fields";
 
 // 登录凭据只在提交时从表单读取，不进入设置草稿、服务测试或本地缓存。
 function DirectLogin({ status, update, retry }: {
@@ -179,51 +177,29 @@ function DirectLogin({ status, update, retry }: {
 }
 
 export function U2Card({ form }: { form: Form }) {
-  const direct = form.value("u2_mode") !== "prowlarr";
+  // 离线测试环境（mode 不是 live）不连 U2：不读登录状态，也不给登录入口。
   const live = form.saved.mode === "live";
   const retention = form.value("u2_retention");
   const [tick, refresh] = useState(0);
-  const { data, error, loading, replace } = useLoad<U2Status>(live && direct ? "/u2" : "", tick);
-  const badge = direct ? (
-    !live ? <Pill>演示模式</Pill>
+  const { data, error, loading, replace } = useLoad<U2Status>(live ? "/u2" : "", tick);
+  const badge = (
+    !live ? undefined
       : loading ? <Pill>读取中…</Pill>
       : error ? <Pill tone="error">读取失败</Pill>
       : data?.expired ? <Pill tone="warn">登录已过期</Pill>
       : data?.connected ? <Pill tone="ok">已连接</Pill> : <Pill>未登录</Pill>
-  ) : (
-    <State state={cardState({
-      test: form.result("u2"),
-      configured: level(form.saved, ["prowlarr_url", "prowlarr_key", "u2_indexer"]),
-    })} />
   );
   return (
-    <Card panel="prowlarr" title="U2 分享园" badge={badge}
+    <Card panel="u2" title="U2 分享园" badge={badge}
       about="U2 只用于手动搜索，不参与自动洗版。私种交给 qBittorrent，不支持 115 云下载或加速。">
       <div className="settings-fields">
-        <Select form={form} name="u2_mode" label="U2 连接方式" fallback="direct">
-          <option value="direct">直连 U2</option>
-          <option value="prowlarr">Prowlarr</option>
-        </Select>
-        {direct ? (
-          !live ? <p className="settings-card-note muted">切换到真实模式后可使用账号或 Cookie 登录 U2。</p>
+        {!live ? null
           : error ? (
             <>
               <Notice tone="error">{error}</Notice>
               <DirectLogin status={{ connected: false }} update={replace} retry={() => refresh(n => n + 1)} />
             </>
-          ) : data && <DirectLogin status={data} update={replace} />
-        ) : (
-          <>
-            <Field form={form} spec={{ name: "prowlarr_url", label: "Prowlarr 地址", hint: "http://prowlarr:9696" }} />
-            <Field form={form} spec={{ name: "prowlarr_key", label: "API Key", secret: true }} />
-            <Field form={form} spec={{ name: "u2_indexer", label: "U2 索引器 ID" }} />
-            <EndpointWarning form={form} url="prowlarr_url" clears={[["prowlarr_key", "已保存的 API Key"]]} />
-            <TestButton form={form} service="u2" label="U2 · Prowlarr" />
-          </>
-        )}
-        {"u2_mode" in form.draft && (
-          <p className="settings-card-note muted">保存设置后，搜索会切换到新的连接方式。{live && "登录和解绑立即生效。"}</p>
-        )}
+          ) : data && <DirectLogin status={data} update={replace} />}
         <Select form={form} name="u2_retention" label="U2 保种方式" fallback="keep_seeding">
           <option value="keep_seeding">持续保种</option>
           <option value="ratio">达到分享率后清理</option>

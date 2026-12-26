@@ -128,7 +128,7 @@ def test_real_manifest_and_library_agree(group):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("group", ["EMBER", "DBD-Raws"])
+@pytest.mark.parametrize("group", ["VCB-Studio", "EMBER", "DBD-Raws"])
 def test_automatic_plex_publication_with_group_filename(tmp_path, group):
     # The listing supplies names. Our bundled video and Chinese sidecar supply bytes.
     sample = BY_GROUP[group]

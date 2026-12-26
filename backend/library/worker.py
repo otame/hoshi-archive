@@ -650,6 +650,16 @@ class Worker:
         except Exception as exc:
             log.error("启动恢复未完成洗集事务失败：%s", type(exc).__name__)
         try:
+            from ..media import inventory_reorg
+
+            restored, left = inventory_reorg.recover(self.folder)
+            if restored:
+                self.record_activity("startup", f"上次中断的改名已撤回，{restored} 组文件放回了原路径")
+            if left:
+                log.warning("上次中断的改名还有文件没放回原处：%s", "；".join(left[:5]))
+        except Exception as exc:
+            log.error("启动恢复未完成的改名失败：%s", type(exc).__name__)
+        try:
             self.record_activity("startup", "片库已启动，开始检查下载任务")
         except Exception as exc:
             log.error("无法写入启动记录：%s", type(exc).__name__)

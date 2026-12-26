@@ -29,7 +29,6 @@ type JsonBodyOf<Operation> = Operation extends {
 
 // ---- 设置 ----
 export type Settings = Model<"SettingsView">;
-export type PathMapping = Model<"PathMapping">;
 export type U2Status = Model<"U2Status">;
 export type AccessToken = Model<"AccessToken">;
 export type AccessTokenList = Model<"AccessTokenList">;
@@ -53,7 +52,6 @@ export type OtherFilmItem = Model<"OtherFilm">;
 export type FilmShare = Model<"FilmShare">;
 export type CollectionSummary = Model<"CollectionSummary">;
 export type CollectionDetail = Model<"CollectionDetail">;
-export type AdoptionState = Model<"AdoptionState">;
 export type EpisodeRelinkOverview = Model<"EpisodeRelinkOverview">;
 export type EpisodeRelinkResult = Model<"EpisodeRelinkResult">;
 export type TransferRemovalPreview = Model<"TransferRemovalPreview">;
@@ -61,11 +59,8 @@ export type EditionCompareReport = Model<"EditionCompareReport">;
 export type CollectionSibling = Model<"CollectionSibling">;
 /** 列表和详情共有的字段；两处都能用的组件收这个。 */
 export type CollectionBase = CollectionSummary | CollectionDetail;
-export type CollectionReport = Model<"CollectionReport">;
 export type EntryMode = Model<"EntryMode">;
-export type MappingProgress = Model<"MappingProgress">;
 export type FontPackage = Model<"FontPackage">;
-export type FontsSummary = Model<"FontsSummary">;
 export type ReportRow = Model<"ReportRow">;
 export type AudioTracks = Model<"AudioTracks">;
 export type AudioNote = Model<"AudioNote">;
@@ -80,30 +75,15 @@ export type PackCoverage = Model<"PackCoverage">;
 export type PackCheck = Model<"PackCheck">;
 export type ManifestFetch = Model<"ManifestFetch">;
 export type ManifestFetched = Model<"ManifestFetched">;
-export type WorkInspect = Model<"WorkInspect">;
 export type Progress = Model<"Progress">;
 export type DownloadProgress = Model<"DownloadProgress">;
-export type Readiness = Model<"Readiness">;
-export type EpisodeReadiness = Model<"EpisodeReadiness">;
-export type WatchState = Model<"WatchState">;
 export type Target = Model<"Target">;
-export type Work = Model<"Work">;
-export type HistoryEntry = Model<"HistoryEntry">;
-export type UpgradeWatch = Model<"UpgradeWatch">;
 export type SubtitleAutofill = Model<"SubtitleAutofill">;
 
 // ---- 追番 ----
-export type Subscription = Model<"Subscription">;
-export type SubscriptionBrief = Model<"SubscriptionBrief">;
-export type FeedEntry = Model<"FeedEntry">;
-export type FeedItem = Model<"FeedItem">;
 export type CollectionSubscription = Model<"CollectionSubscription">;
 export type TrackingDashboard = Model<"TrackingDashboard">;
 export type TrackingCard = Model<"TrackingCard">;
-export type ScheduleDay = Model<"ScheduleDay">;
-export type TrackingArrival = Model<"TrackingArrival">;
-export type TrackingDecision = Model<"TrackingDecision">;
-export type TrackingSummary = Model<"TrackingSummary">;
 export type NavBadges = Model<"NavBadges">;
 
 // ---- 动态 ----
@@ -133,22 +113,18 @@ export type InventoryPairingApplyResult = Model<"InventoryPairingApplyResult">;
 export type InventoryReorgUndoResult = Model<"InventoryReorgUndoResult">;
 export type Spotlight = Model<"Spotlight">;
 export type SpotItem = Model<"SpotItem">;
-export type SpotStatus = Model<"SpotStatus">;
 export type Shelf = Model<"Shelf">;
 
 // ---- 自动洗版 ----
 export type UpgradeOverview = Model<"UpgradeOverview">;
 export type SeasonEndOverview = Model<"SeasonEndOverview">;
 export type SeasonEndItem = Model<"SeasonEndItem">;
-export type UpgradeItem = Model<"UpgradeItem">;
 
 // ---- 请求体 ----
 // 同样只留文档里写明的字段：对象字面量多写或拼错键名时 tsc 会报错。
 export type WorkRef = Model<"WorkRef">;
-export type DownloadPolicy = Model<"DownloadPolicy">;
 export type FeedSpec = Model<"FeedSpec">;
 export type TrackingRules = Model<"TrackingRules">;
-export type CollectionCreate = Model<"CollectionCreate">;
 export type SubjectFavorite = Model<"SubjectFavorite">;
 export type SourceCleanupPreview = Model<"SourceCleanupPreview">;
 export type SourceCleanupRun = Model<"SourceCleanupRun">;
@@ -159,23 +135,16 @@ export type Conflict = Model<"Conflict">;
 export type ConflictFile = Model<"ConflictFile">;
 export type ConflictList = Model<"ConflictList">;
 export type DuplicateAudit = Model<"DuplicateAudit">;
-export type DuplicateSummary = Model<"DuplicateSummary">;
 export type DuplicateGroup = Model<"DuplicateGroup">;
 export type DuplicateFile = Model<"DuplicateFile">;
-export type DuplicateBlocker = Model<"DuplicateBlocker">;
-export type DuplicateSubtitle = Model<"DuplicateSubtitle">;
 export type MediaCheckRequest = Model<"MediaCheckRequest">;
 export type MediaCheckReport = Model<"MediaCheckReport">;
 export type MediaCheckItem = Model<"MediaCheckItem">;
-export type MediaCheckCounts = Model<"MediaCheckCounts">;
 export type HealthIssue = Model<"HealthIssue">;
-export type HealthIssues = Model<"HealthIssues">;
 export type SampledWindow = Model<"SampledWindow">;
-export type MediaMetadata = Model<"MediaMetadata">;
 export type PlanApply = Model<"PlanApply">;
 export type PlanSummary = Model<"PlanSummary">;
 export type PlanExtra = Model<"PlanExtra">;
-export type LibraryFile = Model<"LibraryFile">;
 export type SeasonPlanCount = Model<"SeasonPlanCount">;
 export type ArcMappingEntry = Model<"ArcMappingEntry">;
 export type PlanTask = Model<"PlanTask">;
@@ -183,7 +152,6 @@ export type PlanApplied = Model<"PlanApplied">;
 export type SubtitleConflict = Model<"SubtitleConflict">;
 export type SubtitleFile = Model<"SubtitleFile">;
 export type SubtitleCandidate = Model<"SubtitleCandidate">;
-export type CloudFailure = Model<"CloudFailure">;
 export type ManifestWait = Model<"ManifestWait">;
 export type SubtitleInputJson = JsonBodyOf<
   paths["/api/collections/{cid}/subtitle-inputs"]["post"]
@@ -194,15 +162,12 @@ export type SiteTest = Model<"SiteTest">;
 export type ConnectionTest = Model<"ConnectionTest">;
 export type SubscriptionUpsert = Model<"SubscriptionUpsert">;
 export type SubscriptionPreviewRequest = Model<"SubscriptionPreviewRequest">;
-export type DemoTrackingAdvance = Model<"DemoTrackingAdvance">;
 export type SearchStart = Model<"SearchStart">;
-export type ReleaseSearch = Model<"ReleaseSearch">;
 export type ReleaseItem = Model<"ReleaseItem">;
 export type WebDownload = Model<"WebDownload">;
 export type WebPick = Model<"WebPick">;
 export type WebAccepted = Model<"WebAccepted">;
 export type SearchMore = Model<"SearchMore">;
-export type WorkSearchStart = Model<"WorkSearchStart">;
 export type WorkSearchDownload = Model<"WorkSearchDownload">;
 export type TransferSubmit = Model<"TransferSubmit">;
 export type TransferReconcile = Model<"TransferReconcile">;
@@ -212,18 +177,14 @@ export type PackPreviewJson = JsonBodyOf<
   paths["/api/collections/{cid}/subtitle-packs/preview"]["post"]
 >;
 export type PackConfirm = Model<"PackConfirm">;
-export type VolumeChapter = Model<"VolumeChapter">;
 export type VolumeCandidate = Model<"VolumeCandidate">;
 export type VolumeTransferGroup = Model<"VolumeTransferGroup">;
 export type VolumeConfirm = Model<"VolumeConfirm">;
 export type VolumeConfirmResult = Model<"VolumeConfirmResult">;
-export type SpecialChecks = Model<"SpecialChecks">;
 export type SpecialCandidate = Model<"SpecialCandidate">;
 export type SpecialTargetOption = Model<"SpecialTargetOption">;
 export type MediaReviewOverview = Model<"MediaReviewOverview">;
 export type SubtitleOnlyEpisode = Model<"SubtitleOnlyEpisode">;
-export type SubtitleOnlyVideo = Model<"SubtitleOnlyVideo">;
-export type SubtitleOnlyDraftItem = Model<"SubtitleOnlyDraftItem">;
 export type SubtitleOnlyOverview = Model<"SubtitleOnlyOverview">;
 export type SubtitleOnlyResult = Model<"SubtitleOnlyResult">;
 export type SubtitleRepaired = Model<"SubtitleRepaired">;
@@ -232,8 +193,6 @@ export type SubtitleOnlyJson = JsonBodyOf<
 >;
 export type SubtitlePackSearch = Model<"SubtitlePackSearch">;
 export type MovieParts = Model<"MovieParts">;
-export type MoviePart = Model<"MoviePart">;
-export type PartOption = Model<"PartOption">;
 export type MoviePartSubtitles = Model<"MoviePartSubtitles">;
 export type SubtitleTiming = Model<"SubtitleTiming">;
 export type EndingBranch = Model<"EndingBranch">;
@@ -242,5 +201,4 @@ export type DurationCheck = Model<"DurationCheck">;
 export type DurationSource = Model<"DurationSource">;
 export type ArtworkChoice = Model<"ArtworkChoice">;
 export type StoredArtwork = Model<"StoredArtwork">;
-export type MatchDecision = Model<"MatchDecision">;
 export type SourceTierOverride = Model<"SourceTierOverride">;

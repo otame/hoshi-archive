@@ -397,6 +397,15 @@ def test_single_subtitle_upload_checks_name_size_and_state(tmp_path):
     assert over.status_code == 413 and over.json() == {"detail": "单次上传上限为 36 MiB"}
     missing = client.post(upload, files={"other": ("S01E01.srt", episode(1))})
     assert missing.status_code == 422 and missing.json()["detail"] == "字幕文件名无效"
+    # 字幕文件只收 multipart 的 file 字段，放进 JSON 的 base64 不再接受。
+    encoded = {
+        "filename": "S01E03.chs.srt",
+        "content_base64": base64.b64encode(episode(3)).decode(),
+    }
+    refused = client.post(upload, json=encoded)
+    assert refused.status_code == 422 and refused.json() == {
+        "detail": "请用 multipart/form-data 上传字幕文件（file 字段），或指定 renew_candidate_id、search_forum"
+    }
     for archive_name in ["S01.zip", "S01.7Z", "S01.rar"]:
         refused = client.post(upload, files={"file": (archive_name, b"PK")})
         assert refused.status_code == 409
@@ -405,20 +414,3 @@ def test_single_subtitle_upload_checks_name_size_and_state(tmp_path):
     client.post(f"/api/collections/{c['id']}/pause")
     paused = client.post(upload, files={"file": ("S01E01.srt", episode(1))})
     assert paused.status_code == 409 and paused.json()["detail"] == "请先恢复片单"
-
-
-def test_legacy_json_subtitle_upload_still_works(tmp_path):
-    """已弃用：打开得早的页面还会把字幕 base64 编码后放进 JSON。"""
-    client, c, upload = manual_order(tmp_path)
-    encoded = base64.b64encode(episode(3)).decode()
-    item = client.post(
-        upload, json={"filename": "S01E03.chs.srt", "content_base64": encoded}
-    ).json()["items"][0]
-    assert item["key"] == "S01E03"
-    assert client.post(upload, json={"content_base64": encoded}).json() == {
-        "detail": "字幕文件名无效"
-    }
-    broken = client.post(upload, json={"filename": "a.srt", "content_base64": "not base64!"})
-    assert broken.status_code == 422 and broken.json()["detail"] == "字幕内容编码无效"
-    too_big = {"filename": "a.srt", "content_base64": "A" * (48 * 1024 * 1024 + 1)}
-    assert client.post(upload, json=too_big).status_code == 413

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { Empty, Frame, Notice, Tone } from "../components/ui";
-import { useLoad } from "../api/load";
+import { useLoad, type ReadClock } from "../api/load";
 import { go } from "../lib/navigation";
 import { Icon } from "../components/icons";
-import { scopePending } from "../components/readiness";
-import { usePollTick } from "../lib/polling";
+import { inFlight, scopePending } from "../components/readiness";
+import { usePolling } from "../lib/polling";
 import type { CollectionBase, CollectionList } from "../api/types";
 import { CollectionCard, PosterCard } from "./cards";
 import { countWorks, useSameItems, useWorkGroups, type WorkGroup } from "./groups";
@@ -37,20 +37,39 @@ function ScopeReminder({ orders }: { orders: CollectionBase[] }) {
   );
 }
 
-/** 列表迟迟读不回来时，说明看到的是什么时候的状态。`at` 是最近一次读到的时刻（见 useLoad）：
- *  片单没有变化时服务端只答 304，那也算读到了，不提醒。 */
-function StaleNote({ at }: { at: number }) {
-  const [late, setLate] = useState(false);
+/** 列表迟迟读不回来时，说明看到的是什么时候的状态：发出去的读取等了 12 秒还没有结果才提醒。
+ *  片单都停着时本来就隔得久才问一次，所以看的是这次读取等了多久，不是距上次读到过了多久。
+ *  读取时钟（见 useLoad）在这里单独订阅：片单没有变化时服务端只答 304，那也算读到了——
+ *  不提醒，整页也不用跟着重画；写出来的时间是最近一次读到的时刻。 */
+function StaleNote({ clock }: { clock: ReadClock }) {
+  const [late, setLate] = useState(0);
   useEffect(() => {
-    setLate(false);
-    if (!at) return;
-    const timer = window.setTimeout(() => setLate(true), 12_000);
-    return () => window.clearTimeout(timer);
-  }, [at]);
-  if (!late || !at) return null;
+    let timer = 0;
+    let shown = 0;
+    const tell = (at: number) => {
+      if (at !== shown) setLate((shown = at));
+    };
+    const check = () => {
+      window.clearTimeout(timer);
+      const at = clock.at();
+      const waiting = clock.waiting();
+      if (!at || !waiting) return tell(0);
+      const left = waiting + 12_000 - Date.now();
+      if (left <= 0) return tell(at);
+      tell(0);
+      timer = window.setTimeout(check, left);
+    };
+    check();
+    const stop = clock.subscribe(check);
+    return () => {
+      stop();
+      window.clearTimeout(timer);
+    };
+  }, [clock]);
+  if (!late) return null;
   return (
     <Notice tone="warn">
-      片库读取较慢，现在显示的是 {new Date(at).toLocaleTimeString("zh-CN", { hour12: false })} 的状态，读到新的会自动更新。
+      片库读取较慢，现在显示的是 {new Date(late).toLocaleTimeString("zh-CN", { hour12: false })} 的状态，读到新的会自动更新。
     </Notice>
   );
 }
@@ -61,10 +80,12 @@ export function Collections({ search }: { search: string }) {
     () => new URLSearchParams(search).get("notice") || "",
   );
   const [receiptTone, setReceiptTone] = useState<Tone>("ok");
-  const poll = usePollTick(3500);
   // keep：再次打开片库时先画出上次的结果，后台再刷新；导航上悬停时也会先去取（main.tsx）。
-  const { data, at, error } = useLoad<CollectionList>("/collections", tick + poll, true);
+  const { data, error, refresh, clock } = useLoad<CollectionList>("/collections", tick, true);
   const listed = useSameItems(data?.items || none);
+  // 有片单在下载、整理或等 Plex 扫描时照 3.5 秒盯着，都停着就放慢。读取出错时也盯着，服务一恢复就接上。
+  const moving = useMemo(() => listed.some(inFlight), [listed]);
+  usePolling(refresh, { fastMs: 3500, active: moving || !!error });
   // 已经并进 BD 片单的追更片单只是记录：片库里不单列，海报、列表、筛选和就绪都只算 BD 那张。
   // 要看它，在 BD 片单页的「记录」里点开。
   const all = useMemo(() => {
@@ -101,7 +122,7 @@ export function Collections({ search }: { search: string }) {
         <LibraryFilters filters={filters} selection={selection} all={all} />
       )}
       <Notice tone={error ? "error" : receiptTone}>{error || receipt}</Notice>
-      <StaleNote at={at} />
+      <StaleNote clock={clock} />
       {!selecting && reviews.length > 0 && (
         <ScopeReminder key={reviews.map((c) => c.id + ":" + scopePending(c)).join(",")} orders={reviews} />
       )}

@@ -49,14 +49,14 @@ export function ItemNote({ item, languages }: { item: Data; languages: Languages
   );
 }
 
-/** 整批处理：版本冲突提示（H72）、按子目录/版式分组（H73）、按语言选中一组与核对。 */
+/** 整批处理：版本冲突提示、按子目录/版式分组、按语言选中一组与核对。 */
 export function PackGroups({ draft, languages, setLanguages, pick, pickGroup, busy }: {
   draft: Data;
   languages: Languages;
   setLanguages: (value: Languages) => void;
   /** 把这几份按集号填到各集，其余的集不动。 */
   pick: (items: Data[]) => void;
-  /** H73：选中一个子目录/版式分组，仅填入该组无冲突且未确认的单集。 */
+  /** 选中一个子目录/版式分组，仅填入该组无冲突且未确认的单集。 */
   pickGroup?: (group: Data) => void;
   busy: boolean;
 }) {

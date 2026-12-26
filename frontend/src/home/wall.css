@@ -16,11 +16,9 @@
 /* ---- 季度标题 ---- */
 .wall-heading {
   display: flex;
-  align-items: flex-end;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px 24px;
-  margin: 6px 0 20px;
 }
 .wall-heading h1 {
   font-size: 13.5px;
@@ -32,48 +30,26 @@
 .wall-stepper {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-left: -4px;
 }
 .wall-stepper .icon-btn {
-  background: var(--raised);
-  border: 1px solid var(--glass-border);
-  box-shadow: inset 0 1px 0 var(--glass-edge);
   backdrop-filter: blur(12px) saturate(1.6);
   -webkit-backdrop-filter: blur(12px) saturate(1.6);
 }
 .wall-stepper .icon-btn:hover:not(:disabled) {
-  background: var(--hover);
   border-color: var(--accent-rim);
-  color: var(--accent);
 }
 .wall-stepper p {
   display: flex;
-  align-items: baseline;
   justify-content: center;
-  gap: 10px;
-  min-width: 152px;
-  font-size: 28px;
-  font-weight: 700;
-  line-height: 1.35;
-  background: var(--title-grad);
   -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
 }
 .wall-stepper b {
-  font: 700 32px/1.25 var(--font-num);
   letter-spacing: -0.01em;
-}
-.wall-stepper .textbtn {
-  margin-left: 6px;
-  font-size: 14px;
 }
 .wall-tools {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 18px;
   font-size: 14px;
   color: var(--muted);
 }
@@ -85,17 +61,11 @@
 .wall-tools label {
   display: flex;
   align-items: center;
-  gap: 8px;
-}
-.wall-view .wall-filter-toggle {
-  display: none;
 }
 .wall-filter-toggle i {
   min-width: 18px;
   padding: 0 5px;
   font: 600 12px/18px var(--font-num);
-  color: var(--accent-ink);
-  background: var(--accent);
   border-radius: 999px;
 }
 .wall-narrowed {
@@ -124,7 +94,6 @@
 
 /* ---- 海报 ---- */
 .wall-layout {
-  display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(226px, 17vw, 256px);
   gap: clamp(22px, 2.2vw, 38px);
   align-items: start;
@@ -399,7 +368,6 @@
   padding: 18px 16px;
   overflow-y: auto;
   scrollbar-width: thin;
-  background: var(--surface);
   backdrop-filter: var(--blur);
   -webkit-backdrop-filter: var(--blur);
   border: 1px solid var(--glass-border);
@@ -412,9 +380,6 @@
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 14px;
-}
-.wall-filters-head h2 {
-  font-size: 16px;
 }
 .wall-filters-total {
   font-size: 13px;
@@ -437,7 +402,6 @@
   display: grid;
   gap: 5px;
   margin-bottom: 12px;
-  font-size: 13px;
   color: var(--muted);
 }
 .wall-filters select,
@@ -455,7 +419,6 @@
 .wall-filters legend {
   margin-bottom: 5px;
   padding: 0;
-  font-size: 13px;
   color: var(--muted);
 }
 .wall-options,
@@ -570,15 +533,9 @@
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 4px;
-  margin: 34px 0 8px;
 }
 .wall-pagination button,
 .wall-pagination input:not([type="checkbox"]):not([type="file"]) {
-  min-width: 36px;
-  min-height: 36px;
-  padding: 0 8px;
-  font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
 .wall-pagination > button {
@@ -590,26 +547,9 @@
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-.wall-pagination > button:hover:not(:disabled) {
-  background: var(--hover);
-  border-color: var(--glass-border);
-}
-.wall-pagination button[aria-current="page"],
-.wall-pagination button[aria-current="page"]:hover:not(:disabled) {
-  font-weight: 700;
-  color: var(--accent-ink);
-  background: var(--btn-primary-bg);
-  border-color: transparent;
-  box-shadow: var(--btn-primary-shadow);
-}
 .wall-pagination form {
   display: flex;
   align-items: center;
-  gap: 4px;
-  margin: 0 6px;
-}
-.wall-pagination input:not([type="checkbox"]):not([type="file"]) {
-  width: 58px;
 }
 .wall-pagination span {
   font-size: 13px;
@@ -732,7 +672,6 @@
 }
 /* 今天不加「今天」二字，只换字色，按钮和其他几天一样宽。 */
 .segments.wall-weekdays .is-today:not(.chosen) {
-  color: var(--accent);
   font-weight: 600;
 }
 @media (max-width: 760px) {

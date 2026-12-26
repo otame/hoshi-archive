@@ -6,5 +6,5 @@
 - ``responses``：主要 GET 接口返回的形状，只通过路由的 ``responses={200: ...}`` 写进
   文档，不过滤也不改写返回值。tests/test_api_contract.py 用真实响应核对它们。
 - ``errors``：请求校验失败（422）时给出中文说明。
-- ``uploads``：multipart/form-data 文件上传，兼容旧页面发来的 base64 JSON。
+- ``uploads``：multipart/form-data 文件上传。
 """

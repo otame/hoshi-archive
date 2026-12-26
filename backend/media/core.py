@@ -1,5 +1,6 @@
 """Media identities, local-container inspection and Plex paths."""
 
+import errno
 import hashlib
 import json
 import os
@@ -168,6 +169,67 @@ def confined(path, roots):
     if not any(resolved.is_relative_to(Path(r).resolve()) for r in roots if r):
         raise MediaError("PATH_ESCAPE", "文件位于已配置的目录之外")
     return resolved
+
+
+# What a file system without hard links (SMB, exFAT, some FUSE mounts) answers to link().
+_NO_LINKS = (errno.EPERM, errno.EACCES, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL)
+_NO_EXCLUSIVE_RENAME = (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP)
+
+
+def _rename_exclusive(src, dst):
+    """The kernel's rename-unless-it-exists. Returns 0, or the errno it failed with
+    (ENOSYS where there is no such call)."""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if hasattr(libc, "renameat2"):  # Linux, RENAME_NOREPLACE
+        failed = libc.renameat2(-100, os.fsencode(src), -100, os.fsencode(dst), 1)
+    elif hasattr(libc, "renamex_np"):  # macOS, RENAME_EXCL
+        failed = libc.renamex_np(os.fsencode(src), os.fsencode(dst), 4)
+    else:
+        return errno.ENOSYS
+    return ctypes.get_errno() if failed else 0
+
+
+def rename_new(src, dst, *, keep=False):
+    """Give the file at ``src`` the name ``dst``. An existing ``dst`` is never replaced:
+    that raises FileExistsError and leaves both files alone.
+
+    On return ``src`` is gone. With ``keep`` the old name is left in place wherever the
+    file system has hard links, so that a move of several files can create every new name
+    before the first old one goes; the caller then removes the old names it still finds.
+    """
+    src, dst = Path(src), Path(dst)
+    if keep:
+        try:
+            os.link(src, dst)
+            return
+        except OSError as exc:
+            if exc.errno not in _NO_LINKS:
+                raise
+    if os.name == "nt":
+        os.rename(src, dst)  # Fails there when the target exists.
+        return
+    failed = _rename_exclusive(src, dst)
+    if not failed:
+        return
+    if failed not in _NO_EXCLUSIVE_RENAME:
+        raise OSError(failed, os.strerror(failed), str(dst))
+    if not keep:
+        try:
+            os.link(src, dst)
+        except OSError as exc:
+            if exc.errno not in _NO_LINKS:
+                raise
+        else:
+            # link() refuses an existing name just as well; the private name goes at once,
+            # or a second link would be left beside the published file.
+            os.unlink(src)
+            return
+    # Neither call exists on this file system: looking first is all that is left.
+    if dst.exists() or dst.is_symlink():
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(dst))
+    os.rename(src, dst)
 
 
 def folded_path(path: str | Path) -> str:

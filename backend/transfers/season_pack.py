@@ -150,7 +150,7 @@ def omission_detail(title, collection):
 
 
 def special_offset_candidate(title, collection):
-    """H66：特别篇（S00）检索时，保留带有原始 OVA/SP 集号（如 05）的候选以便指定偏移或映射。"""
+    """特别篇（S00）检索时，保留带有原始 OVA/SP 集号（如 05）的候选以便指定偏移或映射。"""
     targets = collection.get("targets") or []
     seasons = {t.get("season") for t in targets}
     if seasons != {0}:

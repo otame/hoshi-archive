@@ -1,6 +1,6 @@
 """打开 SQLite 的唯一入口：连接参数、状态文件夹里的数据库路径和辅助库的结构迁移。
 
-每个状态文件夹（ANIMEBD_STATE/<showcase|demo|live>，见 backend/app.py 的 create_app）
+每个状态文件夹（ANIMEBD_STATE/live；离线测试环境用 demo，见 backend/app.py 的 create_app）
 里有这些数据库，都在 WAL 模式下运行：
 
 library.sqlite3 —— backend/storage.py
@@ -12,7 +12,7 @@ catalog.sqlite3 —— backend/catalog/common.py（db_at）
 plex.sqlite3 —— backend/plex/store.py
     Plex 媒体库索引、码流判定缓存、观看进度。
 transfer.sqlite3 / transfer-demo.sqlite3 —— backend/transfers/store.py
-    下载任务、搜索结果、任务与片单的关联；演示模式（模拟下载器）用 transfer-demo。
+    下载任务、搜索结果、任务与片单的关联；离线测试环境（模拟下载器）用 transfer-demo。
 media/operations.sqlite3 —— backend/media/subtitles.py（database），backend/media/ledger.py 等读写
     整理与发布账本：字幕池、已发布文件、各集版本、替换与回滚记录、字体、暂存任务、
     确认过的入库计划等。
@@ -73,7 +73,7 @@ def plex_path(folder):
     return Path(folder) / PLEX
 
 
-def transfer_path(folder, mode="demo"):
+def transfer_path(folder, mode):
     return Path(folder) / (TRANSFER_DEMO if mode == "demo" else TRANSFER)
 
 

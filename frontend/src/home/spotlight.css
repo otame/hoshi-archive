@@ -431,9 +431,6 @@ main.workspace-content:has(> .spotlight) {
   .workspace-shell:has(.spotlight, .work-spotlight):not(:has(.topbar.is-raised)) .brand-name b {
     color: var(--spot-ink);
   }
-  .workspace-shell:has(.spotlight, .work-spotlight):not(:has(.topbar.is-raised)) .brand-name small {
-    color: light-dark(var(--muted), rgba(255, 255, 255, 0.6));
-  }
 }
 
 /* ── 片架 ── */

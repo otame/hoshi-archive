@@ -346,14 +346,11 @@ def install_auth(app, store, password, published_bind):
         if not required:
             peer = request.client.host if request.client else ""
             hostname = (request.url.hostname or "").lower()
-            if peer == "testclient":
-                trusted = hostname in LOCAL_HOSTS | {"testserver"}
-            else:
-                # A loopback-published Compose port arrives here from the private container bridge.
-                trusted = (
-                    peer in LOCAL_HOSTS
-                    or (published_bind in LOCAL_HOSTS and _is_private_ip(peer))
-                ) and hostname in LOCAL_HOSTS
+            # A loopback-published Compose port arrives here from the private container bridge.
+            trusted = (
+                peer in LOCAL_HOSTS
+                or (published_bind in LOCAL_HOSTS and _is_private_ip(peer))
+            ) and hostname in LOCAL_HOSTS
             if not trusted:
                 return _json({"detail": "局域网访问需要先设置管理员密码"}, 403)
         elif not (

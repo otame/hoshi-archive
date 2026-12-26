@@ -1,33 +1,17 @@
-"""Demo records.
+"""Fictional records for the offline regression environment.
 
-Two catalogues live here. The showcase is what people see in demo mode: Studio TRIGGER's
-works as scraped from TMDB (see ``showcase.py``). The fictional records below, whose IDs
-are never issued to a live service, are what the tests run on: ``ANIMEBD_DEMO_PACK=fixtures``.
+The app has no demo mode. ``mode="demo"`` is the simulation the test suites run on (see
+``backend/app.py``): it lists these records, whose IDs are never issued to a live service,
+instead of asking Bangumi, TMDB or TheTVDB.
 """
 
-import os
 from datetime import date, timedelta
 
 from ..clock import local_today
-from . import showcase
 from .common import fold
-
-# The test suite pins this; otherwise the environment chooses.
-PACK = None
-
-
-def pack():
-    wanted = (PACK or os.environ.get("ANIMEBD_DEMO_PACK", "showcase")).strip().lower()
-    return "showcase" if wanted != "fixtures" and showcase.available() else "fixtures"
-
-
-def _real():
-    return pack() == "showcase"
 
 
 def targets(work, order="aired"):
-    if _real():
-        return showcase.targets(work) or []
     if work["kind"] == "movie":
         return [
             {
@@ -73,7 +57,7 @@ def targets(work, order="aired"):
 def _fixture_groups(source_id):
     """TMDB-shaped episode groups of 星轨档案 (900001): one splits its first season in two
     parts, the other runs both seasons as one."""
-    if _real() or str(source_id) != "900001":
+    if str(source_id) != "900001":
         return []
 
     def piece(name, order, rows):
@@ -146,8 +130,6 @@ _SYNOPSES = {
 
 
 def works(provider):
-    if _real():
-        return showcase.works(provider)
     ids = (
         ["900001", "900002", "900003", "900013"]
         if provider == "tmdb"
@@ -234,23 +216,50 @@ def works(provider):
     return core
 
 
+# 群青列车, the one record with key art: pictures bundled under frontend/public/art.
+_KEY_ART = ("900023", "810023")
+
+
 def artwork(provider, kind, source_id):
-    """Scraped logos, backdrops and posters. The fictional records have none."""
-    if _real():
-        return showcase.artwork(provider, kind, str(source_id))
-    return {"logos": [], "backdrops": [], "posters": []}
+    """Title logos, backdrops and posters by language, in the shape the scrapers return.
+
+    One series has two logos and two textless backdrops; every other record has none and
+    falls back to its poster and a plain text title.
+    """
+    if kind != "tv" or str(source_id) not in _KEY_ART:
+        return {"logos": [], "backdrops": [], "posters": []}
+
+    def picture(name, width, height, score, language="", region=""):
+        return dict(
+            url=f"/art/{name}",
+            full=f"/art/{name}",
+            language=language,
+            region=region,
+            width=width,
+            height=height,
+            score=score,
+            source=provider,
+        )
+
+    return {
+        "logos": [
+            picture("title-zh.svg", 640, 220, 8.0, "zh", "CN"),
+            picture("title-ja.svg", 640, 220, 6.0, "ja", "JP"),
+        ],
+        "backdrops": [
+            picture("backdrop-1.svg", 1920, 1080, 8.0),
+            picture("backdrop-2.svg", 1920, 1080, 6.0),
+        ],
+        "posters": [],
+    }
 
 
 def season_posters(provider, source_id):
-    """Each season's own poster. Of the fictional records, one series has a second key visual."""
-    if _real():
-        return {}
+    """Each season's own poster. One series has a second key visual."""
     return {"2": "/art/cover-5.jpg"} if str(source_id) in ("900001", "810001") else {}
 
 
 def find_works(provider, query, kind=None, year=None):
-    if _real():
-        return showcase.find_works(provider, query, kind, year)
     q = fold(query)
     return [
         w
@@ -276,9 +285,6 @@ TITLES = [
 
 
 def cards(year):
-    if _real():
-        return showcase.cards(year)
-
     def one(sid, title, original, when, score, votes, kind, art):
         return dict(
             subject_id=sid,
@@ -419,15 +425,11 @@ def cards(year):
 
 
 def years():
-    """Every year the demo wall has something in."""
-    if _real():
-        return showcase.years()
+    """Every year the fictional wall has something in."""
     return sorted({2001, 2023, 2025, 2026, local_today().year})
 
 
 def subject(subject_id):
-    if _real():
-        return showcase.subject(subject_id)
     for year in years():
         for card in cards(year):
             if card["subject_id"] == subject_id:
@@ -436,13 +438,11 @@ def subject(subject_id):
 
 
 def calendar(today):
-    """What the demo's broadcast calendar lists this season."""
-    return showcase.lineup(today) if _real() else cards(today.year)
+    """What the fictional broadcast calendar lists this season."""
+    return cards(today.year)
 
 
 def fixture_map(subject):
-    if _real():
-        return showcase.targets_of(subject["subject_id"])
     ident = subject["subject_id"]
     first_parts = {3101, 3303, local_today().year * 100}
     second_parts = {3102, 3304, local_today().year * 100 + 1}

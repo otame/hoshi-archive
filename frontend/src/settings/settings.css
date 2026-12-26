@@ -4,16 +4,7 @@
 @layer pages {
 
 /* ---- 分区图标颜色 ---- */
-.set-metadata { --cat: #0a84ff; }
-.set-download { --cat: #2f6fe0; }
-.set-library { --cat: #30b158; }
-.set-plex { --cat: #ff9500; }
-.set-bangumi { --cat: #5e5ce6; }
-.set-tracking { --cat: #00a896; }
-.set-release { --cat: #bf5af2; }
-.set-proxy { --cat: #32ade6; }
 .set-system { --cat: #ff6482; }
-.set-account { --cat: #8e8e93; }
 
 .settings-badge {
   display: grid;
@@ -21,8 +12,6 @@
   flex: none;
   width: 26px;
   height: 26px;
-  border-radius: 7px;
-  color: #fff;
   background: var(--cat);
 }
 .settings-badge svg {
@@ -116,7 +105,6 @@
   font-size: 20px;
   font-weight: 700;
   line-height: 24px;
-  letter-spacing: -0.01em;
   color: var(--ink);
 }
 .settings-section-head h2 small {
@@ -1684,7 +1672,7 @@
 @layer base {
 /* 字号仍由 style.css 里更具体的 input 默认值决定（分层前就是这样），所以这条放进 base 层 */
 .plex-webhook-url input {
-  font: 400 12.5px/1.4 var(--font-mono, ui-monospace, monospace);
+  font: 400 12.5px/1.4 var(--font-code);
 }
 } /* @layer base */
 @layer pages {

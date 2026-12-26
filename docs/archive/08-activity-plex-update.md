@@ -13,7 +13,7 @@
 | 7 | 恢复 VCB 字幕搜索 | 在临时库中从测试下载单进入“字幕”，无需额外点击便显示公开 VCB 原帖中的 8 个可选附件。点击简中 ZIP 包后看到 12 集匹配预览。另从喵萌奶茶屋公开索引读取 339 个包，用 `Akane-banashi` 检索并取得 `Akane-banashi_Web_JPCH.7z`，解析 24 份文件并匹配 12 集。[VCB 原帖](https://bbs.acgrip.com/thread-12814-1-1.html) · [喵萌奶茶屋公开字幕包](https://github.com/Nekomoekissaten-SUB/Nekomoekissaten-Storage/releases/tag/subtitle_pkg) |
 | 8 | 在线或本地字幕包默认整季预览，调整后统一确认 | 真实在线包预览后，显式运行一次后台刷新，正式字幕池与已确认选择都为 0。换成包含 13 个文件的本地 ZIP，刷新浏览器后仍有 12 行预览。将 E05 调成备用字幕，再点一次“确认匹配（12 集）”，浏览器只发出一次确认请求，正式池和下载单此时才得到 12 个有效选择。修复后，4 种明确标注第二季的包或目录以及 `OP/` 包都不会自动推荐给第一季。49 个文件的混合包只自动选中第一季的 12 份。跨季度文件只有经手动调整才能确认。 |
 
-复核代码见[活动日志](../tests/test_activity.py)、[Plex 索引](../tests/test_plex.py)、[定时更新](../tests/test_catalog_schedule.py)、[整季清单核验](../tests/test_manifest_coverage.py)、[字幕草稿与确认](../tests/test_pack_review.py)和 [Chrome 测试](../frontend/e2e)。
+复核代码见[活动日志](../../tests/test_activity.py)、[Plex 索引](../../tests/test_plex.py)、[定时更新](../../tests/test_catalog_schedule.py)、[整季清单核验](../../tests/test_manifest_coverage.py)、[字幕草稿与确认](../../tests/test_pack_review.py)和 [Chrome 测试](../../frontend/e2e)。
 
 ## 部署后复核
 

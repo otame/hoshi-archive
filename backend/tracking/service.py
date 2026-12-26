@@ -117,7 +117,7 @@ def _merge_preserved_feed_secrets(raw_feeds, existing_feeds: list[dict]):
     return merged
 
 
-def _normalize_feeds(raw_feeds, config: dict, *, mode: str = "demo") -> list[dict]:
+def _normalize_feeds(raw_feeds, config: dict, *, mode: str) -> list[dict]:
     if not isinstance(raw_feeds, list) or not raw_feeds:
         raise HTTPException(422, "请至少配置一个订阅来源（Mikan / AniBT / AnimeGarden / 自定义 RSS）")
     if len(raw_feeds) > 8:
@@ -832,7 +832,7 @@ def upsert_subscription(library, body: dict, *, collection_id: str | None = None
     if not isinstance(body, dict):
         raise HTTPException(422, "订阅请求格式无效")
     config = library.config()
-    mode = config.get("mode", "demo")
+    mode = config.get("mode", "live")
 
     target = _resolve_upsert_target(library, body, config, collection_id)
     settings = _subscription_settings(body, target.existing_sub, config, mode)
@@ -1411,7 +1411,7 @@ def dashboard(library, config, faces=None) -> dict:
             archived_count += 1
 
     return {
-        "mode": config.get("mode", "demo"),
+        "mode": config.get("mode", "live"),
         "today_weekday": today_weekday,
         "schedule": schedule,
         "unscheduled": unscheduled,

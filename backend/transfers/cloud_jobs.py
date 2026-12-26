@@ -120,8 +120,10 @@ def _action(library, cid, tid, command, batch):
     from . import acceleration, service
 
     root, cfg = library.folder, library.config()
-    if cfg["mode"] != "live" or not library.runnable(cid):
-        fail("仅可操作真实模式的活动片单")
+    if cfg["mode"] != "live":
+        fail("演示模式不连接 115")
+    if not library.runnable(cid):
+        fail("仅可操作活动片单")
     row = next((r for r in service.list_transfers(root, cfg, cid) if r["id"] == tid), None)
     if not row or row["status"] in ("retiring", "retired", "ready"):
         fail("下载任务已完成或不存在")
@@ -132,7 +134,7 @@ def _action(library, cid, tid, command, batch):
         update(root, tid, phase="cancelled", message="已停止加速，保留 qB 任务、暂存和云端文件")
     elif command == "fallback" and job and job["kind"] == "direct":
         client = service.client_key(cfg)
-        if "qb_api_key" in cfg and not (cfg.get("qb_api_key") or cfg.get("qb_username")):
+        if "qb_api_key" in cfg and not cfg.get("qb_api_key"):
             fail(f"请先在{settings_path('qb_api_key')}连接 qB，再切换下载器", field="qb_api_key")
         with db(root, "live") as con:
             con.execute("BEGIN IMMEDIATE")

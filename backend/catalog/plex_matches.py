@@ -102,7 +102,7 @@ def _guid_bridge(work, episodes, season: int, start, end) -> dict:
 def detect_renumbered_episodes(
     work: dict, episodes: list[dict], provider: str = "tmdb"
 ) -> list[dict]:
-    """H58：比对 Plex 单集 GUID 现用集号与元数据提供方当前集号，识别改号与旧号被新内容占用。"""
+    """比对 Plex 单集 GUID 现用集号与元数据提供方当前集号，识别改号与旧号被新内容占用。"""
     positions = work.get("episode_ids") or {}
     if not positions or not episodes:
         return []
@@ -173,7 +173,7 @@ def _standalone_special_match(
     rejections: list,
     section_tiers: dict,
 ):
-    """H57：主系列特别篇映射在主系列缺文件或存在同名独立短剧时，按精确片名+首播年查找独立条目。
+    """主系列特别篇映射在主系列缺文件或存在同名独立短剧时，按精确片名+首播年查找独立条目。
 
     严格要求规范化片名与首播年同时匹配，绝不把同日同系列的其他短片误认或自动去重。
     """
@@ -286,7 +286,7 @@ def _cross_kind_story_match(
     section_tiers: dict,
     s0_by_title: dict | None = None,
 ):
-    """H66：电影条目与 TV 特别篇（S00）关联同一故事时，互查两库已有文件并提示已收录。"""
+    """电影条目与 TV 特别篇（S00）关联同一故事时，互查两库已有文件并提示已收录。"""
     is_movie = card.get("type") == "Movie"
     year = str(card.get("date") or "")[:4]
     names = {
@@ -637,7 +637,7 @@ def _plex_ordering_compatible(
         # TMDB 剧集组：Plex 这部剧选的必须正是这个剧集组，才能按集号对上。
         return provider == "tmdb" and group in show_ord
     if re.search(r"[0-9a-f]{24}", show_ord):
-        # H74：Plex 选用了不含特别篇的 TMDB 剧集组时，S00 仍按默认集号落盘，可按号识别但不改动整剧排序。
+        # Plex 选用了不含特别篇的 TMDB 剧集组时，S00 仍按默认集号落盘，可按号识别但不改动整剧排序。
         if season == 0 and provider == "tmdb" and ordering == "aired":
             return True
         # Plex 这部剧选的是某个 TMDB 剧集组，正片集号不是播出集序的。
@@ -1094,7 +1094,7 @@ def annotate(root, config, cards, activity=None):
                                 continue
                         if work["kind"] != "movie":
                             begins(season_val, eff_start)
-                        # H58：当 Plex 携带单集 TMDB GUID 且已缓存分集表时，先按单集 ID 对照，
+                        # 当 Plex 携带单集 TMDB GUID 且已缓存分集表时，先按单集 ID 对照，
                         # 避免旧集号被新内容占用后误算覆盖或重复计数。
                         renumbered = []
                         episodes_for_work = None
@@ -1158,7 +1158,7 @@ def annotate(root, config, cards, activity=None):
                                 slot_obs[slot].extend(
                                     _work_slot_observations(work, slot, section_tiers)
                                 )
-                # H57：同名独立短剧在 Plex 已有独立条目时，与主系列特别篇映射共享覆盖状态。
+                # 同名独立短剧在 Plex 已有独立条目时，与主系列特别篇映射共享覆盖状态。
                 if not slot_obs:
                     standalone = _standalone_special_match(
                         card,
@@ -1172,7 +1172,7 @@ def annotate(root, config, cards, activity=None):
                         for st_slot, st_obs in standalone["slot_obs"].items():
                             slot_obs[st_slot].extend(st_obs)
                         card_cross_entry = standalone["info"]
-                # H66：电影与 TV S00 特别篇对应同一故事时，互查另一媒体库已有文件。
+                # 电影与 TV S00 特别篇对应同一故事时，互查另一媒体库已有文件。
                 if not slot_obs:
                     cross_kind = _cross_kind_story_match(
                         card,

@@ -1,6 +1,9 @@
 """从 Plex 认领已有作品：建片单、把现有文件登记进台账，磁盘上的文件一个都不动。"""
 
 import io
+import json
+import multiprocessing
+import os
 import threading
 import time
 import unicodedata
@@ -319,6 +322,46 @@ def test_plex_on_another_machine_reports_its_own_paths_for_the_same_files(tmp_pa
         assert {path: after[path] for path in before} == before
 
 
+@pytest.mark.slow
+def test_adopted_bd_is_washed_into_the_named_group_and_keeps_the_subtitles(
+    tmp_path, monkeypatch
+):
+    app, client, _, tv, movies, sections = _library(tmp_path)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_section_tiers={"1": "bd"})
+        _adopt(client, ["1:tmdb:tv:900001:1"])
+        _drain(library, rounds=4)
+        cid = client.get("/api/collections").json()["items"][0]["id"]
+        saved = client.put(
+            "/api/settings", json={"upgrade_bd": True, "upgrade_groups": "VCB-Studio"}
+        )
+        assert saved.status_code == 200, saved.text
+        watch = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+        assert watch["rule"] == "group" and watch["accept"] == ["VCB-Studio"]
+
+        season = tv / SHOW / "S01"
+        old = {p.name: p.read_bytes() for p in season.glob("*.mkv")}
+        others = _tree(season)
+        _with_group_pack(monkeypatch, "VCB-Studio", year=2023)
+        hit = scan.run_once()
+        assert hit[0]["submitted"] and hit[0]["target_collection"] == cid
+        _drain(library, rounds=8)
+
+        after = ledger.active_versions(library.folder, cid)
+        assert {v["release_group"] for v in after.values()} == {"VCB-Studio"}
+        # 新正片沿用原来的文件名，内容换成了新版本；字幕、音轨和特典原样留着。
+        assert {p.name for p in season.glob("*.mkv")} == set(old)
+        assert all((season / name).read_bytes() != data for name, data in old.items())
+        now = _tree(season)
+        for path, stat in others.items():
+            if not path.endswith(".mkv") or "/Other/" in path:
+                assert now[path] == stat
+        final = client.get(f"/api/collections/{cid}").json()
+        assert final["progress"]["published"] == 12
+        assert final["upgrade_watch"]["state"] == "done"
+
+
 def test_plex_lists_one_existing_path_per_season_or_movie(tmp_path, monkeypatch):
     app, client, _, tv, movies, sections = _library(tmp_path)
     library = app.state.library
@@ -347,12 +390,24 @@ def test_plex_lists_one_existing_path_per_season_or_movie(tmp_path, monkeypatch)
         assert plex_import.work_files(library, c) == []
 
 
-def test_a_season_or_movie_with_a_second_copy_beside_it_is_not_adopted(tmp_path):
+def test_a_movie_with_a_second_version_beside_it_is_not_adopted(tmp_path):
+    app, client, _, tv, movies, sections = _library(tmp_path)
+    stray = _video(movies / "星轨档案 剧场版 (2025)" / "[Another][星轨档案 剧场版][WEB-DL].mkv", "stray")
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_section_tiers={"2": "bd"})
+        before = _tree(tv, movies)
+        job = _adopt(client, ["2:tmdb:movie:900002:movie"])
+        assert job["imported"] == 0
+        assert "文件夹里还有这部电影的别的文件：" + stray.name in job["skipped"][0]["reason"]
+        _drain(app.state.library, rounds=4)
+        assert _tree(tv, movies) == before
+
+
+def test_a_season_with_a_second_copy_of_an_episode_is_not_adopted(tmp_path):
     app, client, _, tv, movies, sections = _library(tmp_path)
     library = app.state.library
     # Plex 不知道的另一份第 3 集：登记成 BD 之后它会被当成旧版本清掉，所以整季不认领。
     stray = _video(tv / SHOW / "S01" / "Another Release - S01E03.mkv", "stray")
-    another = _video(movies / "星轨档案 剧场版 (2025)" / "[Another][星轨档案 剧场版][WEB-DL].mkv", "another")
     # 另一部分段电影。
     part = _video(movies / "分段 (2025)" / "Split (2025) - pt1.mkv", "pt1")
     sections[1]["movies"].append(
@@ -365,16 +420,14 @@ def test_a_season_or_movie_with_a_second_copy_beside_it_is_not_adopted(tmp_path)
         }
     )
     with fake_plex(sections) as base:
-        _connect(client, base, plex_section_tiers={"1": "bd", "2": "bd"})
+        _connect(client, base, plex_section_tiers={"1": "bd"})
         units = _units(client)
         split = units["2:tmdb:movie:900003:movie"]
         assert split["status"] == "blocked" and "分段电影" in split["reason"]
         before = _tree(tv, movies)
-        job = _adopt(client, ["1:tmdb:tv:900001:1", "2:tmdb:movie:900002:movie"])
+        job = _adopt(client, ["1:tmdb:tv:900001:1"])
         assert job["imported"] == 0
-        reasons = {s["id"]: s["reason"] for s in job["skipped"]}
-        assert "Another Release - S01E03.mkv" in reasons["1:tmdb:tv:900001:1"]
-        assert "文件夹里还有这部电影的别的文件：" + another.name in reasons["2:tmdb:movie:900002:movie"]
+        assert "Another Release - S01E03.mkv" in job["skipped"][0]["reason"]
         _drain(library, rounds=4)
         assert _tree(tv, movies) == before and stray.is_file()
         assert client.get("/api/collections").json()["items"] == []
@@ -576,7 +629,7 @@ def test_units_that_cannot_be_adopted_say_why(tmp_path):
 
 
 @pytest.mark.slow
-def test_adopted_bd_joins_the_wash_only_when_allowed_and_keeps_the_subtitles(tmp_path, monkeypatch):
+def test_a_batch_can_be_adopted_without_joining_the_wash(tmp_path, monkeypatch):
     app, client, _, tv, movies, sections = _library(tmp_path)
     library, scan = app.state.library, app.state.upgrade_scanner
     with fake_plex(sections) as base:
@@ -607,27 +660,7 @@ def test_adopted_bd_joins_the_wash_only_when_allowed_and_keeps_the_subtitles(tmp
         # 在片单页恢复之后照常洗版。
         resumed = client.put(f"/api/collections/{cid}/upgrade", json={"disabled": False})
         assert resumed.status_code == 200 and resumed.json()["disabled"] is False
-        watch = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
-        assert watch["rule"] == "group" and watch["accept"] == ["VCB-Studio"]
-        season = tv / SHOW / "S01"
-        old = {p.name: p.read_bytes() for p in season.glob("*.mkv")}
-        others = _tree(season)
-        hit = scan.run_once()
-        assert hit[0]["submitted"] and hit[0]["target_collection"] == cid
-        _drain(library, rounds=8)
-
-        after = ledger.active_versions(library.folder, cid)
-        assert {v["release_group"] for v in after.values()} == {"VCB-Studio"}
-        # 新正片沿用原来的文件名，内容换成了新版本；字幕、音轨和特典原样留着。
-        assert {p.name for p in season.glob("*.mkv")} == set(old)
-        assert all((season / name).read_bytes() != data for name, data in old.items())
-        now = _tree(season)
-        for path, stat in others.items():
-            if not path.endswith(".mkv") or "/Other/" in path:
-                assert now[path] == stat
-        final = client.get(f"/api/collections/{cid}").json()
-        assert final["progress"]["published"] == 12
-        assert final["upgrade_watch"]["state"] == "done"
+        assert scan.run_once()[0]["submitted"]
 
 
 def _split_cours(monkeypatch, starts):
@@ -889,7 +922,7 @@ def test_a_show_plex_orders_by_a_tmdb_episode_group_is_adopted_in_that_group(tmp
 
 
 def test_relink_episode_container_change_and_transfer_removal_preview(tmp_path, monkeypatch):
-    """H18：单集由 MKV 换为 MP4 后按集重新关联，多候选保留两者待选，移除下载前列明云端与本地保留项。"""
+    """单集由 MKV 换为 MP4 后按集重新关联，多候选保留两者待选，移除下载前列明云端与本地保留项。"""
     import json
 
     from backend.media import adoption as adoption_mod
@@ -1006,7 +1039,7 @@ def test_relink_episode_container_change_and_transfer_removal_preview(tmp_path, 
 
 
 def test_adoption_distinguishes_created_from_recognized_and_refreshes_single_item(tmp_path):
-    """H24：认领后区分「已建立片单」与「库存文件已识别」，重复看详情不建新单，支持仅刷新当前条目。"""
+    """认领后区分「已建立片单」与「库存文件已识别」，重复看详情不建新单，支持仅刷新当前条目。"""
     app, client, _, tv, movies, sections = _library(tmp_path)
     with fake_plex(sections) as base:
         _connect(client, base, plex_section_tiers={"1": "bd", "2": "bd"})
@@ -1043,7 +1076,7 @@ def test_adoption_distinguishes_created_from_recognized_and_refreshes_single_ite
 
 
 def test_wrong_season_remap_preview_and_apply_preserves_original_others(tmp_path, monkeypatch):
-    """H43：Plex 季号错占（S02 实际是 S03 的 13 集）先预览后执行，原季 Other 附加文件全部不动。"""
+    """Plex 季号错占（S02 实际是 S03 的 13 集）先预览后执行，原季 Other 附加文件全部不动。"""
     from backend.media import inventory_reorg
 
     app, client, _ = _app(tmp_path)
@@ -1161,7 +1194,7 @@ def test_wrong_season_remap_preview_and_apply_preserves_original_others(tmp_path
 
 
 def test_s00_adoption_and_separate_video_subtitle_pairing_with_undo(tmp_path, monkeypatch):
-    """H44：S00 认领 + 视频与字幕分开改名/重新配对，预览双时间轴，冲突保留原件，支持整组撤销且不改字幕正文。"""
+    """S00 认领 + 视频与字幕分开改名/重新配对，预览双时间轴，冲突保留原件，支持整组撤销且不改字幕正文。"""
     from backend.media import inventory_reorg
 
     app, client, _ = _app(tmp_path)
@@ -1459,6 +1492,119 @@ def test_pairing_adopted_files_stops_before_or_rolls_back_when_records_cannot_fo
         assert refused.status_code == 409 and state() == changed
 
 
+def _swap_with_third(folder):
+    """两集互换，外加第三个文件改名：互换时一个文件的目标正是另一个的原路径。"""
+    names = ("Show - S01E01.mkv", "Show - S01E02.mkv", "Show - S01E03.mkv", "Show - S01E04.mkv")
+    first, second, third, fourth = (folder / name for name in names)
+    return [first, second, third], [(first, second), (second, first), (third, fourth)]
+
+
+def interrupted_rename(folder, stage):
+    """只在子进程里运行：改名挪到指定的一步就直接退出，不做任何收尾。"""
+    from backend.media import inventory_reorg
+
+    _, moves = _swap_with_third(Path(folder) / "TV")
+    count = {"staged": 0, "placed": 0}
+    staged, placed = inventory_reorg.rename_new, inventory_reorg._move_file_safe
+
+    def stage_one(src, dst):
+        staged(src, dst)
+        count["staged"] += 1
+        if stage == ("staged", count["staged"]):
+            os._exit(57)
+
+    def place_one(src, dst, part=None):
+        placed(src, dst, part)
+        count["placed"] += 1
+        if stage == ("placed", count["placed"]):
+            os._exit(57)
+
+    inventory_reorg.rename_new, inventory_reorg._move_file_safe = stage_one, place_one
+    inventory_reorg._execute_two_phase_moves(
+        folder, Path(folder) / "TV", moves, kind="pairing", unit_id="u", metadata={}
+    )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "stage", [("staged", 1), ("staged", 3), ("placed", 1), ("placed", 3)],
+    ids=["one-set-aside", "all-set-aside", "one-in-place", "all-in-place-unrecorded"],
+)
+def test_a_rename_cut_short_by_a_dying_process_is_put_back_at_the_next_start(tmp_path, stage):
+    from backend.media import inventory_reorg
+
+    files, moves = _swap_with_third(tmp_path / "TV")
+    for number, path in enumerate(files, 1):
+        _video(path, f"episode-{number}")
+    before = {path: path.read_bytes() for path in files}
+    proc = multiprocessing.get_context("spawn").Process(
+        target=interrupted_rename, args=(tmp_path, stage)
+    )
+    proc.start()
+    proc.join(timeout=30)
+    if proc.is_alive():
+        proc.terminate()
+        proc.join()
+    assert proc.exitcode == 57
+    # 进程死在半路：文件散在暂存名和新位置上，没有撤销记录，只有「进行中」这一条。
+    assert {p: p.read_bytes() for p in files if p.exists()} != before
+    with operations_db(tmp_path) as db:
+        assert [r["state"] for r in db.execute("SELECT state FROM requests")] == ["moving"]
+
+    assert inventory_reorg.recover(tmp_path) == (1, [])
+    assert {p: p.read_bytes() for p in sorted((tmp_path / "TV").iterdir())} == before
+    with operations_db(tmp_path) as db:
+        assert not db.execute("SELECT 1 FROM requests").fetchall()
+    assert inventory_reorg.recover(tmp_path) == (0, [])  # 再启动一次没有可做的。
+
+    # 放回原处以后，同样的改名可以照常再做一遍并撤销。
+    result = inventory_reorg._execute_two_phase_moves(
+        tmp_path, tmp_path / "TV", moves, kind="pairing", unit_id="u", metadata={}
+    )
+    assert result["moved"] == 3
+    assert {new: new.read_bytes() for _, new in moves} == {
+        new: before[old] for old, new in moves
+    }
+
+
+def test_a_rename_that_cannot_be_put_back_keeps_every_file_and_blocks_the_next_one(tmp_path):
+    from backend.media import inventory_reorg
+    from backend.media.core import MediaError
+
+    files, moves = _swap_with_third(tmp_path / "TV")
+    for number, path in enumerate(files, 1):
+        _video(path, f"episode-{number}")
+    before = {path: path.read_bytes() for path in files}
+    label = "reorg-" + "0" * 12
+    planned = inventory_reorg._planned(moves, label)
+    with operations_db(tmp_path) as db:
+        db.execute(
+            "INSERT INTO requests VALUES(?,?,'moving',?,0)",
+            (inventory_reorg._MOVING, label, json.dumps({"moves": planned})),
+        )
+    for entry in planned:
+        os.rename(entry["from_path"], entry["temp_path"])
+    # 中断以后，别的程序在第一集的原路径上放了自己的文件。
+    files[0].write_bytes(b"someone else's file")
+
+    restored, left = inventory_reorg.recover(tmp_path)
+    assert restored == 0 and len(left) == 1 and files[0].name in left[0]
+    assert files[0].read_bytes() == b"someone else's file"
+    assert Path(planned[0]["temp_path"]).read_bytes() == before[files[0]]
+    assert {p: p.read_bytes() for p in files[1:]} == {p: before[p] for p in files[1:]}
+    with pytest.raises(MediaError) as refused:
+        inventory_reorg._execute_two_phase_moves(
+            tmp_path, tmp_path / "TV", [(files[2], files[2].with_name("Show - S01E09.mkv"))],
+            kind="pairing", unit_id="u", metadata={},
+        )
+    assert refused.value.code == "REORG_PENDING" and files[2].exists()
+
+    # 用户挪走那个文件以后，下次启动就能放回去。
+    files[0].unlink()
+    assert inventory_reorg.recover(tmp_path) == (1, [])
+    assert {p: p.read_bytes() for p in sorted((tmp_path / "TV").iterdir())} == before
+
+
 def test_adoption_overview_paginates_caches_searches_when_plex_slow_and_rejects_stale_snapshot(
     tmp_path, monkeypatch
 ):
@@ -1636,7 +1782,7 @@ def _seed_plex(app, works, sections, monkeypatch):
 
 
 def test_tv_other_standalone_movies_extract_with_same_day_ids_and_undo(tmp_path, monkeypatch):
-    """H69：TV S01/Other 中的 3 部前传与同名字幕按不同 TMDB ID 预览、移入电影库，原目录其余文件不变并支持撤销。"""
+    """TV S01/Other 中的 3 部前传与同名字幕按不同 TMDB ID 预览、移入电影库，原目录其余文件不变并支持撤销。"""
     from backend.media import other_extract
 
     app, client, _ = _app(tmp_path)
@@ -1749,7 +1895,7 @@ def test_tv_other_standalone_movies_extract_with_same_day_ids_and_undo(tmp_path,
 def test_movie_other_extracts_episodes_normalizes_subtitles_and_protects_endings_and_chapters(
     tmp_path, monkeypatch
 ):
-    """H70：电影 Other 目录的独立剧集按集号移入 S01、规范 .chs/.cht 后缀为 .zh/.chi，并保护多语言片尾与章节关联片段。"""
+    """电影 Other 目录的独立剧集按集号移入 S01、规范 .chs/.cht 后缀为 .zh/.chi，并保护多语言片尾与章节关联片段。"""
     import hashlib
 
     from backend.media import matroska, other_extract

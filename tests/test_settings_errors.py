@@ -3,19 +3,19 @@
 import json
 import re
 from pathlib import Path
-from urllib.error import HTTPError
-from urllib.request import OpenerDirector
 
 import pytest
 import requests
 from fastapi.testclient import TestClient
+from http_fixtures import FakeReply, FakeSession
 
 from backend.app import create_app
 from backend.media import MediaError, fonts, library_roots, network
 from backend.schemas.errors import SettingsError
 from backend.schemas.requests import SettingsPatch
 from backend.settings import defaults, validated
-from backend.settings_ui import PANEL_FIELDS, SECTIONS, settings_metadata
+from backend.settings_ui import PANEL_FIELDS, PANELS, SECTIONS, settings_metadata
+from backend.transfers import transport
 from backend.transfers.torrents import TransferError
 from backend.transfers.transport import Http
 
@@ -58,6 +58,7 @@ def test_registry_covers_each_writable_field_once():
     assert set(fields) == set(SettingsPatch.model_fields) | {
         "baidu_url", "baidu_folder", "baidu_token",
         "days", "url", "token", "folder", "current_password", "new_password", "confirm_password",
+        "u2_session",
     }
     for (section, panel), names in PANEL_FIELDS.items():
         assert section in SECTIONS
@@ -65,12 +66,59 @@ def test_registry_covers_each_writable_field_once():
             assert settings_metadata(name)["settings"] == {"section": section, "panel": panel}
 
 
+def test_settings_page_puts_each_field_on_the_panel_the_backend_names():
+    """设置页在 settingsModel.ts 里手写每个字段的标签和位置。位置要和后端一致，一项不多、一项不少。"""
+    source = Path(__file__).parents[1].joinpath("frontend/src/settings/settingsModel.ts").read_text(
+        encoding="utf-8"
+    )
+
+    def block(start):
+        text = source[source.index(start):]
+        return text[: text.index("\n};")]
+
+    # 格式化工具把长行折开也认得出来。
+    cards = re.findall(
+        r'^  (\w+): \{\s*name: "([^"]+)",.*?panels: \[([^\]]*)\]',
+        block("export const SECTIONS"), re.M | re.S,
+    )
+    assert {section: name for section, name, _ in cards} == SECTIONS
+    assert {section: tuple(re.findall(r'"(\w+)"', listed)) for section, _, listed in cards} == PANELS
+
+    catalog_days = re.search(r'^export const CATALOG_DAYS = "(\w+)";$', source, re.M)[1]
+    listed = block("export const FIELDS")
+    rows = re.findall(
+        r'^  (\w+|\[CATALOG_DAYS\]): at\(\s*"(\w+)",\s*"(\w+)",\s*"[^"]+",?\s*\),$', listed, re.M
+    )
+    assert len(rows) == listed.count(" at(") > 50, "FIELDS 里有认不出的行"
+    names = [catalog_days if name == "[CATALOG_DAYS]" else name for name, _, _ in rows]
+    assert len(names) == len(set(names))
+    page = {name: (section, panel) for name, (_, section, panel) in zip(names, rows, strict=True)}
+    # 独立接口（/catalog-refresh、/openlist）返回的字段名，在设置页草稿里另有键名。
+    drafts = {
+        name: catalog_days if draft == "CATALOG_DAYS" else draft.strip('"')
+        for name, draft in re.findall(
+            r'^  (\w+): (CATALOG_DAYS|"\w+"),$', block("const BACKEND_FIELD_ALIASES"), re.M
+        )
+    }
+    assert set(drafts) == {"days", "url", "token", "folder"}
+    # U2 登录和改密各有自己的表单，不进设置页草稿。
+    own_forms = {"u2_session", "current_password", "new_password", "confirm_password"}
+    backend = {
+        drafts.get(name, name): target
+        for target, fields in PANEL_FIELDS.items()
+        for name in fields
+        if name not in own_forms
+    }
+    assert page == backend
+
+
 @pytest.mark.parametrize(
     "field, value, section, panel, hint",
     [
         # 单项错误的消息和字段由 validated 测试覆盖。这里检查真实响应的面板定位和脱敏。
-        ("prowlarr_url", "http://a?token=private-key", "download", "prowlarr", "凭据"),
+        ("qb_url", "http://a?token=private-key", "download", "qbittorrent", "凭据"),
         ("bangumi_token", "private-key ?", "bangumi", "account", "令牌格式"),
+        ("poster_language", "off", "metadata", "poster", "海报语言"),
     ],
 )
 def test_settings_validation(client, field, value, section, panel, hint):
@@ -79,18 +127,11 @@ def test_settings_validation(client, field, value, section, panel, hint):
     assert "private-key" not in response.text
 
 
-def test_request_errors_do_not_invent_a_destination_or_expose_input(client):
+def test_unknown_fields_have_no_invented_destination(client):
     # token 在 OpenList 表单中合法，但不属于 SettingsPatch。
     response = client.put("/api/settings", json={"token": "private-key"})
     assert response.status_code == 422
     assert response.json() == {"detail": "未知或只读设置字段", "field": "token", "fields": ["token"]}
-
-    response = client.put("/api/openlist", json={"url": 42, "token": ["private-key"]})
-    assert check(response, 422, "url", "download", "openlist") == (
-        "字段 url 需要是文本；字段 token 需要是文本"
-    )
-    response = client.put("/api/settings", content=b"{oops", headers={"content-type": "application/json"})
-    assert response.json() == {"detail": "请求内容不是有效的 JSON"}
 
 
 def test_related_fields_and_first_error(client):
@@ -117,7 +158,7 @@ def test_related_fields_and_first_error(client):
     assert client.app.state.config() == config
 
 
-def test_list_errors_carry_the_index_of_the_bad_entry(client):
+def test_mapping_index_for_pydantic_and_business_checks(client):
     config = client.app.state.config()
     valid = {"remote": "/remote", "local": config["download_root"]}
     for index, local, detail in (
@@ -130,6 +171,8 @@ def test_list_errors_carry_the_index_of_the_bad_entry(client):
         response = client.put("/api/settings", json={"path_mappings": mappings})
         assert check(response, 422, "path_mappings", "library", "mappings", index=index) == detail
 
+
+def test_proxy_service_index_in_patch_and_draft(client):
     for services in (["tmdb", "invalid"], ["tmdb", 1]):
         patch = {"proxy_services": services}
         response = client.put("/api/settings", json=patch)
@@ -144,7 +187,7 @@ def test_refresh_interval(client, days):
     assert "字段 days" in check(response, 422, "days", "bangumi", "catalog")
 
 
-@pytest.mark.parametrize("field", ["folder", "token"])
+@pytest.mark.parametrize("field", ["url", "folder", "token"])
 def test_openlist_errors(client, field):
     data = {"url": "http://openlist", "folder": "/115", "token": "private-key"}
     for method, path in (("put", "/api/openlist"), ("post", "/api/openlist/test")):
@@ -155,9 +198,19 @@ def test_openlist_errors(client, field):
         assert "private-key" not in response.text
 
 
+def test_validation_summary_does_not_expose_input_or_treat_json_offset_as_index(client):
+    response = client.put("/api/openlist", json={"url": 42, "token": ["private-key"]})
+    assert check(response, 422, "url", "download", "openlist") == (
+        "字段 url 需要是文本；字段 token 需要是文本"
+    )
+    response = client.put("/api/settings", content=b"{oops", headers={"content-type": "application/json"})
+    assert response.json() == {"detail": "请求内容不是有效的 JSON"}
+
+
 @pytest.mark.parametrize(
     "body, fields",
     [
+        ({"tv_folder_format": "title"}, ["tv_episode_template"]),
         ({"kind": "movie", "movie_folder_format": 1}, ["movie_folder_format", "movie_file_template"]),
     ],
 )
@@ -178,7 +231,7 @@ def test_preview_keeps_ok_false_and_points_to_invalid_template(client):
     assert body["settings"] == {"section": "library", "panel": "naming"}
 
 
-def test_legacy_plex_path_is_only_checked_when_submitted(tmp_path):
+def test_legacy_plex_path_does_not_block_unrelated_save(tmp_path):
     with TestClient(create_app(tmp_path, "live", start_worker=False)) as c:
         library = c.app.state.library
         old = {"plex_tracking_root": "old/relative"}
@@ -190,6 +243,8 @@ def test_legacy_plex_path_is_only_checked_when_submitted(tmp_path):
         assert c.put("/api/settings", json={"plex_tracking_root": ""}).is_success
         assert library.config()["plex_tracking_root"] == ""
 
+
+def test_legacy_plex_type_checked_only_when_submitted(tmp_path):
     config = {**defaults(tmp_path, "demo"), "plex_tracking_root": None}
     assert validated(config, {"release_resolution": "1080p"})["plex_tracking_root"] is None
     with pytest.raises(SettingsError, match="需要文本"):
@@ -209,13 +264,10 @@ def test_missing_service_settings(client):
         assert "设置 → 片源偏好与洗版" in check(
             response, 409, "upgrade_web", "release", "upgrade", related=["upgrade_bd"]
         )
-    for service, field, panel in (
-        ("qb", "qb_url", "qbittorrent"), ("u2", "prowlarr_url", "prowlarr"),
-    ):
-        response = client.post("/api/settings/test", json={"service": service})
-        assert "设置 → 下载与字幕" in check(
-            response, 400, field, "download", panel, code="CONFIG_REQUIRED"
-        )
+    response = client.post("/api/settings/test", json={"service": "qb"})
+    assert "设置 → 下载与字幕" in check(
+        response, 400, "qb_url", "download", "qbittorrent", code="CONFIG_REQUIRED"
+    )
 
 
 def test_download_and_subtitle_errors_keep_code(client, monkeypatch):
@@ -255,13 +307,15 @@ def test_download_and_subtitle_errors_keep_code(client, monkeypatch):
     )
 
 
-def test_library_issues_point_to_the_roots_panel(tmp_path):
+def test_font_directory_issue_points_to_library():
     with pytest.raises(MediaError) as exc:
         fonts.font_root({})
     issue = exc.value.issue()
     assert issue["settings"] == {"section": "library", "panel": "roots"}
     assert "设置 → 目录与入库" in issue["message"]
 
+
+def test_lost_marker_has_a_panel_without_guessing_the_root_field(tmp_path):
     root = tmp_path / "media"
     library_roots.ensure_root(tmp_path, root, demo=True)
     (root / library_roots.MARKER).unlink()
@@ -276,6 +330,7 @@ def test_library_issues_point_to_the_roots_panel(tmp_path):
 @pytest.mark.parametrize(
     "service, section, panel",
     [
+        ("tmdb", "metadata", "tmdb"),
         ("plex", "plex", "connection"),
     ],
 )
@@ -288,10 +343,8 @@ def test_connection_probe_keeps_its_result_shape(client, service, section, panel
 
 
 def test_downloader_auth_failure_keeps_code_and_points_to_credentials(client, monkeypatch):
-    def rejected(self, req, *args, **kwargs):
-        raise HTTPError(req.full_url, 401, "private upstream detail", {}, None)
-
-    monkeypatch.setattr(OpenerDirector, "open", rejected)
+    refused = FakeSession(FakeReply(401, b"private upstream detail"))
+    monkeypatch.setattr(transport, "_pooled_session", lambda *_: refused)
     key = "qbt_" + "A" * 28
     response = client.post(
         "/api/settings/test",

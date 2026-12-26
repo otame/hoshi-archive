@@ -578,7 +578,7 @@ _LANG_LABEL = {
 
 
 def _pack_version_conflict(library, archive, items, collection):
-    """H72：检查整包是否存在年份或总集数明显冲突（如 2019 重制版 18 集 vs 2000 原版 12 集）。
+    """检查整包是否存在年份或总集数明显冲突（如 2019 重制版 18 集 vs 2000 原版 12 集）。
 
     区分作品/重制版年份与仅标蓝光再版年份（如 2019 BDRip）：前者阻止自动预选并列出已有同名
     不同年份条目对照；后者仅作提示并保留手动复核选用入口。
@@ -743,7 +743,7 @@ def _enrich_item_meta(item, work):
 
 
 def _build_groups(items, collection, current_rows, decisions):
-    """H73：按子目录、发布组、版式分辨率与语言对候选分组，供整批预选与缺集/版本冲突提示。"""
+    """按子目录、发布组、版式分辨率与语言对候选分组，供整批预选与缺集/版本冲突提示。"""
     target_keys = [t["key"] for t in collection.get("targets") or ()]
     target_set = set(target_keys)
     buckets: dict[tuple[str, str, str, str], list[dict]] = defaultdict(list)

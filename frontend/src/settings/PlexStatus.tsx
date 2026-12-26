@@ -3,7 +3,7 @@ import { Notice } from "../components/ui";
 import { api } from "../api/client";
 import { useAction, useLoad } from "../api/load";
 import { copyText } from "../lib/clipboard";
-import { usePollTick } from "../lib/polling";
+import { usePolling } from "../lib/polling";
 import type { PlexStatus as PlexState } from "../api/types";
 
 // 设置 →「媒体服务器」里依赖 Plex 状态的三张卡：媒体库索引与同步、Webhook、媒体库片源识别。
@@ -61,9 +61,10 @@ export function PlexIndex({
 /** Webhook 地址：复制到 Plex；换地址前确认，旧地址会立刻失效。 */
 export function PlexWebhook({ revision }: { revision: number }) {
   const [tick, refresh] = useState(0);
-  // 填好 Webhook 后回到这里，不用刷新就能看到「最近一次通知」，确认它确实接通了。
-  const beat = usePollTick(5000);
-  const hook = useLoad("/plex/webhook", tick + revision + beat);
+  const hook = useLoad("/plex/webhook", tick + revision);
+  // 填好 Webhook 后回到这里，不用刷新就能看到「最近一次通知」，确认它确实接通了：
+  // 这张卡片开着就是在等通知，一直照 5 秒读。
+  usePolling(hook.refresh, { fastMs: 5000, active: true });
   const action = useAction();
   const [copied, setCopied] = useState(false);
   const hookUrl = hook.data?.path ? location.origin + hook.data.path : "";
