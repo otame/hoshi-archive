@@ -495,13 +495,20 @@ def test_copy_mode_swap_commits_ledger_and_reports_phases(tmp_path):
 
 
 def test_staging_verify_failure_removes_swap_dir_without_wal_row(tmp_path, monkeypatch):
-    e = _swap_env(tmp_path)
-    real = supersede.same_content
-    monkeypatch.setattr(
-        supersede,
-        "same_content",
-        lambda a, b: False if "swap-" in str(b) else real(a, b),
-    )
+    e = _swap_env(tmp_path, publish_mode="copy")
+    with e["src_v2"].open("ab") as stream:
+        stream.write(bytes(64 * 1024))
+    e["op"]["stamp"] = stamp(e["src_v2"])
+
+    def corrupt_middle(src, tmp):
+        publish.copy_to_staging(src, tmp)
+        st = tmp.stat()
+        with tmp.open("r+b") as stream:
+            stream.seek(st.st_size // 2)
+            stream.write(b"damaged")
+        os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+    monkeypatch.setattr(supersede, "copy_to_staging", corrupt_middle)
     before = e["dst"].read_bytes()
     with pytest.raises(MediaError) as caught:
         supersede.execute_v2_swap(e["data_dir"], e["cfg"], e["col"], e["op"])

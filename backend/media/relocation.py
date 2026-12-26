@@ -278,7 +278,7 @@ def _copy(config, root, old, new):
         try:
             tmp.unlink(missing_ok=True)
             copy_to_staging(old, tmp)
-            if not same_content(old, tmp):
+            if not same_content(old, tmp, staged=True):
                 raise MediaError("COPY_VERIFY", "复制后校验失败")
             st = old.stat()
             os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))

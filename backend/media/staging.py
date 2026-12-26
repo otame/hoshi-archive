@@ -361,7 +361,7 @@ def _failure(exc):
 def _copy(config, root, dst, inputs, file):
     src = Path(inputs[0]["path"])
     publish.copy_to_staging(src, file)
-    if not publish.same_content(src, file):
+    if not publish.same_content(src, file, staged=True):
         raise MediaError("COPY_VERIFY", "复制后校验失败")
     return {}
 
