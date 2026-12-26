@@ -153,6 +153,10 @@ def test_full_tracking_loop_demo_ingest_retirement_append_and_completion(tmp_pat
     assert adv.status_code == 200, adv.text
     assert adv.json()["poll"]["submitted"] == 4
     assert adv.json()["collection"]["progress"]["published"] == 6
+    events = library.store.all("SELECT detail FROM audit WHERE action='published' ORDER BY seq")
+    assert [e["detail"] for e in events] == [
+        "新入库 S01E01–S01E02（2 集），片单 2/6", "新入库 S01E03–S01E06（4 集），片单 6/8",
+    ]
 
     # Advancing only 3 days stays within 7-day grace window.
     clock_3d = client.post(

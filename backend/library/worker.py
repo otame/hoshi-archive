@@ -4,7 +4,7 @@ import logging
 import uuid
 from pathlib import Path
 
-from ..activity import log_changes
+from ..activity import REASONS, log_changes, log_issues, publication_message
 from ..storage import dump, fingerprint, needs_preview
 from .planning import LEASE_SECONDS, Interrupted
 
@@ -51,6 +51,7 @@ class Worker:
             return
         report, _ = self._record(c, batch, plan, issues)
         self._keep_results(previous, report)
+        self._publication(c, report, staging=True)
         with lease.write() as run:
             run(
                 "UPDATE collections SET report=?,updated=? WHERE id=?",
@@ -61,9 +62,34 @@ class Worker:
     def _keep_results(previous, report):
         """Keep the last cleanup results until publication. In particular, cleanup_extras
         reads the previous release's extras from this report to verify ownership."""
-        for field in ("extras", "source_cleanup", "fonts"):
+        for field in ("extras", "source_cleanup", "fonts", "publishing"):
             if field in previous:
                 report[field] = previous[field]
+
+    def _publication(self, c, report, *, staging):
+        """文件先于报告落盘。中断后即使这轮没写文件，也能从报告差集找回尚未通知的集。"""
+        from ..media.subtitles import database
+
+        previous = c["report"]
+        known = {r["key"] for r in previous.get("rows", []) if r.get("published")}
+        current = {r["key"] for r in report["rows"] if r["published"] and not r.get("replaced")}
+        added = current - known
+        if added:
+            # 认领和 Plex 自动补齐都由 adopt 原样登记。下载源清理后报告也可能
+            # 以成品作为 source，只有台账保留真正的原始来源。
+            with database(self.folder) as db:
+                added.difference_update(r["target"] for r in db.execute(
+                    "SELECT target FROM published WHERE collection=? AND source=dest", (c["id"],)
+                ))
+        pending = added | (set(previous.get("publishing", [])) & current)
+        if staging:
+            if pending:
+                report["publishing"] = sorted(pending)
+            else:
+                report.pop("publishing", None)
+            return None
+        report.pop("publishing", None)
+        return publication_message(pending, report) if pending else None
 
     def _publish_ready(self, c, config, batch, plan, issues, *, lease=None):
         """Write what is ready. Returns the report and whether the order is done. Files that
@@ -119,6 +145,8 @@ class Worker:
             # The rest of the season is still to be written. Fonts and the evidence for
             # removing download sources wait for the pass that finishes it.
             self._keep_results(c["report"], report)
+        batch["publication"] = self._publication(c, report, staging=staging)
+        if staging:
             return report, False
         if config["mode"] == "live":
             fonts = None
@@ -274,7 +302,8 @@ class Worker:
                             (reason, self.now() + 20, cid),
                         )
                         if c["failure"] != reason:
-                            self.log(run, cid, "worker_error", "后台处理未完成，稍后会重试")
+                            summary = REASONS.get(reason, "后台处理未完成")
+                            self.log(run, cid, "worker_error", f"{summary}，稍后会重试")
             if self.default["mode"] == "live":
                 self.cleanup.wake_event.set()
         except Interrupted:
@@ -346,11 +375,14 @@ class Worker:
                 next_lifecycle = "archived" if done else "collecting"
             quiet = (
                 not filled
+                and not batch["publication"]
                 and next_lifecycle == c.get("lifecycle")
                 and dump(report) == dump(previous_report)
             )
             next_run = self._next_media_run(c, batch, report, done, quiet, filled)
-            self._save_refresh(c, config, lease, report, previous_report, next_lifecycle, next_run, quiet)
+            self._save_refresh(
+                c, config, lease, report, batch["publication"], next_lifecycle, next_run, quiet
+            )
             self._end_previews(c, batch, report)
             self.online.wake_event.set()
             filler = getattr(self, "subtitle_autofill", None)
@@ -422,8 +454,8 @@ class Worker:
                 "UPDATE collections SET report=?,updated=?,failure=NULL,next_run=? WHERE id=?",
                 (dump(report), self.utcnow(), self.now() + 60, cid),
             )
-            if announce and issue not in previous_report.get("issues", []):
-                self.log(run, cid, "issue", exc.message, now=self.utcnow())
+            if announce:
+                log_issues(self.log, run, cid, previous_report, report)
 
     def _next_media_run(self, c, batch, report, done, quiet, filled):
         """下载中的文件等待持久通知。已到达但暂时无法读取的文件由入库独立重试。"""
@@ -449,7 +481,7 @@ class Worker:
             delay = 300
         return self.now() + self._pace(cid, delay, quiet, False)
 
-    def _save_refresh(self, c, config, lease, report, previous_report, lifecycle, next_run, quiet):
+    def _save_refresh(self, c, config, lease, report, publication, lifecycle, next_run, quiet):
         """Save the outcome of this pass and log what changed."""
         cid = lease.cid
         with lease.write() as run:
@@ -466,7 +498,9 @@ class Worker:
                    WHERE id=?""",
                 (dump(report), lifecycle, self.utcnow(), next_run, cid),
             )
-            log_changes(self.log, run, cid, previous_report, report)
+            log_changes(self.log, run, cid, c["report"], report)
+            if publication:
+                self.log(run, cid, "published", publication)
 
     def _pace(self, cid, delay, quiet, waiting_files):
         """没有变化就延长本地复核间隔，收到新的输入或人工请求时从头计时。"""

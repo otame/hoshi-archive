@@ -11,7 +11,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 活动日志，新的在前 */
+        /** 活动日志，支持按关键动态、分类、待处理状态和片单筛选，新的在前 */
         get: operations["list_activity"];
         put?: never;
         post?: never;
@@ -2700,6 +2700,11 @@ export interface components {
         };
         /** ActivityPage */
         ActivityPage: {
+            /**
+             * Attention Count
+             * @description 仍待处理的问题总数，按动作和片单去重。指定片单时只统计该片单
+             */
+            attention_count: number;
             /** Items */
             items: components["schemas"]["ActivityEvent"][];
             /**
@@ -3465,7 +3470,7 @@ export interface components {
             failure?: string | null;
             /**
              * History
-             * @description 最近 50 条片单记录，新的在前
+             * @description 最近 50 条片单关键记录，新的在前
              */
             history: components["schemas"]["HistoryEntry"][];
             /** Id */
@@ -3570,6 +3575,11 @@ export interface components {
             /** Plan Version */
             plan_version?: string | null;
             progress?: components["schemas"]["Progress"] | null;
+            /**
+             * Publishing
+             * @description 本批已入库、待暂存结束后汇总记录的集号
+             */
+            publishing?: string[] | null;
             /** Rows */
             rows?: components["schemas"]["ReportRow"][] | null;
             /** Scope Candidates */
@@ -11484,6 +11494,12 @@ export interface operations {
             query?: {
                 before?: number | null;
                 limit?: number;
+                /** @description 全部过程或仅关键动态 */
+                scope?: "all" | "key";
+                /** @description 按类别筛选，attention 只返回各类尚未恢复的最新问题 */
+                category?: "all" | "tracking" | "download" | "subtitle" | "library" | "system" | "attention";
+                /** @description 只看指定片单的活动 */
+                collection_id?: string | null;
             };
             header?: never;
             path?: never;

@@ -498,6 +498,9 @@ class Planning:
         A WEB release replacing a WEB one is the primary subgroup taking the place of
         another subgroup's episode (a backup one, or the primary before it changed),
         logged on its own."""
+        if revisions := result.get("swapped"):
+            names = "、".join(revisions)
+            self.record_activity("swapped", f"{names} 已换成修订版", c["id"])
         done = result.get("replaced") or []
         if not done:
             return

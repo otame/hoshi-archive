@@ -2,6 +2,7 @@
 
 import json
 import re
+from typing import Literal
 
 from fastapi import APIRouter, Query, Request
 
@@ -10,7 +11,18 @@ from .schemas.responses import ActivityPage
 
 router = APIRouter()
 
+# 只有明确列出的过程动作才隐藏，新增动作默认出现在关键动态里。
+DETAIL = {
+    "transfer", "progress", "plex_scan", "plex_sync", "catalog_sync", "bangumi_sync",
+    "fonts", "local_subtitles", "startup", "reconcile", "tracking_hit",
+}
+
 LABELS = {
+    "published": "入库完成",
+    "swapped": "修订版替换完成",
+    "manifest": "补取文件清单",
+    "relinked": "重新关联视频",
+    "transfers_removed": "批量移除下载",
     "startup": "服务启动",
     "settings": "设置已保存",
     "token_created": "创建访问令牌",
@@ -92,7 +104,7 @@ CATEGORIES = {
     },
     "download": {
         "created", "scope", "scope_review", "uncounted", "cancelled", "paused", "active", "control", "deleted",
-        "transfer", "retry", "reconcile", "transfer_removed", "issue", "upgrade_hit",
+        "manifest", "transfers_removed", "transfer", "retry", "reconcile", "transfer_removed", "issue", "upgrade_hit",
         "upgrade_stalled", "upgrade_mismatch",
     },
     "subtitle": {
@@ -101,7 +113,7 @@ CATEGORIES = {
         "subtitle_autofill", "subtitle_waive_lifted", "subtitle_only",
     },
     "library": {
-        "progress", "plan_unapplied", "cleanup", "source_cleanup", "map",
+        "published", "swapped", "relinked", "progress", "plan_unapplied", "cleanup", "source_cleanup", "map",
         "plex_sync", "plex_error", "plex_scan", "plex_scan_error",
         "plex_order", "plex_order_error",
         "source_override", "replaced", "relocated", "inventory_paired", "group_swapped",
@@ -203,6 +215,20 @@ def _marks(values):
     return ",".join("?" * len(values))
 
 
+KEY_ACTION = f"action NOT IN ({_marks(DETAIL)})"
+
+
+def repeated_error(run, action, detail):
+    if action not in RECOVERED_BY:
+        return False
+    actions = (action, *RECOVERED_BY[action])
+    last = run(
+        f"SELECT action,detail FROM audit WHERE action IN ({_marks(actions)}) ORDER BY seq DESC LIMIT 1",
+        actions,
+    ).first()
+    return last == (action, detail)
+
+
 def _has_issues(report, field="issues"):
     try:
         return bool((json.loads(report or "{}") or {}).get(field))
@@ -295,27 +321,139 @@ def event(row, open_errors=frozenset()):
     }
 
 
+def _attention(store, collection_id):
+    # 先在全部历史中确定每个问题的最后一条，再分页，否则旧错误会在后页重新出现。
+    rows = store.all(
+        "SELECT MAX(seq) AS seq,action,collection_id FROM audit "
+        f"WHERE action IN ({_marks(ERRORS)}) "
+        + ("AND collection_id=? " if collection_id is not None else "")
+        + "GROUP BY action,collection_id",
+        tuple(ERRORS) + ((collection_id,) if collection_id is not None else ()),
+    )
+    return unresolved(store, rows)
+
+
 @router.get("/activity", responses=returns(ActivityPage))
 def activity(
     request: Request,
     before: int | None = Query(None, ge=1),
     limit: int = Query(50, ge=1, le=100),
+    scope: Literal["all", "key"] = Query("all", description="全部过程或仅关键动态"),
+    category: Literal["all", "tracking", "download", "subtitle", "library", "system", "attention"] = Query(
+        "all", description="按类别筛选，attention 只返回各类尚未恢复的最新问题"
+    ),
+    collection_id: str | None = Query(None, description="只看指定片单的活动"),
 ):
     store = request.app.state.library.store
+    open_errors = _attention(store, collection_id)
+    conditions, args = [], []
+    if collection_id is not None:
+        conditions.append("a.collection_id=?")
+        args.append(collection_id)
+    if scope == "key":
+        conditions.append("a." + KEY_ACTION)
+        args.extend(DETAIL)
+    if category == "attention":
+        ids = sorted((seq for seq in open_errors if before is None or seq < before), reverse=True)
+        ids = ids[:limit + 1]
+        if not ids:
+            return {"items": [], "next_before": None, "attention_count": len(open_errors)}
+        conditions.append(f"a.seq IN ({_marks(ids)})")
+        args.extend(ids)
+    else:
+        if before is not None:
+            conditions.append("a.seq < ?")
+            args.append(before)
+        if category != "all":
+            # system 与 category() 一样，兜底接住所有未分类动作。
+            system = category == "system"
+            actions = set.union(*CATEGORIES.values()) if system else CATEGORIES[category]
+            operator = "NOT IN" if system else "IN"
+            conditions.append(f"a.action {operator} ({_marks(actions)})")
+            args.extend(actions)
     rows = store.all(
         """SELECT a.seq,a.time,a.action,a.detail,a.collection_id,
                   json_extract(c.work, '$.title') AS title,c.state
            FROM audit a LEFT JOIN collections c ON c.id=a.collection_id """
-        + ("WHERE a.seq < ? " if before is not None else "")
-        + "ORDER BY a.seq DESC LIMIT ?",
-        ((before,) if before is not None else ()) + (limit + 1,),
+        + ("WHERE " + " AND ".join(conditions) if conditions else "")
+        + " ORDER BY a.seq DESC LIMIT ?",
+        (*args, limit + 1),
     )
-    page = rows[:limit]
-    open_errors = unresolved(store, page)
     return {
-        "items": [event(r, open_errors) for r in page],
+        "items": [event(r, open_errors) for r in rows[:limit]],
         "next_before": rows[limit - 1]["seq"] if len(rows) > limit else None,
+        "attention_count": len(open_errors),
     }
+
+
+# 异常和片单问题可能带路径、下载地址或凭据。日志只取固定的领域摘要。
+REASONS = {
+    "LAYOUT_CONFLICT": "媒体库命名迁移遇到冲突",
+    "LAYOUT_PREVIEW": "已入库文件需要在预览中确认新命名",
+    "LIBRARY_UNMOUNTED": "媒体库目录未挂载",
+    "LIBRARY_ROOT": "媒体库目录不可用",
+    "ROOT_OVERLAP": "媒体库和下载目录重叠",
+    "RELOCATE_CONFLICT": "移动入库文件时遇到冲突",
+    "TARGET_CONFLICT": "入库目标已有其他文件",
+    "ORDER_CONFLICT": "片单集序与媒体库不一致",
+    "PREVIEW_CHANGED": "入库计划已变化，请重新预览",
+    "NO_SPACE": "磁盘空间不足",
+    "WRITE_FAILED": "写入媒体库失败",
+    "FILE_UNAVAILABLE": "无法读取源文件",
+    "SOURCE_CHANGED": "源文件已变化",
+    "COPY_VERIFY": "复制后文件校验失败",
+    "PROBE_FAILED": "无法识别媒体文件",
+    "PROBE_UNAVAILABLE": "媒体检测工具不可用",
+    "AUDIO_MUX_FAILED": "合并音轨失败",
+    "MAPPING_CONFLICT": "多个文件对应同一集，请核对集号",
+    "MAPPING_REQUIRED": "无法确定文件集号，请手动核对",
+    "PACK_OUTSIDE": "下载的文件不在片单范围内",
+    "PACK_INCOMPLETE": "下载文件清单里缺集",
+    "CLIENT_STATE": "请检查下载器中的任务状态",
+    "CLIENT_REJECTED": "下载器拒绝了任务",
+    "SUBMISSION_UNCERTAIN": "尚未查到下载器中的任务",
+    "PRIVATE_SCOPE_CONFLICT": "下载任务的共享范围冲突",
+    "CLOUD115": "请检查 115 下载任务",
+    "SUBTITLE_REQUIRED": "缺少所需字幕",
+    "SUBTITLE_AUTH": "字幕服务认证失败",
+    "SUBTITLE_QUOTA": "字幕下载额度已用完",
+    "SUBTITLE_RATE_LIMIT": "字幕服务请求过于频繁",
+    "SUBTITLE_NETWORK": "无法连接字幕服务",
+    "SUBTITLE_TITLE_CONFLICT": "字幕标题与视频不匹配",
+}
+
+
+def log_issues(log, run, cid, old, new):
+    seen = {(i.get("code"), i.get("transfer_id")) for i in old.get("issues", [])}
+    added = []
+    for issue in new["issues"]:
+        key = issue.get("code"), issue.get("transfer_id")
+        if key not in seen:
+            seen.add(key)
+            added.append(issue)
+    if added:
+        first = added[0]
+        reason = REASONS.get(first.get("code"))
+        if not reason:
+            message = first.get("message") or ""
+            # 仅保留简短的中文提示，其他内容留在片单中核对。
+            reason = message if re.fullmatch(r"[一-鿿，。！？、：；（） ]{2,80}", message) else "请打开片单核对处理问题"
+        suffix = f"等 {len(added)} 项" if len(added) > 1 else ""
+        log(run, cid, "issue", reason + suffix)
+
+
+def publication_message(keys, report):
+    progress = report["progress"]
+    missing = sum(
+        row["published"] and not (row["subtitle_satisfied"] or row["waived"])
+        for row in report["rows"]
+    )
+    if keys == {"movie"}:
+        return "电影已入库" + ("；还缺字幕" if missing else "")
+    episodes = sorted(keys, key=lambda k: tuple(map(int, re.findall(r"\d+", k))))
+    span = episodes[0] if len(keys) == 1 else f"{episodes[0]}–{episodes[-1]}（{len(keys)} 集）"
+    message = f"新入库 {span}，片单 {progress['published']}/{progress['total']}"
+    return message + (f"；{missing} 集还缺字幕" if missing else "")
 
 
 def log_changes(log, run, cid, old, new):
@@ -339,10 +477,7 @@ def log_changes(log, run, cid, old, new):
             f"已有 {len(present_subs)} 集带简中对白字幕，可直接播放",
         )
     # 下载变化由 DownloadEvents 按观测时间写入。入库报告可能晚到几小时。
-    old_codes = {i.get("code") for i in old.get("issues", [])}
-    codes = {i.get("code") for i in new["issues"]}
-    if codes - old_codes:
-        log(run, cid, "issue", "有新的待处理事项，可打开片单查看详情")
+    log_issues(log, run, cid, old, new)
     candidates = new.get("scope_candidates") or []
     if candidates and not old.get("scope_candidates"):
         log(run, cid, "scope_review", f"有 {len(candidates)} 个视频待核对，请在片单中确认入库范围")

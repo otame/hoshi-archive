@@ -270,6 +270,11 @@
       "ActivityPage": {
         "additionalProperties": true,
         "properties": {
+          "attention_count": {
+            "description": "仍待处理的问题总数，按动作和片单去重。指定片单时只统计该片单",
+            "title": "Attention Count",
+            "type": "integer"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/ActivityEvent"
@@ -291,6 +296,7 @@
           }
         },
         "required": [
+          "attention_count",
           "items"
         ],
         "title": "ActivityPage",
@@ -1830,7 +1836,7 @@
             "title": "Failure"
           },
           "history": {
-            "description": "最近 50 条片单记录，新的在前",
+            "description": "最近 50 条片单关键记录，新的在前",
             "items": {
               "$ref": "#/components/schemas/HistoryEntry"
             },
@@ -2160,6 +2166,21 @@
                 "type": "null"
               }
             ]
+          },
+          "publishing": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "本批已入库、待暂存结束后汇总记录的集号",
+            "title": "Publishing"
           },
           "rows": {
             "anyOf": [
@@ -21159,6 +21180,61 @@
               "title": "Limit",
               "type": "integer"
             }
+          },
+          {
+            "description": "全部过程或仅关键动态",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "description": "全部过程或仅关键动态",
+              "enum": [
+                "all",
+                "key"
+              ],
+              "title": "Scope",
+              "type": "string"
+            }
+          },
+          {
+            "description": "按类别筛选，attention 只返回各类尚未恢复的最新问题",
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "description": "按类别筛选，attention 只返回各类尚未恢复的最新问题",
+              "enum": [
+                "all",
+                "tracking",
+                "download",
+                "subtitle",
+                "library",
+                "system",
+                "attention"
+              ],
+              "title": "Category",
+              "type": "string"
+            }
+          },
+          {
+            "description": "只看指定片单的活动",
+            "in": "query",
+            "name": "collection_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "只看指定片单的活动",
+              "title": "Collection Id"
+            }
           }
         ],
         "responses": {
@@ -21183,7 +21259,7 @@
             "description": "参数或请求体有误，detail 是中文说明"
           }
         },
-        "summary": "活动日志，新的在前",
+        "summary": "活动日志，支持按关键动态、分类、待处理状态和片单筛选，新的在前",
         "tags": [
           "system"
         ],
