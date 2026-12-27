@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Notice, Tone } from "../components/ui";
 import { api, Data } from "../api/client";
 import { forgetKept, useAction } from "../api/load";
@@ -147,7 +147,7 @@ function cleanupReceipt(result: Data): { text: string; tone: Tone } {
   const kept = items.flatMap((i) => i.kept || []);
   const errors = items.flatMap((i) => i.errors || []);
   const parts: string[] = [];
-  if (result.transfers) {
+  if (result.transfers || result.files) {
     parts.push(
       (result.repeated ? "这次清理之前已经完成：" : "") +
         `已清理 ${result.files} 个下载源文件（${bytes(result.bytes)}）` +
@@ -165,7 +165,7 @@ function cleanupReceipt(result: Data): { text: string; tone: Tone } {
 }
 
 export function CleanupConfirm({
-  ids,
+  ids: available,
   title,
   onClose,
   onDone,
@@ -179,23 +179,19 @@ export function CleanupConfirm({
   const [error, setError] = useState("");
   const [keep, setKeep] = useState<string[]>([]);
   const action = useAction();
-  // 轮询会重建数组，只在实际选中的片单变化时重读预览。
-  const key = JSON.stringify(ids);
-  const readPreview = useEffectEvent((signal: AbortSignal) =>
-    api("/source-cleanup/preview", "POST", { ids } satisfies SourceCleanupPreview, signal),
-  );
+  // 确认期间轮询可能改变可清理的片单。令牌和「保留」选择都只属于打开时的范围。
+  const [ids] = useState(available);
+  const current = new Set(available);
+  const missing = ids.some((id) => !current.has(id));
   useEffect(() => {
     const abort = new AbortController();
-    setPreview(null);
-    setKeep([]);
-    setError("");
-    readPreview(abort.signal)
+    api("/source-cleanup/preview", "POST", { ids } satisfies SourceCleanupPreview, abort.signal)
       .then(setPreview)
       .catch((e) => {
         if (!abort.signal.aborted) setError((e as Error).message);
       });
     return () => abort.abort();
-  }, [key]);
+  }, [ids]);
   const items: Data[] = preview?.items || [];
   const several = ids.length > 1;
   const ready = !!preview && preview.transfers > 0;
@@ -326,14 +322,19 @@ export function CleanupConfirm({
         </>
       )}
       <Notice tone="error">{error || action.message}</Notice>
+      {!action.busy && (missing ? (
+        <Notice tone="warn">预览中的片单已不在当前可清理列表，请关闭后重新核对。</Notice>
+      ) : current.size > ids.length && (
+        <Notice tone="warn">新增的可清理片单不在本次清理范围。要一起清理，请取消后重新预览。</Notice>
+      ))}
       <div className="actions">
         <button disabled={action.busy} onClick={onClose}>
-          {ready ? "取消" : "关闭"}
+          {ready && !missing ? "取消" : "关闭"}
         </button>
         {ready && (
           <button
             className="danger"
-            disabled={action.busy}
+            disabled={action.busy || missing}
             onClick={() =>
               action.run(async () => {
                 const result = await api("/source-cleanup", "POST", {

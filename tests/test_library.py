@@ -230,6 +230,31 @@ def test_restart_preview_apply_and_cancel(tmp_path):
         assert Path(row["source"]).is_file() and Path(row["destination"]).is_file()
 
 
+def test_simultaneous_settings_patches_preserve_both_changes(tmp_path, monkeypatch):
+    from backend.library import records
+
+    validate = records.validated
+    barrier = threading.Barrier(2)
+    local = threading.local()
+
+    def validate_together(config, patch):
+        merged = validate(config, patch)
+        if not getattr(local, "synchronized", False):
+            local.synchronized = True
+            barrier.wait(timeout=5)
+        return merged
+
+    with TestClient(create_app(tmp_path, start_worker=False)) as client:
+        monkeypatch.setattr(records, "validated", validate_together)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            language = pool.submit(client.put, "/api/settings", json={"poster_language": "ja"})
+            provider = pool.submit(client.put, "/api/settings", json={"default_provider": "tvdb"})
+            assert language.result().status_code == provider.result().status_code == 200
+        saved = client.get("/api/settings").json()
+        assert saved["poster_language"] == "ja"
+        assert saved["default_provider"] == "tvdb"
+
+
 def test_isolated_settings_and_auth(tmp_path, monkeypatch):
     monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", "test-owner-password")
     with TestClient(create_app(tmp_path, start_worker=False)) as client:

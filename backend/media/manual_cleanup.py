@@ -18,6 +18,7 @@ from ..settings_ui import settings_path
 from ..storage import dump as dump_report
 from ..transfers import cloud_jobs, controls
 from ..transfers.client import QBittorrent, lookup, pure_path
+from ..transfers.commands import command, protect_links
 from ..transfers.service import client_key, list_transfers
 from ..transfers.store import db as transfer_db
 from ..transfers.store import load
@@ -25,15 +26,19 @@ from ..transfers.torrents import TransferError
 from . import rar
 from .cleanup import _receipt, _unlink_recorded, own_folder, prune
 from .core import FONT_SUFFIXES, VIDEO_SUFFIXES, MediaError, classify, same_stamp, stamp, token
+from .library_roots import ensure_root
+from .publish import _path_key
 from .retirement import (
     ARCHIVES,
     _archive_files,
     _check_scope,
     _member_path,
+    _snapshot,
     disposable,
     retired_result,
     stopped_journal,
     summarize,
+    verified_products,
 )
 from .subtitles import database
 
@@ -144,7 +149,11 @@ def _members(config, remote, files, torrents):
         if path.resolve() != path:
             kept.append({"name": name, "reason": "路径经过链接重定向"})
             continue
-        records[str(path)] = stamp(path)
+        sig = stamp(path)
+        if not item.get("priority", 1) or item.get("progress", 0) < 1 or item.get("size") != sig[2]:
+            kept.append({"name": name, "reason": "文件未选中、未下载完成或大小与清单不符"})
+            continue
+        records[str(path)] = sig
     return base, pack, records, kept, folder
 
 
@@ -177,24 +186,33 @@ class _Downloader:
 
 
 def _stopped_job(config, journal, torrents, roots):
-    """Finish an automatic cleanup that stopped after it had removed the downloader task."""
-    base, pack = _check_scope(
-        config, pure_path(journal["content"]), journal["remote_hash"], torrents
-    )
+    """Only the remaining, unchanged files from an earlier confirmed deletion."""
+    content = journal.get("content")
+    if not content:
+        raise Skip("旧清理日志缺少下载目录映射，已保留源文件，请手动核对")
+    base, pack = _check_scope(config, pure_path(content), None, torrents)
     if str(base) != journal["base"] or str(pack) != journal["pack"]:
         raise Skip("下载目录映射已变化，已保留源文件")
     _check_library(pack, roots)
     records, kept = {}, []
     for name, sig in journal["records"].items():
         path = Path(name)
-        if not path.exists() and not path.is_symlink():
+        try:
+            path.lstat()
+        except FileNotFoundError:
             continue
-        if path.is_symlink() or not path.is_file() or path.resolve() != path or not same_stamp(stamp(path), sig):
+        # Older automatic receipts may include unselected members with no proof
+        # that the downloader created them. Never adopt these on a manual retry.
+        if name in journal.get("leftovers", ()):
+            kept.append({"name": path.name, "reason": "未选中的下载残片，无法确认归属"})
+        elif not path.is_relative_to(pack) or path.is_symlink() or not path.is_file() or (
+            path.resolve() != path or not same_stamp(stamp(path), sig)
+        ):
             kept.append({"name": path.name, "reason": "文件在入库后有变化"})
-            continue
-        records[name] = sig
+        else:
+            records[name] = sig
     return {"base": base, "pack": pack, "folder": journal.get("folder"), "records": records,
-            "kept": kept, "hash": ""}
+            "kept": kept, "hash": "", "content": content, "remote_hash": journal.get("remote_hash")}
 
 
 def _job(library, config, qb, c, row, roots):
@@ -212,7 +230,14 @@ def _job(library, config, qb, c, row, roots):
         return {"base": base, "pack": pack, "records": records, "kept": [], "hash": ""}
     if row.get("cloud_phase") in cloud_jobs.LOCKED:
         raise Skip("正在交接文件或等待 qB 校验")
+    state, saved = _receipt(folder, JOURNAL, tid)
+    pending = saved if state == "pending" and isinstance(saved, dict) else None
     if row["client"] == cloud_jobs.DIRECT:
+        if pending:
+            cloud = cloud_jobs.job_for(folder, tid)
+            if not cloud or str(cloud_jobs.local_path(cloud, "files")) != pending["pack"]:
+                raise Skip("115 下载目录已变化，已保留源文件")
+            return _stopped_job(config, pending, [], roots)
         if row["cloud_phase"] != "ready":
             raise Skip("115 回传尚未完成")
         pack, files = cloud_jobs.direct_files(cloud_jobs.job_for(folder, tid), config)
@@ -225,26 +250,9 @@ def _job(library, config, qb, c, row, roots):
     client, torrents = qb.load()
     remote = controls.owned_remote(row, torrents)
     if remote is None:
-        state, journal = _receipt(folder, JOURNAL, tid)
-        if state == "pending" and isinstance(journal, dict):
-            # The task was removed but the files were not: finish the earlier request.
-            pack = Path(journal["pack"])
-            records = {
-                name: sig
-                for name, sig in journal["records"].items()
-                if Path(name).is_file() and same_stamp(stamp(name), sig)
-            }
-            return {
-                "base": Path(journal["base"]),
-                "pack": pack,
-                "folder": journal.get("folder"),
-                "records": records,
-                "kept": [],
-                "hash": "",
-            }
         if lookup(torrents, load(row["hashes"]), row["tag"]):
             raise Skip("下载器里的这个任务不是由片库添加的，已保留源文件")
-        if journal := stopped_journal(folder, tid):
+        if journal := pending or stopped_journal(folder, tid):
             return _stopped_job(config, journal, torrents, roots)
         raise Skip("下载器中已找不到这个任务，无法确认源文件位置")
     progress = float(remote.get("progress") or 0)
@@ -260,25 +268,74 @@ def _job(library, config, qb, c, row, roots):
     )
     _check_library(pack, roots)
     return {"base": base, "pack": pack, "folder": own, "records": records, "kept": kept,
-            "hash": remote["hash"],
+            "hash": remote["hash"], "content": str(remote["content_path"]),
             "seeding": not state.startswith(("stopped", "paused"))}
 
 
-def _recorded(folder, paths):
-    """The files with a record of having been published, replaced or superseded."""
-    paths, known = list(paths), set()
+def _readable(path):
+    try:
+        sig = _snapshot(Path(path))
+        with Path(path).open("rb") as stream:
+            if stream.read(1):
+                return sig
+    except (MediaError, OSError):
+        pass
+    return None
+
+
+def _recorded(folder, job):
+    """A path in the ledger is not evidence that a usable copy still exists.
+    Use the publisher's source and destination identities, including remuxes."""
+    records, copies, changed = job["records"], {}, set()
+    checked = job["change_times"] = {}
+    invalid = job["invalid_outputs"] = set()
+    for cid in job["owners"]:
+        _, proof = _receipt(folder, cid, "source-proof:" + job["tid"])
+        if not proof:
+            continue
+        for name, sig in proof.get("member_stamps", proof.get("covered", {})).items():
+            if name in records and not same_stamp(records[name], sig):
+                changed.add(name)
+        for name, targets in proof.get("destinations", {}).items():
+            if name not in records or not same_stamp(records[name], proof["covered"].get(name)):
+                continue
+            outputs = {p: proof["outputs"].get(p) for p in targets}
+            if outputs and all(same_stamp(_readable(p), sig) for p, sig in outputs.items()):
+                copies[name] = outputs
+                checked[name] = proof.get("change_times", {}).get(name, {})
+            else:
+                invalid.update(outputs)
+
+    # A seeding order or an incomplete season may have no retirement proof yet.
     with database(folder) as db:
-        for start in range(0, len(paths), 400):
-            chunk = paths[start : start + 400]
-            marks = ",".join("?" * len(chunk))
-            for query in (
-                f"SELECT source FROM writes WHERE phase='done' AND source IN ({marks})",
-                f"SELECT source FROM published WHERE source IN ({marks})",
-                f"SELECT source FROM episode_versions WHERE source IN ({marks})",
-                f"SELECT source FROM replaced WHERE source IN ({marks})",
-            ):
-                known.update(r[0] for r in db.execute(query, chunk))
-    return known
+        for row in db.execute(
+            """SELECT source,source_stamp,dest FROM episode_versions
+               WHERE transfer_id=? AND state='installed'""", (job["tid"],)
+        ):
+            source, dest = row["source"], row["dest"]
+            if source not in records or source in copies or not row["source_stamp"]:
+                continue
+            if row["source_stamp"] != token(records[source]):
+                changed.add(source)
+                continue
+            if not dest or dest == source or not (sig := _readable(dest)):
+                continue
+            if db.execute(
+                "SELECT 1 FROM writes WHERE dest=? AND source=? AND identity=? AND phase='done'",
+                (_path_key(Path(dest)), source, token(sig)),
+            ).fetchone():
+                copies[source] = {dest: sig}
+        for source, outputs in list(copies.items()):
+            if times := verified_products(db, source, outputs, checked.get(source, {})):
+                checked[source] = times
+            else:
+                invalid.update(outputs)
+                del copies[source]
+    for name in sorted(changed):
+        records.pop(name)
+        copies.pop(name, None)
+        job["kept"].append({"name": _label(job, name), "reason": "源文件在入库后有变化，已保留"})
+    return copies
 
 
 def _unarchived(job, known):
@@ -323,9 +380,14 @@ def _only_fonts(path):
     return all(Path(n).suffix.lower() in FONT_SUFFIXES or disposable(n) for n in names)
 
 
-def _published(order):
+def _published(order, jobs):
     rows = [r for r in (order["report"] or {}).get("rows") or () if isinstance(r, dict)]
-    return {"done": sum(bool(r.get("published")) for r in rows), "total": len(rows)}
+    invalid = {p for job in jobs for p in job["invalid_outputs"]}
+    done = sum(
+        1 for r in rows if r.get("published") and r.get("destination")
+        and r["destination"] not in invalid and _readable(r["destination"])
+    )
+    return {"done": done, "total": len(rows)}
 
 
 def _inspect(library, ids):
@@ -365,27 +427,32 @@ def _inspect(library, ids):
                     raise Skip("片单正在暂停、继续或删除，请稍后再试")
                 if row["status"] == "retiring":
                     raise Skip("片库正在自动清理这个任务，请稍后再看")
+                owners = _owners(library.folder, mode, tid)
                 others = [
                     title
-                    for other in _owners(library.folder, mode, tid)
+                    for other in owners
                     if other not in selected and (title := _title(library, other))
                 ]
                 if others:
                     raise Skip(
                         "《" + "》《".join(others) + "》也在使用这个下载，请一起选择后再清理"
                     )
+                if c.get("library_root"):
+                    ensure_root(library.folder, c["library_root"], demo=mode != "live", register=False)
                 job = _job(library, config, qb, c, row, roots)
+            except OSError:
+                item["skipped"].append({"title": row["title"], "reason": "无法读取下载目录，请稍后重试"})
+                continue
             except (Skip, MediaError, TransferError) as exc:
                 skipped[tid] = exc.message
                 item["skipped"].append({"title": row["title"], "reason": exc.message})
                 continue
-            job.update(tid=tid, row=row, owner=c, title=row["title"])
+            job.update(tid=tid, row=row, owner=c, owners=owners, title=row["title"])
             jobs[tid] = job
             item["transfers"].append(tid)
         items.append(item)
     for job in jobs.values():
-        paths = list(job["records"])
-        known = _recorded(library.folder, paths)
+        job["copies"] = _recorded(library.folder, job)
         job["fonts"], job["kept_fonts"] = _collect_fonts(library, config, job, dry_run=True)
         job["delete"] = {p: s for p, s in job["records"].items() if p not in job["kept_fonts"]}
         job["shared"], job["linked"] = 0, set()
@@ -396,7 +463,7 @@ def _inspect(library, ids):
                     job["linked"].add(name)
             except OSError:
                 pass
-        job["unarchived"] = _unarchived(job, known)
+        job["unarchived"] = _unarchived(job, job["copies"])
         job["unlinked"] = [
             f["path"] for f in job["unarchived"] if Path(f["path"]).suffix.lower() in VIDEO_SUFFIXES
         ]
@@ -405,7 +472,8 @@ def _inspect(library, ids):
             [
                 ids,
                 sorted(
-                    [tid, job["hash"], sorted(job["records"].items()), sorted(job["kept_fonts"])]
+                    [tid, job["hash"], sorted(job["records"].items()), sorted(job["kept_fonts"]),
+                     job["owners"], job["copies"], sorted(job["linked"])]
                     for tid, job in jobs.items()
                 ),
             ]
@@ -446,7 +514,7 @@ def _inspect(library, ids):
                 ]
                 + [{**k, "bytes": None} for j in own for k in j["kept"]],
                 "seeding": sum(j.get("seeding", False) for j in own),
-                "published": _published(orders[item["id"]]),
+                "published": _published(orders[item["id"]], own),
                 "fonts": sum(len(j["fonts"]) for j in own),
                 "font_packages": [
                     {
@@ -496,7 +564,7 @@ def _remove_tasks(config, jobs):
         job["error"] = "下载器仍在移除任务，请稍后重试"
 
 
-def _delete_files(job):
+def _delete_files(job, db):
     base, pack = Path(job["base"]), Path(job["pack"])
     deleted, kept = {}, []
     for name, sig in job["delete"].items():
@@ -506,6 +574,14 @@ def _delete_files(job):
             continue
         label = path.name if path == pack else path.relative_to(pack).as_posix()
         try:
+            copies = job["copies"].get(name)
+            if copies and (
+                any(not same_stamp(_readable(p), expected) for p, expected in copies.items())
+                or not verified_products(db, name, copies, job["change_times"][name])
+            ):
+                job["error"] = "已入库成品缺失或发生变化，请重新预览"
+                kept.append({"name": label, "reason": job["error"]})
+                continue
             _unlink_recorded(base, path, sig)
             deleted[name] = sig
         except FileNotFoundError:
@@ -513,7 +589,8 @@ def _delete_files(job):
         except MediaError:
             kept.append({"name": label, "reason": "确认后文件有变化，已保留"})
         except OSError:
-            kept.append({"name": label, "reason": "无法删除，请检查下载目录的写入权限"})
+            job["error"] = "无法删除，请检查下载目录的写入权限后重试"
+            kept.append({"name": label, "reason": job["error"]})
     prune(job.get("folder") or pack)
     return deleted, kept
 
@@ -558,12 +635,12 @@ def _note(library, config, ids, jobs):
                 [retired_result(library.folder, r["id"]) for r in rows]
             )
         done = [j for j in own if not j.get("error")]
-        files = sum(len(j["deleted"]) for j in done)
-        size = sum(sig[2] for j in done for sig in j["deleted"].values())
-        kept = sum(len(j["kept_now"]) for j in done)
+        files = sum(len(j["deleted"]) for j in own)
+        size = sum(sig[2] for j in own for sig in j["deleted"].values())
+        kept = sum(len(j["kept_now"]) for j in own)
         failed = [j for j in own if j.get("error")]
         parts = []
-        if done:
+        if done or files:
             parts.append(f"已手动清理 {files} 个下载源文件（{_size(size)}）")
         if kept:
             parts.append(f"保留 {kept} 个文件")
@@ -585,7 +662,7 @@ def _note(library, config, ids, jobs):
                 "title": c["work"]["title"],
                 "files": files,
                 "bytes": size,
-                "kept": [k for j in done for k in j["kept_now"]],
+                "kept": [k for j in own for k in j["kept_now"]],
                 "errors": [{"title": j["title"], "reason": j["error"]} for j in failed],
             }
         )
@@ -602,13 +679,15 @@ def run(library, raw_ids, expected, keep=None):
         raise HTTPException(422, "请先预览要清理的源文件")
     config = library.config()
     mode = config["mode"]
-    with library.working(), library.guard:
+    tids = {r["id"] for cid in ids for r in list_transfers(library.folder, config, cid)}
+    with command(library, *tids), protect_links(library, *tids), library.working(), library.guard:
+        config = library.config()
         # 响应丢失后重复提交：同一份预览已经清理完，直接给出当时的结果。
         state, saved = _receipt(library.folder, RESULTS, expected)
         if state == "done" and saved["ids"] == ids:
             return {**saved["result"], "repeated": True}
         result, jobs = _inspect(library, ids)
-        if result["token"] != expected:
+        if result["token"] != expected or any(j["tid"] not in tids for j in jobs):
             raise CodedError(409, "CLEANUP_STALE", "下载内容已有变化，请重新确认要清理的文件")
         if not jobs:
             raise HTTPException(409, "没有可清理的源文件")
@@ -619,7 +698,6 @@ def run(library, raw_ids, expected, keep=None):
         if len(spared) != len(set(keep)):
             raise CodedError(409, "CLEANUP_STALE", "要保留的文件已有变化，请重新预览")
         for job in jobs:
-            job["owners"] = _owners(library.folder, mode, job["tid"])
             # A pack the preview keeps stays even when it could be collected by now.
             packages, failed = _collect_fonts(library, config, job, dry_run=False)
             fonts = {**job["kept_fonts"], **failed, **{
@@ -637,6 +715,8 @@ def run(library, raw_ids, expected, keep=None):
                     job["tid"],
                     {
                         "pack": str(job["pack"]),
+                        "content": job.get("content", str(job["pack"])),
+                        "remote_hash": job["hash"] or job.get("remote_hash"),
                         "base": str(job["base"]),
                         "folder": job.get("folder"),
                         "records": job["delete"],
@@ -645,25 +725,43 @@ def run(library, raw_ids, expected, keep=None):
                 )
         if mode == "live":
             _remove_tasks(config, jobs)
+        fresh = _Downloader(config)
         for job in jobs:
             job["deleted"], job["kept_now"] = {}, []
             if job.get("error"):
                 continue
-            deleted, kept = _delete_files(job)
+            try:
+                if config != library.config():
+                    raise Skip("下载器或目录设置发生变化，请重新预览")
+                if mode == "live" and job["row"]["client"] != cloud_jobs.DIRECT:
+                    row = job["row"]
+                    _, torrents = fresh.load()
+                    if lookup(torrents, load(row["hashes"]), row["tag"]):
+                        raise Skip("下载器中仍有同标识任务，已保留源文件")
+                    base, pack = _check_scope(config, pure_path(job["content"]), None, torrents)
+                    if (base, pack) != (job["base"], job["pack"]):
+                        raise Skip("下载目录映射已变化，已保留源文件")
+            except (Skip, TransferError, MediaError) as exc:
+                job["error"] = exc.message
+                continue
+            with database(library.folder) as db:
+                deleted, kept = _delete_files(job, db)
             job["deleted"] = deleted
             job["kept_now"] = job["kept"] + job["kept_fonts"] + kept
+            if job.get("error"):
+                continue
             _retire(library.folder, mode, job, deleted)
             if mode == "live" and job["row"].get("cloud_kind") == "direct":
                 cloud_jobs.cleanup_finished(library.folder, config, job["tid"])
         items = _note(library, config, ids, jobs)
         done = [j for j in jobs if not j.get("error")]
         outcome = {
-            "files": sum(len(j["deleted"]) for j in done),
-            "bytes": sum(sig[2] for j in done for sig in j["deleted"].values()),
+            "files": sum(len(j["deleted"]) for j in jobs),
+            "bytes": sum(sig[2] for j in jobs for sig in j["deleted"].values()),
             # 还有其他硬链接的文件删掉以后，磁盘空间不会变。
             "free_bytes": sum(
                 sig[2]
-                for j in done
+                for j in jobs
                 for name, sig in j["deleted"].items()
                 if name not in j["linked"]
             ),

@@ -4,7 +4,14 @@ from collections import Counter
 from time import sleep
 
 from ..settings_ui import settings_path
-from .client import QBittorrent, fetch_torrents, lookup, torrent_identity
+from .client import (
+    QBittorrent,
+    awaiting_metadata,
+    fetch_torrents,
+    lookup,
+    pure_path,
+    torrent_identity,
+)
 from .commands import command, protect_links
 from .store import boostable, db, load, review_status
 from .torrents import TransferError
@@ -399,6 +406,19 @@ def _forget(con, cid, ident, *, shared):
     con.execute("DELETE FROM transfers WHERE id=?", (ident,))
 
 
+def _check_removal_scope(config, remote, torrents):
+    """标签证明任务是星轨的。删除文件还要确认内容范围不与其他任务重叠。"""
+    from ..media.core import MediaError
+    from ..media.retirement import _check_scope
+
+    try:
+        _check_scope(config, pure_path(str(remote.get("content_path") or "")), remote["hash"], torrents)
+    except (MediaError, TransferError) as exc:
+        raise TransferError(exc.code, exc.message, 409, field=getattr(exc, "field", None)) from exc
+    except OSError as exc:
+        raise TransferError("CLEANUP_PROTECTED", "无法核对下载文件路径，已保留任务", 409) from exc
+
+
 def _removal(row, config, published, shared, snapshot, now):
     """单条和批量共用保护条件。仅返回确属本片单的 qB 哈希。"""
     from .cloud_jobs import DIRECT, LOCKED
@@ -426,8 +446,8 @@ def _removal(row, config, published, shared, snapshot, now):
         torrents = snapshot()
         remote = owned_remote(row, torrents)
         if remote:
-            # 种子是星轨添加的（带着这个下载的标签），它下载的文件只属于这个任务。入库是
-            # 硬链接或复制，不会挪走下载里的文件，所以连文件一起删不会碰到片库。
+            if awaiting_metadata(remote):
+                return remote["hash"], "已移除 qB 里的磁力任务，未删除文件"
             return remote["hash"], "已删除 qB 里的任务和下载的文件"
         elif _awaiting_qb(row, now):
             raise TransferError("SUBMIT_PENDING", "下载刚交给 qB，稍等一会儿再移除", 409)
@@ -480,6 +500,7 @@ def recover_removals(folder):
 
 def _remove_locked(library, cid, tids, single):
     from ..media.ledger import active_versions
+    from . import cloud_jobs
     from .service import list_transfers
 
     config = library.config()
@@ -524,55 +545,91 @@ def _remove_locked(library, cid, tids, single):
         except TransferError as exc:
             skip(tid, exc)
 
-    if remote:
-        # 列表请求可能很慢。期间整单删除、已经发布或刚进入清理的下载不能连文件一起删。
+    def recheck(tasks):
+        """慢操作之后重新核对。qB 可变更同一哈希的标签、位置、元数据和文件归属。"""
+        if not tasks:
+            return
         current = {r["id"]: r for r in list_transfers(root, config, cid)}
         published = {v.get("transfer_id") for v in active_versions(root, cid).values()}
         fresh = library.config()
         deleting = library.store.one(
             "SELECT 1 FROM collections WHERE id=? AND state IN ('deleting','deleted')", (cid,)
         )
-        for tid in list(remote):
+        for tid in tasks:
             try:
                 if deleting:
                     raise TransferError("CONTROL_PENDING", "片单正在删除，保留下载文件", 409)
                 h, _ = _removal(current.get(tid), fresh, published, False, snapshot, library.now())
                 if h != remote[tid]:
                     raise TransferError("CLIENT_CHANGED", "下载任务已变更，请重新核对", 409)
+                task = owned_remote(current[tid], torrents)
+                content = task.get("content_path"), task.get("save_path"), awaiting_metadata(task)
+                if content != locations.setdefault(tid, content):
+                    raise TransferError("CLIENT_CHANGED", "下载位置已变更，请重新核对", 409)
+                if not awaiting_metadata(task):
+                    _check_removal_scope(fresh, task, torrents)
             except TransferError as exc:
                 skip(tid, exc)
-                del remote[tid]
-    if remote:
+
+    locations = {}
+    recheck(remote)
+    cloud = [
+        tid for tid in notes
+        if mode == "live" and tid not in shared and rows[tid].get("cloud_phase")
+    ]
+    for tid in cloud:
+        try:
+            if cloud_jobs.cancel_download(root, tid, strict=True):
+                notes[tid] = "已取消 115 云下载任务，云端文件保留。" + notes[tid]
+        except TransferError as exc:
+            if exc.code == "DELETE_PENDING":
+                exc = TransferError(exc.code, "OpenList 正在取消云下载，请稍后再移除", 409)
+            skip(tid, exc)
+    if cloud and remote:
+        torrents = None
+        recheck(remote.keys() & notes.keys())
+
+    selected = remote.keys() & notes.keys()
+    if selected:
+        metadata = {tid for tid in selected if locations[tid][2]}
         with db(root, mode) as con:
             con.executemany("INSERT OR IGNORE INTO pending_removals VALUES(?)",
-                            [(tid,) for tid in remote])
+                            [(tid,) for tid in selected])
         try:
-            if single:
-                tid, h = next(iter(remote.items()))
-                qb.control("delete", h, delete_files=True)
+            if single or metadata:
+                pending_ids = selected if single else metadata
+                for tid in pending_ids:
+                    qb.control("delete", remote[tid], delete_files=tid not in metadata)
                 for delay in (0, 0.1, 0.2, 0.4, 0.6):
                     if delay:
                         sleep(delay)
-                    if not owned_remote(rows[tid], qb.torrents()):
+                    torrents = qb.torrents()
+                    pending_ids = {tid for tid in pending_ids if owned_remote(rows[tid], torrents)}
+                    if not pending_ids:
                         break
-                else:
-                    raise TransferError("DELETE_PENDING", "qB 正在删除这个任务，请稍后再试", 409)
-            else:
-                pending = qb.delete_many(remote.values())
-                for tid, h in remote.items():
-                    if h in pending:
-                        skip(tid, TransferError("DELETE_PENDING", "qB 正在删除这个任务，请稍后再试", 409))
+                for tid in pending_ids:
+                    skip(tid, TransferError("DELETE_PENDING", "qB 正在删除这个任务，请稍后再试", 409))
+            if not single and selected - metadata:
+                if metadata:
+                    recheck(selected - metadata)
+                deleting = [tid for tid in remote if tid in notes and tid not in metadata]
+                if deleting:
+                    pending = qb.delete_many([remote[tid] for tid in deleting])
+                    for tid in deleting:
+                        if remote[tid] in pending:
+                            skip(tid, TransferError("DELETE_PENDING", "qB 正在删除这个任务，请稍后再试", 409))
         except Exception as exc:
             if single or not isinstance(exc, TransferError):
                 with db(root, mode) as con:
-                    _finish_removals(con, remote)
+                    _finish_removals(con, selected)
                 raise
-            for tid in remote:
-                skip(tid, exc)
+            for tid in selected:
+                if tid in notes:
+                    skip(tid, exc)
     with db(root, mode) as con:
         for tid in notes:
             _forget(con, cid, tid, shared=tid in shared)
-        _finish_removals(con, remote)
+        _finish_removals(con, selected)
     if single:
         return rows[tids[0]]["title"] or "", notes[tids[0]]
     summary = [f"已移除 {len(notes)} 个下载，跳过 {len(skipped)} 个"]
@@ -588,7 +645,7 @@ def removal_preview(library, cid, tid):
     from pathlib import Path
 
     from ..media.ledger import active_versions
-    from .cloud_jobs import DIRECT, LOCKED, direct_files, job_for
+    from .cloud_jobs import DIRECT, LOCKED, cancellation_target, direct_files, job_for
     from .service import client_key, list_transfers
 
     config = library.config()
@@ -647,15 +704,20 @@ def removal_preview(library, cid, tid):
             cloud_kept.append(
                 f"115 云端离线目录与文件保留（{remote_dir or '默认离线目录'}）"
             )
-        if not shared and cloud_phase in ("queued", "cloud"):
-            cloud_removed.append("115 进行中的云下载任务将被取消（已完成的云端文件保留）")
+        if not shared and not blocked_reason:
+            try:
+                if cancellation_target(root, job):
+                    cloud_removed.append("115 进行中的云下载任务将被取消（已完成的云端文件保留）")
+            except TransferError as exc:
+                blocked_reason = exc.message
 
     if is_direct:
         found_local = []
         if job:
             try:
-                found_local = [str(p) for p in direct_files(job, config)]
-            except Exception:
+                directory, files = direct_files(job, config)
+                found_local = [directory / f["name"] for f in files]
+            except (TransferError, OSError):
                 found_local = []
         if found_local:
             local_kept.extend(f"本地已回传文件留在原处：{Path(p).name}" for p in found_local[:20])
@@ -663,7 +725,8 @@ def removal_preview(library, cid, tid):
                 local_kept.append(f"本地其余 {len(found_local) - 20} 个已回传文件留在原处")
         else:
             local_kept.append("本地直下文件留在原处（不会自动删除已下载的本地文件）")
-        summary = "移除此 115 直下任务只清除星轨记录：115 云端文件与本地已下载文件都会保留在原处"
+        summary = ("取消 115 云下载任务并移除星轨记录" if cloud_removed else "仅移除本片单的 115 直下记录")
+        summary += "，115 云端文件与本地已下载文件都会保留在原处"
     elif shared:
         local_kept.append("qB 里的共享种子和本地下载文件由其他片单继续使用，保持不变")
         summary = "此下载由其他片单共用：只从当前片单移除，本地下载文件和媒体库成品均保留"
@@ -674,8 +737,21 @@ def removal_preview(library, cid, tid):
         local_kept.append("原 qB 连接已变更，原下载器中的任务与本地文件均保留不删")
         summary = "原 qB 连接已变更：仅移除星轨记录，原有 qB 任务与本地文件均保留"
     else:
-        local_removed.append(f"qB 中由星轨添加的独占任务及本地下载文件：{row.get('title') or tid}")
-        summary = "将删除星轨独占的 qB 任务和本地下载文件；115 云端文件（如有）与媒体库成品均保留"
+        summary = "仅移除星轨记录，保留本地文件"
+        if not blocked_reason:
+            try:
+                torrents = QBittorrent(config).torrents()
+                task = owned_remote(row, torrents)
+                if task and awaiting_metadata(task):
+                    summary = "移除 qB 中的磁力任务，保留本地文件"
+                elif task:
+                    _check_removal_scope(config, task, torrents)
+                    local_removed.append(f"qB 中由星轨添加的独占任务及本地下载文件：{row.get('title') or tid}")
+                    summary = "将删除星轨独占的 qB 任务和本地下载文件，115 云端文件与媒体库成品均保留"
+            except TransferError as exc:
+                blocked_reason = exc.message
+        if cloud_removed:
+            summary = "取消 115 云下载任务。" + summary
 
     return {
         "transfer_id": tid,

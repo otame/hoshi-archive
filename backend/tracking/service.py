@@ -282,6 +282,7 @@ def _sub_from_row(row, *, include_secrets: bool = False) -> dict:
         "enabled": bool(row["enabled"]),
         "status": row["status"],
         "feeds": raw_feeds if include_secrets else masked_feeds,
+        **({"config_revision": row["config_revision"]} if include_secrets else {}),
         "feeds_masked": masked_feeds,
         "has_secret": any(f.get("has_secret") for f in masked_feeds),
         "rules": rules,
@@ -779,7 +780,8 @@ def _write_subscription_row(run, cid: str, settings: _SubscriptionSettings, stam
                SET enabled=?, status=?, feeds=?, rules=?, episode_offset=?,
                    start_episode=?, expected_total=?, air_weekday=?,
                    subtitle_assumption=?, allow_v2_replace=?, skip_specials=?,
-                   auto_complete_days=?, next_poll_at=0, last_error='', updated=?
+                   auto_complete_days=?, next_poll_at=0, last_error='', updated=?,
+                   config_revision=config_revision+1
                WHERE id=?""",
             (*columns, stamp, existing["id"]),
         )
@@ -827,6 +829,11 @@ def _feed_summary_detail(feeds: list[dict]) -> str:
     return f"订阅源：{feed_summary}" if feed_summary else "已保存追番订阅规则"
 
 
+def subscription_lock(library, cid):
+    """仅串行化同一片单的订阅变更与轮询提交。须在 library.guard 之前获取。"""
+    return library.download_commands.lock(("subscription", cid))
+
+
 def upsert_subscription(library, body: dict, *, collection_id: str | None = None) -> dict:
     """Create or update an RSS subscription bound 1:1 to its unique season archive."""
     if not isinstance(body, dict):
@@ -851,7 +858,7 @@ def upsert_subscription(library, body: dict, *, collection_id: str | None = None
     settings = _with_target_defaults(settings, collection["targets"])
 
     stamp = library.utcnow()
-    with library.guard, library.store.tx() as run:
+    with subscription_lock(library, cid), library.guard, library.store.tx() as run:
         created_new = _write_subscription_row(run, cid, settings, stamp)
         next_lifecycle, next_target_mode = _tracking_lifecycle(collection, settings.enabled)
         # 字幕假设、替换许可和字幕组顺序保存在订阅表，片单触发器看不到这些变更。
@@ -889,7 +896,7 @@ def delete_subscription(
 ) -> dict:
     """取消订阅：删掉订阅规则和抓取记录，片单留着（播完的可以洗版）。"""
     stamp = library.utcnow()
-    with library.guard, library.store.tx() as run:
+    with subscription_lock(library, collection_id), library.guard, library.store.tx() as run:
         col_row = run(
             "SELECT * FROM collections WHERE id=? AND state<>'deleted'",
             (collection_id,),
@@ -1160,9 +1167,10 @@ def evaluate_completion(library, sub: dict, collection: dict) -> dict:
         return {"completed": False, "reason": ""}
 
     stamp = library.utcnow()
-    with library.guard, library.store.tx() as run:
+    with subscription_lock(library, cid), library.guard, library.store.tx() as run:
         run(
-            "UPDATE subscriptions SET status='completed', enabled=0, updated=? WHERE id=?",
+            """UPDATE subscriptions SET status='completed', enabled=0, updated=?,
+                      config_revision=config_revision+1 WHERE id=?""",
             (stamp, sub["id"]),
         )
         next_lifecycle = (

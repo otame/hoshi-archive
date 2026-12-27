@@ -289,6 +289,34 @@ def test_poll_partial_failure_preserves_validators_through_recovery(env, monkeyp
     ]
 
 
+@pytest.mark.parametrize("change", ["edit", "delete"])
+def test_poll_cannot_apply_old_feed_after_subscription_changes(env, monkeypatch, change):
+    app, client, library = env
+    cid = _subscribe(client)["collection"]["id"]
+    fetch = feed_mod.fetch_feed
+
+    def change_during_fetch(*args, **kwargs):
+        data = fetch(*args, **kwargs)
+        path = f"/api/collections/{cid}/subscription"
+        if change == "edit":
+            client.put(path, json={"enabled": False, "feeds": [FEED_B]}).raise_for_status()
+        else:
+            client.delete(path).raise_for_status()
+        return data
+
+    monkeypatch.setattr(feed_mod, "fetch_feed", change_during_fetch)
+    result = app.state.rss_poller.poll_subscription(cid)
+    assert transfer_service.list_transfers(library.folder, library.config(), cid) == []
+    assert result["submitted"] == 0 and not result.get("error")
+    assert not _feed_items(library) and not _audit(library, cid, "tracking_error")
+    if change == "edit":
+        row = _sub_row(library, cid)
+        assert not row["enabled"] and row["status"] == "paused"
+        assert row["feeds"] == [STORED_B] and row["next_poll_at"] == 0
+    else:
+        assert tracking_service.get_subscription(library, cid) is None
+
+
 def test_poll_submit_errors_mark_items_and_report_partial_error(env, monkeypatch):
     app, client, library = env
     created = _subscribe(client)
@@ -298,9 +326,18 @@ def test_poll_submit_errors_mark_items_and_report_partial_error(env, monkeypatch
     def failing_submit(*args, **kwargs):
         raise TransferError("QB_DOWN", secret, 502)
 
-    monkeypatch.setattr(transfer_service, "submit", failing_submit)
+    fetch = feed_mod.fetch_feed
 
-    out = app.state.rss_poller.poll_subscription(cid, force=True)
+    def conditional(*args, **kwargs):
+        if kwargs["etag"] or kwargs["last_modified"]:
+            return {"status": 304, "items": []}
+        return {**fetch(*args, **kwargs), "etag": "v1", "last_modified": "today"}
+
+    monkeypatch.setattr(feed_mod, "fetch_feed", conditional)
+    poll = app.state.rss_poller.poll_subscription
+    with monkeypatch.context() as temporary:
+        temporary.setattr(transfer_service, "submit", failing_submit)
+        out = poll(cid, force=True)
 
     reason = mask_feed_url(secret)
     assert "SECRET9" not in reason
@@ -324,6 +361,10 @@ def test_poll_submit_errors_mark_items_and_report_partial_error(env, monkeypatch
     row = _sub_row(library, cid)
     assert row["last_item_at"] == 0
     assert row["last_error"] == "部分源异常：" + reason
+
+    assert poll(cid, force=True)["submitted"] == 2
+    assert poll(cid)["not_modified"] == 1
+    assert len(transfer_service.list_transfers(library.folder, library.config(), cid)) == 2
 
 
 def test_poll_commits_hits_and_wakes_collection_after_submission(env, monkeypatch):
@@ -615,3 +656,20 @@ def test_live_feed_cache_deduplicates_identical_url_within_ttl(monkeypatch):
     assert first["status"] == 200 and second["items"] == first["items"]
     assert second["items"] is not first["items"]
     feed_mod.clear_feed_cache()
+
+
+def test_pausing_after_first_submission_keeps_the_hit_in_poll_result(env, monkeypatch):
+    app, client, library = env
+    cid = _subscribe(client)["collection"]["id"]
+    poller = app.state.rss_poller
+    announce = poller._announce_hit
+
+    def pause_after_hit(*args):
+        announce(*args)
+        client.put(f"/api/collections/{cid}/subscription", json={"enabled": False}).raise_for_status()
+
+    monkeypatch.setattr(poller, "_announce_hit", pause_after_hit)
+    result = poller.poll_subscription(cid)
+    assert result["submitted"] == 1 and result["polled"] and result["status"] == "paused"
+    assert len(transfer_service.list_transfers(library.folder, library.config(), cid)) == 1
+    assert len(_feed_items(library)) == 1

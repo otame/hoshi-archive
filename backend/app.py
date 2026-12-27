@@ -76,7 +76,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     from .media.pack_routes import router as subtitle_pack_router
     from .routes import collections, settings, system
     from .selfupdate import routes as update_routes
-    from .selfupdate.service import UpdateError, Updater
+    from .selfupdate.service import UpdateError, Updater, trial_version
     from .transfers import baidu_routes
     from .transfers.baidu_jobs import BaiduWorker
     from .transfers.cloud_worker import CloudWorker
@@ -95,7 +95,8 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     # 真实数据一直在 <状态目录>/live。旧版本留下的 demo、showcase 文件夹不读也不删。
     state = Path(data_dir or os.environ.get("ANIMEBD_STATE", ".state")) / mode
     effective_clock = clock if clock is not None else (AdjustableClock() if mode == "demo" else None)
-    library = Library(state, mode, clock=effective_clock)
+    trial = trial_version(state.parent) if mode == "live" else None
+    library = Library(state, mode, clock=effective_clock, defer_recovery=bool(trial))
     schedule = scheduler.RefreshSchedule(library, mode)
     rss_poller = tracking.RssPoller(library, mode)
     library.rss_poller = rss_poller
@@ -108,13 +109,12 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     cloud_worker = CloudWorker(library)
     library.downloads.cloud_worker = cloud_worker
 
-    @asynccontextmanager
-    async def lifespan(_app):
+    def start_services():
+        if trial:
+            library.recover_startup()
         if gone := library.forget_retired_settings():
             log.info("已从设置库里清掉不再使用的设置项：%s", "、".join(gone))
         if start_worker:
-            # 更新后的试运行期间先不动文件，见 Updater.hold_until_confirmed。
-            app.state.updater.hold_until_confirmed()
             library.start()
             schedule.start()
             rss_poller.start()
@@ -124,7 +124,12 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
             if mode == "live":
                 cloud_worker.start()
                 baidu_worker.start()
+
+    @asynccontextmanager
+    async def lifespan(_app):
         try:
+            if not app.state.updater.hold_until_confirmed(before_resume=start_services):
+                start_services()
             yield
         finally:
             app.state.updater.close()
@@ -164,13 +169,14 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.state.cloud_worker = cloud_worker
     app.state.plex_importer = plex_import.PlexImporter(library, upgrade_scanner)
     app.state.updater = Updater(
-        library, mode,
-        lambda: {**system.background_services(app.state), "baidu_worker": baidu_worker},
+        library, mode, lambda: system.background_services(app.state), trial=trial,
     )
 
     install_auth(
         app, library.store, os.environ.get("ANIMEBD_ADMIN_PASSWORD", ""), published_bind
     )
+    if mode == "live":
+        app.add_middleware(update_routes.UpdateWindow, updater=app.state.updater)
     # JSON 和前端代码压缩后再发：片库、作品页这类大响应能小十倍左右，经 Wi-Fi 或外网访问
     # NAS 时差别很明显。图片、压缩包、音视频在 Starlette 的默认排除列表里，不会再压一遍。
     # 压缩级别取中间值：再高也小不了多少，却更吃 NAS 的 CPU。

@@ -129,7 +129,8 @@ def test_episode_template_variables_and_merged_episodes():
 
 
 def test_long_titles_are_shortened_before_the_episode_number():
-    long_work = {**WORK, "title": "長" * 120}
+    # 旧版文件名在 170 字节截断时刚好以点和空格结尾，必须先清掉再拼年份。
+    long_work = {**WORK, "title": "長" * 56 + ". " + "長" * 64}
     stem = episode_stem(
         long_work, EPISODE, "{{title}} {{original_title}} - {{season_episode}}"
     )

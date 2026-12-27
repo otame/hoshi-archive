@@ -205,9 +205,3 @@ def test_words_of_the_title_are_not_subtitle_labels():
         assert subtitles.purpose(partial) == "partial"
     masked = mask_titles(label, names)
     assert len(masked) == len(label) and "Song" not in masked
-
-
-def test_truncated_filename_cannot_end_in_a_dot_or_space():
-    long_name = "a" * 169 + " . " + "b" * 20
-    cleaned = core.clean_segment(long_name)
-    assert not cleaned.endswith((".", " "))

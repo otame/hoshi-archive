@@ -62,7 +62,7 @@ export function SelectionBar({
             );
           }}
         />
-      ) : confirming === "cleanup" && toClean.length > 0 ? (
+      ) : confirming === "cleanup" ? (
         <CleanupConfirm
           ids={toClean}
           onClose={() => setConfirming("")}

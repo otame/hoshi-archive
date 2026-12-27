@@ -10,6 +10,7 @@ scripts/release_update.py 在发布时生成。公钥随程序发布，写在 tr
 import base64
 import binascii
 import json
+import os
 import re
 from pathlib import Path
 
@@ -117,7 +118,12 @@ def full_upgrade_reason(data, *, base_version, base_lock, arch):
     abi, vendor = data["min_runtime_abi"], data["layers"]["vendor"]
     if abi["python"] != python_version():
         return f"新版本需要 Python {abi['python']}，当前是 {python_version()}"
-    if abi["launcher"] > LAUNCHER_PROTOCOL:
+    # 子进程可能用的是新槽位代码，常驻引导器仍是底座里的那份。
+    try:
+        launcher = int(os.environ.get("HOSHI_LAUNCHER", LAUNCHER_PROTOCOL))
+    except ValueError:
+        launcher = 0
+    if abi["launcher"] > min(LAUNCHER_PROTOCOL, launcher):
         return "新版本需要更新的引导器"
     if version_key(abi["base_version"]) > version_key(base_version):
         return f"新版本需要 {abi['base_version']} 或更高版本的镜像或套件"

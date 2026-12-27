@@ -9,12 +9,14 @@ import os
 import platform
 import re
 import shutil
+import stat
 import sys
 import tomllib
+from contextlib import suppress
 from pathlib import Path
 
 #: 引导器与应用之间的约定版本。约定不兼容地改动时加一，清单可以据此要求先更新镜像或套件。
-LAUNCHER_PROTOCOL = 1
+LAUNCHER_PROTOCOL = 2  # 底座必须支持恢复中断的回滚，并按归属记录轮换备份。
 #: 应用以这个退出码结束，表示请引导器重新选择槽位后再拉起（EX_TEMPFAIL）。
 EXIT_RESTART = 75
 #: current / previous 里代表「镜像或套件自带的那份」。
@@ -148,8 +150,56 @@ def read_json(path):
     return value if isinstance(value, dict) else {}
 
 
+def json_text(value):
+    return json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+
+
 def write_json(path, value):
-    write_atomic(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+    write_atomic(path, json_text(value))
+
+
+def discard_entry(path, before):
+    """只撤回仍是本次创建的文件和空目录。不递归删除并发写入的内容。"""
+    with suppress(OSError):
+        now = path.lstat()
+        if os.path.samestat(now, before):
+            if stat.S_ISDIR(before.st_mode):
+                path.rmdir()
+            elif (
+                now.st_mtime_ns == before.st_mtime_ns and now.st_size == before.st_size
+                and now.st_ctime_ns == before.st_ctime_ns
+            ):
+                path.unlink()
+
+
+def _backup_identity(folder, manifest=None):
+    """登记时只认本次写出的内容。轮换时重新读文件，不凭大小和时间判断内容没变。"""
+    entries = [(folder, folder.lstat())]
+    entries.extend((path, path.lstat()) for path in sorted(folder.rglob("*")))
+    digest = hashlib.sha256()
+    files, directories = {}, set()
+    for path, info in entries:
+        relative = path.relative_to(folder)
+        if stat.S_ISDIR(info.st_mode):
+            directories.add(relative)
+            content = None
+        elif stat.S_ISREG(info.st_mode):
+            with path.open("rb") as handle:
+                content = hashlib.file_digest(handle, "sha256").hexdigest()
+            files[relative] = content
+        else:
+            raise ValueError("备份中含有链接或特殊文件")
+        digest.update(repr((
+            relative.as_posix(), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, content,
+        )).encode())
+    if manifest is not None:
+        expected = {Path(item["path"]): item["sha256"] for item in manifest["files"]}
+        expected[Path("manifest.json")] = hashlib.sha256(json_text(manifest).encode()).hexdigest()
+        if any(files.get(path) != checksum for path, checksum in expected.items()):
+            raise ValueError("升级备份与本次生成的清单不一致")
+        if files != expected or directories != {parent for path in expected for parent in path.parents}:
+            return None, []  # 额外内容不影响还原，但整份备份不参与轮换。
+    return digest.hexdigest(), entries
 
 
 class Layout:
@@ -219,14 +269,38 @@ class Layout:
                     blob.unlink(missing_ok=True)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def record_backup(self, folder, manifest):
+        index = self.root / "backups.json"
+        recorded = read_json(index)
+        recorded.pop(folder.name, None)
+        digest, _ = _backup_identity(folder, manifest)
+        if digest:
+            recorded[folder.name] = digest
+        write_json(index, recorded)
+
     def prune_backups(self, keep=2):
-        """只清理自动生成的升级前备份，用户自己放在 backups/ 里的不动。"""
+        """只清理登记过的升级前备份。旧版和手动备份都不自动删除。"""
         if not self.backups.is_dir():
             return
-        found = [p for p in self.backups.iterdir() if p.name.startswith(BACKUP_PREFIX)]
-        found.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        for folder in found[keep:]:
-            shutil.rmtree(folder, ignore_errors=True)
+        state = self.state()
+        active = {(state.get(key) or {}).get("backup") for key in ("pending", "trial")}
+        index = self.root / "backups.json"
+        recorded = read_json(index)
+        # 按登记顺序保留最近几次，不能依赖用户可改动的目录时间。
+        for name in list(recorded)[:max(0, len(recorded) - keep)]:
+            if not name.startswith(BACKUP_PREFIX) or Path(name).name != name:
+                continue
+            folder = self.backups / name
+            if folder.relative_to(self.state_dir).as_posix() in active:
+                continue
+            with suppress(OSError, ValueError):
+                digest, entries = _backup_identity(folder)
+                if digest == recorded[name]:
+                    for path, before in reversed(entries):
+                        discard_entry(path, before)
+            recorded.pop(name)
+        with suppress(OSError):
+            write_json(index, recorded)
 
 
 def active_version(state, base_version):

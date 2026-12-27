@@ -172,7 +172,7 @@ function Install({
               等手头的做完再更新
             </button>
             <button type="button" disabled={locked} onClick={() => start("now")}>
-              最多等 15 秒就重启
+              等 15 秒，超时取消更新
             </button>
             <button type="button" className="quiet" onClick={() => setAsking(false)}>
               先不更新

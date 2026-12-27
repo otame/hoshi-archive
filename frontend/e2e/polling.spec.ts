@@ -97,6 +97,62 @@ async function countRedraws(page: Page) {
   return () => page.evaluate(() => (window as unknown as { redraws: number }).redraws);
 }
 
+test("导航预取完成或仍在路上时，打开页面不重复读取，定时轮询照常刷新", async ({ page }) => {
+  const collections = watchRequests(page, "/api/collections");
+  const dashboard = watchRequests(page, "/api/tracking/dashboard");
+  const pending = Promise.withResolvers<void>();
+  await page.route("**/api/tracking/dashboard", async route => {
+    await pending.promise;
+    await route.continue();
+  });
+  await page.clock.install();
+  await page.goto("/#/wall");
+  const nav = page.getByRole("navigation", { name: "主导航" });
+  const library = nav.getByRole("link", { name: "片库" });
+  const ready = page.waitForResponse("**/api/collections");
+  await library.hover();
+  await (await ready).finished();
+  await library.click();
+  await expect(page.getByText(/片库还是空的/)).toBeVisible();
+  const poll = page.waitForResponse("**/api/collections");
+  await page.clock.fastForward(3500);
+  await poll;
+  const tracking = nav.getByRole("link", { name: "订阅" });
+  const reading = page.waitForRequest("**/api/tracking/dashboard");
+  await tracking.hover();
+  await reading;
+  await tracking.click();
+  await expect(page.getByText("正在读取订阅…")).toBeVisible();
+  pending.resolve();
+  await expect(page.getByText(/还没有正在追更/)).toBeVisible();
+  expect(collections).toHaveLength(2);
+  expect(dashboard).toHaveLength(1);
+});
+
+test("导航预取后保存设置或等待过久，打开片库和订阅重新读取", async ({ page }) => {
+  const collections = watchRequests(page, "/api/collections");
+  const dashboard = watchRequests(page, "/api/tracking/dashboard");
+  await page.clock.install();
+  await page.goto("/#/settings");
+  const nav = page.getByRole("navigation", { name: "主导航" });
+  const library = nav.getByRole("link", { name: "片库" });
+  const ready = page.waitForResponse("**/api/collections");
+  await library.hover();
+  await (await ready).finished();
+  await page.locator("#setting-default_provider").selectOption("tvdb");
+  await page.getByRole("button", { name: "保存设置" }).click();
+  await expect(page.getByText("设置已保存")).toBeVisible();
+  await library.click();
+  await expect.poll(() => collections.length).toBe(2);
+  const tracking = nav.getByRole("link", { name: "订阅" });
+  const read = page.waitForResponse("**/api/tracking/dashboard");
+  await tracking.hover();
+  await (await read).finished();
+  await page.clock.fastForward(3000);
+  await tracking.click();
+  await expect.poll(() => dashboard.length).toBe(2);
+});
+
 test("标签页在后台时片库停止轮询，切回前台立刻刷新并恢复轮询", async ({ page }) => {
   const seen = watchRequests(page, "/api/collections");
   await page.goto("/#/collections");

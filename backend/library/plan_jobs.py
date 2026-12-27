@@ -14,6 +14,8 @@ import uuid
 
 from fastapi import HTTPException
 
+from ..background import track_writer
+
 #: 提交后等多久还没轮到，就改为返回任务号。
 START_WAIT = 0.5
 #: 已经开始生成的，再多等一会儿，通常能直接给出结果。
@@ -75,6 +77,7 @@ class PlanJobs:
                 if self._thread is None and not self._closed:
                     self._thread = threading.Thread(target=self._run, name="plan-jobs", daemon=True)
                     self._thread.start()
+                    track_writer(self.library.folder, self._thread)
         if self.library.work_status(cid)["held_by_other"]:
             # 整理资源正被其他任务占用时立即返回任务号，避免无谓阻塞。
             return job

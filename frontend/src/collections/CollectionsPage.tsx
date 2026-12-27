@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Empty, Frame, Notice, Tone } from "../components/ui";
 import { useLoad, type ReadClock } from "../api/load";
 import { go } from "../lib/navigation";
@@ -93,14 +93,14 @@ export function Collections({ search }: { search: string }) {
     const shown = listed.filter((c) => !c.merged_into || !ids.has(c.merged_into));
     return shown.length === listed.length ? listed : shown;
   }, [listed]);
-  const reviews = all.filter(scopePending);
+  const reviews = useMemo(() => all.filter(scopePending), [all]);
   const filters = useLibraryFilters(all);
   const { view, items, hasFilters, resetFilters } = filters;
   const selection = useLibrarySelection(items, view);
   const { selecting, selected, boostable, blocked, toggle, toggleWork } = selection;
   const works = useMemo(() => countWorks(all), [all]);
   // 海报墙按作品排：同一部作品的几季是一张海报（筛选之后只算筛出来的那几季）。
-  const groups = useWorkGroups(items);
+  const groups = useWorkGroups(view === "posters" ? items : none);
   // 未就绪的排在前面单独一栏：要留意、要处理的就是这几部。有一季没就绪，或者还挂着要人
   // 处理的事（换 BD 时旧版还在、照样能看），这部作品就算未就绪。
   const ready = (g: WorkGroup) => g.members.every((c) => isSettled(c) && !settledFault(c));
@@ -115,6 +115,16 @@ export function Collections({ search }: { search: string }) {
     .map((name) => ({ name, groups: groups.filter((g) => shelfOf(g) === name) }))
     .filter((shelf) => shelf.groups.length);
   const shelves = sorted.length > 1 ? sorted : [{ name: "", groups }];
+  // 轮询只更新时间或某几张片单时，列表中未变的行与海报一样可以跳过重绘。
+  const changed = useCallback(() => T((v) => v + 1), []);
+  const notify = useCallback((text: string, tone: Tone) => {
+    setReceipt(text);
+    setReceiptTone(tone);
+  }, []);
+  const removed = useCallback((message: string) => {
+    notify(message, "ok");
+    changed();
+  }, [changed, notify]);
   return (
     <>
       <Frame title="片库" tag={all.length ? `${works} 部作品` : undefined} />
@@ -178,25 +188,13 @@ export function Collections({ search }: { search: string }) {
               key={c.id}
               collection={c}
               boostable={boostable(c)}
-              select={
-                selecting
-                  ? {
-                      chosen: selected.has(c.id),
-                      toggle: () => toggle(c.id),
-                      blocked,
-                    }
-                  : undefined
-              }
-              changed={() => T((v) => v + 1)}
-              notify={(text, tone) => {
-                setReceipt(text);
-                setReceiptTone(tone);
-              }}
-              removed={(message) => {
-                setReceipt(message);
-                setReceiptTone("ok");
-                T((v) => v + 1);
-              }}
+              selecting={selecting}
+              chosen={selecting && selected.has(c.id)}
+              toggle={toggle}
+              blocked={blocked}
+              changed={changed}
+              notify={notify}
+              removed={removed}
             />
           ))}
         </div>

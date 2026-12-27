@@ -1,8 +1,12 @@
+import json
+
 import pytest
+from api_shapes import documented_get
 from fastapi.testclient import TestClient
 
 from backend.activity import log_changes
 from backend.app import create_app
+from backend.schemas import responses as rs
 
 pytestmark = pytest.mark.integration
 
@@ -267,6 +271,39 @@ def test_collection_errors_follow_the_collection_current_state(tmp_path):
         assert [flag for label, flag in _attention(client) if label == "处理失败"] == [True, False]
         client.delete("/api/collections/" + cid).raise_for_status()
         assert not any(flag for _, flag in _attention(client))
+
+
+def test_attention_shows_remaining_issue_after_partial_recovery(tmp_path):
+    with TestClient(create_app(tmp_path, start_worker=False)) as api:
+        lib = api.app.state.library
+        cid = lib.create(
+            {"provider": "tmdb", "kind": "tv", "source_id": "900001"},
+            "aired", [{"key": "S01E01"}, {"key": "S01E02"}], {},
+        )["id"]
+        space = {"code": "NO_SPACE", "transfer_id": "a"}
+        conflict = {"code": "TARGET_CONFLICT", "key": "S01E01"}
+        old = {}
+
+        def report(*issues):
+            nonlocal old
+            current = {"issues": list(issues), "progress": {}}
+            with lib.store.tx() as run:
+                run("UPDATE collections SET report=? WHERE id=?", (json.dumps(current), cid))
+                log_changes(lib.log, run, cid, old, current)
+            old = current
+
+        report(space)
+        report(space, conflict)
+        report(space)
+        page = api.get("/api/activity?category=attention").json()
+        assert page["attention_count"] == 1 and page["items"][0]["detail"] == "磁盘空间不足"
+        history = documented_get(api, "/api/activity", rs.ActivityPage)["items"]
+        assert any("入库目标已有其他文件" in row["detail"] and not row["attention"] for row in history)
+        report(conflict)
+        report({**conflict, "key": "S01E02"})
+        assert "S01E02" in api.get("/api/activity").json()["items"][0]["detail"]
+        report()
+        assert api.get("/api/activity").json()["attention_count"] == 0
 
 
 def test_activity_filters_before_paging_and_keeps_key_history(tmp_path):

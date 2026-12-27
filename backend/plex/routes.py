@@ -10,6 +10,7 @@ import time
 
 from fastapi import APIRouter, HTTPException, Request
 
+from ..background import track_writer
 from ..schemas import responses as rs
 from ..schemas.base import returns
 from . import sync
@@ -65,8 +66,10 @@ def webhook_allowed(root, candidate: str) -> bool:
     return bool(secret) and hmac.compare_digest(secret.encode(), candidate.encode())
 
 
-def _spawn(target, *args):
-    threading.Thread(target=target, args=args, daemon=True, name="plex-webhook").start()
+def _spawn(target, root, *args):
+    thread = threading.Thread(target=target, args=(root, *args), daemon=True, name="plex-webhook")
+    thread.start()
+    track_writer(root, thread)
 
 
 def handle_event(root, config, event: str, rating_key: str, activity=None):

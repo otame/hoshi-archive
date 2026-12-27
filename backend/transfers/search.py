@@ -6,6 +6,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
+from ..background import track_writer
 from ..bd_structure import seasons_in
 from ..catalog import metadata
 from ..catalog.common import CatalogError
@@ -514,7 +515,7 @@ def start(root, config, collection, body):
         if config.get("mode") == "demo":
             _fetch(*args)
         else:
-            _pool.submit(_fetch, *args)
+            track_writer(root, _pool.submit(_fetch, *args))
     return get(root, config, ident, collection)
 
 
@@ -870,7 +871,7 @@ def more(root, config, ident, source, collection):
         if config.get("mode") == "demo":
             _fetch(*args)
         else:
-            _pool.submit(_fetch, *args, previous_u2=previous_u2)
+            track_writer(root, _pool.submit(_fetch, *args, previous_u2=previous_u2))
     return get(root, config, ident, collection)
 
 

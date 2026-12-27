@@ -17,9 +17,15 @@ pytestmark = pytest.mark.integration
 
 
 def test_login_session_persists_and_logout_revokes(tmp_path, monkeypatch):
-    secret = "browser-regression-secret"
-    monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", secret)
+    # 上限内最长的初始密码，网页登录和命令行认证都应接受。
+    secret = "browser-regression-secret".ljust(1024, "a")
     body = {"username": "admin", "password": secret}
+    # 多一个字节时，即使输入值和环境配置完全相同也不能登录。
+    monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", secret + "x")
+    with TestClient(create_app(tmp_path, start_worker=False)) as client:
+        oversized = client.post("/api/auth/login", json={**body, "password": secret + "x"})
+        assert oversized.status_code == 401 and not oversized.cookies
+    monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", secret)
     with TestClient(create_app(tmp_path, start_worker=False)) as client:
         status = client.get("/api/auth/session")
         assert status.json() == {"authenticated": False, "required": True}
@@ -39,14 +45,14 @@ def test_login_session_persists_and_logout_revokes(tmp_path, monkeypatch):
             and not bad.cookies
             and "www-authenticate" not in bad.headers
         )
-        signed = client.post("/api/auth/login", json=body)
+        signed = client.post("/api/auth/login", json=body, headers={"Origin": "http://localhost:80"})
         cookie = signed.cookies[auth.COOKIE]
         assert signed.json() == {"authenticated": True, "required": True}
         assert all(
             s in signed.headers["set-cookie"].lower()
             for s in ("httponly", "samesite=strict", "path=/")
         )
-        assert cookie not in signed.text and secret not in signed.text
+        assert cookie not in signed.text and "browser-regression-secret" not in signed.text
         assert client.get("/api/settings").status_code == 200
         assert client.get("/api/auth/session").json()["authenticated"]
         with client.app.state.library.store.tx() as run:
@@ -93,6 +99,7 @@ def test_session_expiry_password_rotation_and_cross_origin(tmp_path, monkeypatch
     ) as client:
         for bad_headers in (
             {"Origin": "https://other.invalid"},
+            {"Origin": "http://testserver:80"},
             {"Origin": "http://testserver"},
             {"Sec-Fetch-Site": "cross-site"},
         ):
@@ -103,7 +110,7 @@ def test_session_expiry_password_rotation_and_cross_origin(tmp_path, monkeypatch
                 == 403
             )
         signed = client.post(
-            "/api/auth/login", json=body, headers={"Origin": "https://testserver"}
+            "/api/auth/login", json=body, headers={"Origin": "https://testserver:443"}
         )
         assert (
             signed.status_code == 200
@@ -118,9 +125,14 @@ def test_session_expiry_password_rotation_and_cross_origin(tmp_path, monkeypatch
         assert client.get("/api/settings").status_code == 200
         with client.app.state.library.store.tx() as run:
             run("UPDATE browser_sessions SET expires=?", (time.time() - 1,))
-        assert not client.get("/api/auth/session").json()["authenticated"]
+        # 数据库变更记号暂时不可读时也要查库，不能沿用过期前的登录状态。
+        with monkeypatch.context() as patch:
+            patch.setattr(auth, "change_stamp", lambda _: None)
+            assert not client.get("/api/auth/session").json()["authenticated"]
         assert client.get("/api/settings").status_code == 401
-        cookie = client.post("/api/auth/login", json=body).cookies[auth.COOKIE]
+        cookie = client.post(
+            "/api/auth/login", json=body, headers={"Origin": "https://testserver"}
+        ).cookies[auth.COOKIE]
     monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", "after-rotation")
     with TestClient(create_app(tmp_path, start_worker=False)) as client:
         client.cookies.set(auth.COOKIE, cookie)
@@ -271,6 +283,9 @@ def test_account_password_rotation_revokes_sessions_and_persists(tmp_path, monke
         client.cookies.clear()
         second = client.post("/api/auth/login", json=login).cookies[auth.COOKIE]
         assert first != second
+        device = client.cookies.get(auth.DEVICE_COOKIE, path="/api/auth")
+        sessions = auth.AdminSessions(client.app.state.library.store, original)
+        old_key = sessions.device_key(device, sessions.credential())
         for patch, status in (
             ({"current_password": "wrong"}, 400),
             ({"new_password": "short"}, 422),
@@ -300,7 +315,26 @@ def test_account_password_rotation_revokes_sessions_and_persists(tmp_path, monke
         )
         third = changed.cookies[auth.COOKIE]
         assert third not in {first, second}
+        new_key = sessions.device_key(device, sessions.credential())
+        assert old_key and new_key and old_key != new_key
         assert original not in changed.text and replacement not in changed.text
+
+        # 改密后两个浏览器同时刷新登录状态，只有收到新 Cookie 的浏览器仍可访问。
+        both = threading.Barrier(2, timeout=5)
+        read = sessions.store.one
+
+        def concurrent_read(sql, *args):
+            if "admin_password" in sql:
+                both.wait()
+            return read(sql, *args)
+
+        def authenticated(cookie):
+            headers = {"Cookie": f"{auth.COOKIE}={cookie}"}
+            return client.get("/api/auth/session", headers=headers).json()["authenticated"]
+
+        with monkeypatch.context() as patch, ThreadPoolExecutor(2) as pool:
+            patch.setattr(sessions.store, "one", concurrent_read)
+            assert list(pool.map(authenticated, (first, third))) == [False, True]
         assert client.get("/api/auth/session").json()["authenticated"]
         with client.app.state.library.store.tx() as run:
             assert run("SELECT count(*) FROM browser_sessions").scalar_one() == 1

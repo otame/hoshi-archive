@@ -182,18 +182,15 @@ def test_enhanced_group_and_encode_signature_classification():
     for sample, expected in cases:
         assert ledger.classify_source_text(sample) == expected, sample
 
-
-def test_known_media_roots_uses_tracking_root():
-    roots = known_media_roots(
-        {
-            "download_root": "/dl",
-            "tv_root": "/tv",
-            "movie_root": "/movies",
-            "tracking_root": "/bangumi",
-            "tracking_tv_root": "/wrong",
-        }
-    )
-    assert roots == ["/dl", "/tv", "/movies", "/bangumi"]
+    # Strip the tracking root before using folder names to identify releases.
+    roots = known_media_roots({
+        "download_root": "/dl", "tv_root": "/tv", "movie_root": "/movies",
+        "tracking_root": "/shows/WEB-DL", "tracking_tv_root": "/wrong",
+    })
+    assert roots == ["/dl", "/tv", "/movies", "/shows/WEB-DL"]
+    path = "/shows/WEB-DL/01.mkv"
+    assert ledger.classify_source_text(path) == "web"
+    assert ledger.classify_source_text(path, roots=roots) == "unknown"
 
 
 @pytest.mark.integration
@@ -1423,7 +1420,9 @@ def test_remote_plex_tracking_root_and_media_codecs_v1_migration_and_idempotency
         cols = {r[1] for r in conn.execute("PRAGMA table_info(library)").fetchall()}
         assert {"sections", "schema_version", "config_hash"} <= cols
         assert conn.execute("SELECT server FROM library").fetchone()[0] == "srv1"
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert "item_revision" in {row[1] for row in conn.execute("PRAGMA table_info(watch)")}
+        assert "ix_watch_parent" in {row[1] for row in conn.execute("PRAGMA index_list(watch)")}
 
     # 2. P2-2 (stacked CD1+CD2 in 1 Media) & P2-4 (codec/subtitle accuracy) & P2-8 (infinite bitrate)
     stacked = {

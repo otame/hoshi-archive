@@ -1,7 +1,7 @@
 """RSS 请求限制、来源校验、解析与隐私保护。"""
 
 import base64
-from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi import HTTPException
@@ -390,27 +390,7 @@ def test_nyaa_feed_detail_is_the_view_page_not_the_comment_count():
     assert item["detail_url"] == "https://nyaa.si/view/2191036"
 
 
-def test_keyword_feed_urls_encode_site_specific_queries_and_route_to_their_proxy():
-    from urllib.parse import parse_qs, urlsplit
-    anibt = feeds.keyword_feed_url("anibt", "冰之城墙 1080p")
-    garden = feeds.keyword_feed_url("animegarden", "冰之城墙")
-    assert anibt.startswith("https://anibt.net/rss/magnets.xml?q=")
-    assert garden.startswith("https://api.animes.garden/feed.xml?search=")
-    assert "%E5%86%B0" in anibt and "%E5%86%B0" in garden
-    assert {"anibt", "animegarden"} <= feeds.FEED_TYPES
-    assert PROXY_HOSTS["anibt.net"] == "anibt"
-    assert PROXY_HOSTS["api.animes.garden"] == "animegarden"
-    assert {"anibt", "animegarden", "mikan"} <= set(defaults(Path("."), "demo")["proxy_services"])
-
-
-    url = feeds.keyword_feed_url("dmhy", "物理魔法使-马修-")
-    assert parse_qs(urlsplit(url).query) == {"keyword": ["物理魔法使-马修"]}
-    # Only dmhy rejects it; other sources get the keyword unchanged.
-    garden = feeds.keyword_feed_url("animegarden", "物理魔法使-马修-")
-    assert parse_qs(urlsplit(garden).query)["search"] == ["物理魔法使-马修-"]
-
-
-def test_normalize_feeds_accepts_new_sources_and_keeps_legacy_ones(tmp_path):
+def test_normalized_keyword_feeds_encode_queries_and_use_each_sites_proxy(tmp_path):
     cfg = defaults(tmp_path, "demo")
     out = _normalize_feeds(
         [
@@ -426,6 +406,23 @@ def test_normalize_feeds_accepts_new_sources_and_keeps_legacy_ones(tmp_path):
         ("animegarden", "冰之城墙"),
         ("dmhy", "冰之城墙"),
     ]
+    anibt, garden, dmhy = (feeds.keyword_feed_url(f["type"], f["keyword"]) for f in out)
+    assert parse_qs(urlsplit(anibt).query) == {"q": ["冰之城墙 LoliHouse"]}
+    assert parse_qs(urlsplit(dmhy).query) == {"keyword": ["冰之城墙"]}
+    assert anibt.startswith("https://anibt.net/rss/magnets.xml?q=")
+    assert garden.startswith("https://api.animes.garden/feed.xml?search=")
+    assert "%E5%86%B0" in anibt and "%E5%86%B0" in garden
+    assert {"anibt", "animegarden"} <= feeds.FEED_TYPES
+    assert PROXY_HOSTS["anibt.net"] == "anibt"
+    assert PROXY_HOSTS["api.animes.garden"] == "animegarden"
+    assert {"anibt", "animegarden", "mikan"} <= set(cfg["proxy_services"])
+
+    url = feeds.keyword_feed_url("dmhy", "物理魔法使-马修-")
+    assert parse_qs(urlsplit(url).query) == {"keyword": ["物理魔法使-马修"]}
+    # Only dmhy rejects it; other sources get the keyword unchanged.
+    garden = feeds.keyword_feed_url("animegarden", "物理魔法使-马修-")
+    assert parse_qs(urlsplit(garden).query)["search"] == ["物理魔法使-马修-"]
+
     with pytest.raises(HTTPException) as empty:
         _normalize_feeds([{"type": "anibt", "keyword": "  "}], cfg, mode="demo")
     assert empty.value.status_code == 422

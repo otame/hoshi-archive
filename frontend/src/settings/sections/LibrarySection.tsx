@@ -127,7 +127,8 @@ export function LibrarySection({ form }: { form: Form }) {
             <li>U2 默认持续保种。可在<Jump to="download" panel="u2">下载与字幕</Jump>设置新任务的保种方式。</li>
             <li>包内的扫图、OST 和说明文件会一起删除。</li>
             <li>字体先收集到字体目录，相同的字体只存一份。</li>
-            <li>有无法识别用途的文件时，整包保留不删。</li>
+            <li>用途不明的文件和含有未入库内容的压缩包单独保留在下载目录。</li>
+            <li>校验失败，或影音、字幕、字体尚未核验入库时，整包保留。可在片单页预览后手动清理。</li>
           </ul>
         </div>
       </Card>

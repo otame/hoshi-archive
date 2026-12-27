@@ -138,7 +138,8 @@ function warmNav(route: string) {
   const path = navData[route];
   if (!path || Date.now() - (navWarmed.get(path) || 0) < 8000) return;
   navWarmed.set(path, Date.now());
-  prefetch(path);
+  // 刚取完就点进去时复用这份结果，进入后照常按各页自己的节奏轮询。
+  prefetch(path, 1500);
 }
 
 const themes: { value: Theme; label: string; icon: IconName }[] = [

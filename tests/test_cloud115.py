@@ -397,6 +397,31 @@ def test_direct_recheck_never_reopens_an_installed_video(setup):
     assert dest.read_bytes() == VIDEO
 
 
+def test_direct_manual_cleanup_retries_only_the_remaining_files(setup, monkeypatch):
+    from backend.media import manual_cleanup
+
+    lib, c, *_ = setup
+    tid, path = _ready_direct(lib, c)
+    ids = [c["id"]]
+    preview = manual_cleanup.preview(lib, ids)
+    assert preview["files"] == 2
+    unlink = manual_cleanup._unlink_recorded
+
+    def interrupt(base, item, sig):
+        unlink(base, item, sig)
+        raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(manual_cleanup, "_unlink_recorded", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            manual_cleanup.run(lib, ids, preview["token"])
+    retry = manual_cleanup.preview(lib, ids)
+    assert retry["files"] == 1
+    assert manual_cleanup.run(lib, ids, retry["token"])["files"] == 1
+    assert not path.parent.exists()
+    assert service.list_transfers(lib.folder, lib.config(), c["id"])[0]["status"] == "retired"
+
+
 def test_direct_resume_verify_publish_and_cleanup_without_qb(setup, tmp_path, monkeypatch):
     lib, c, task, _ = setup
     tid = direct(lib, c)
@@ -602,15 +627,23 @@ def test_ambiguous_add_never_resubmits_or_sends_tracker(setup, monkeypatch):
     assert cloud_jobs.job_for(lib.folder, tid) is None
 
 
-def test_bad_hash_never_reaches_media(setup, monkeypatch):
-    lib, c, _, _ = setup
+def test_bad_hash_blocks_media_and_retry_reuses_the_completed_task(setup, monkeypatch):
+    lib, c, _, calls = setup
     tid = direct(lib, c)
-    step(lib, tid)
+    assert step(lib, tid)["phase"] == "review"
     poll(lib, c)
-    monkeypatch.setattr(openlist, "stream", lambda url, offset, size, **kw: [b"x" * size])
+    with monkeypatch.context() as corrupt:
+        corrupt.setattr(openlist, "stream", lambda url, offset, size, **kw: [b"x" * size])
+        assert step(lib, tid)["phase"] == "failed"
+    blocked = poll(lib, c)
+    assert blocked["issues"][0]["code"] == "CLOUD115"
+    assert not blocked["assets"] and not poll(lib, c)["assets"]
+    cloud_jobs.action(lib, c["id"], tid, "retry")
+    assert step(lib, tid)["phase"] == "review"
+    assert len([url for url, _ in calls if url.endswith("add_offline_download")]) == 1
+    openlist.disconnect(lib.folder)
+    poll(lib, c)
     assert step(lib, tid)["phase"] == "failed"
-    assert poll(lib, c)["issues"][0]["code"] == "CLOUD115"
-    assert not poll(lib, c)["assets"]
 
 
 @pytest.mark.parametrize("valid", [True, False])
@@ -1314,19 +1347,6 @@ def test_directory_pagination_and_missing_integrity(monkeypatch):
             client.manifest("/115/x", {})
 
 
-def test_retry_reuses_completed_task_and_does_not_resubmit(setup):
-    lib, c, task, calls = setup
-    tid = direct(lib, c)
-    assert step(lib, tid)["phase"] == "review"
-    cloud_jobs.update(lib.folder, tid, phase="failed")
-    cloud_jobs.action(lib, c["id"], tid, "retry")
-    assert step(lib, tid)["phase"] == "review"
-    assert len([u for u, _ in calls if u.endswith("add_offline_download")]) == 1
-    openlist.disconnect(lib.folder)
-    poll(lib, c)
-    assert step(lib, tid)["phase"] == "failed"
-
-
 def test_http_openlist_subpath_and_proxy_only_authenticate_api():
     requests = []
     item = {"name": "Show/01.mkv", "size": 5, "sha1": HASH}
@@ -1370,3 +1390,49 @@ def test_http_openlist_subpath_and_proxy_only_authenticate_api():
     assert download[0] == "/ol/p/movie?sign=temporary" and download[1]["Range"] == "bytes=2-"
     assert download[1]["User-Agent"] == api[1]["User-Agent"]
     assert "Authorization" not in download[1]
+
+
+def test_remove_direct_download_waits_for_cancellation_and_preserves_shared_tasks(setup):
+    lib, c, task, calls = setup
+    task.update(state=1, progress=42)
+    tid = direct(lib, c)
+    job = step(lib, tid)
+    other = lib.create(
+        {**c["work"], "source_id": "6"}, c["order"], c["targets"], c["policy"]
+    )
+    service.share(lib.folder, "live", c["id"], tid, other["id"])
+    assert not controls.removal_preview(lib, other["id"], tid)["cloud_removed"]
+    controls.remove(lib, other["id"], tid)
+    assert task["state"] == 1 and cloud_jobs.job_for(lib.folder, tid)
+    assert controls.removal_preview(lib, c["id"], tid)["cloud_removed"]
+    result = controls.remove_many(lib, c["id"], [tid])
+    assert not result["removed"] and result["skipped"][0]["code"] == "DELETE_PENDING"
+    assert task["state"] == 3 and cloud_jobs.job_for(lib.folder, tid)
+    task["state"] = 4
+    controls.remove(lib, c["id"], tid)
+    assert not cloud_jobs.job_for(lib.folder, tid)
+    assert [kw["params"] for url, kw in calls if url.endswith("/cancel")] == [
+        {"tid": job["remote_id"]}
+    ]
+
+
+def test_remove_cloud_download_refuses_changed_connection(setup):
+    lib, c, task, calls = setup
+    task.update(state=1)
+    tid = direct(lib, c)
+    step(lib, tid)
+    openlist._save(lib.folder, {**CONFIG, "id": "another-account"})
+    with pytest.raises(TransferError, match="连接已变更"):
+        controls.remove(lib, c["id"], tid)
+    assert task["state"] == 1 and cloud_jobs.job_for(lib.folder, tid)
+    assert not controls.removal_preview(lib, c["id"], tid)["can_remove"]
+    assert not any(url.endswith("/cancel") for url, _ in calls)
+
+
+def test_direct_removal_lists_the_actual_returned_files(setup):
+    lib, c, *_ = setup
+    tid, path = _ready_direct(lib, c)
+    preview = controls.removal_preview(lib, c["id"], tid)
+    assert sorted(preview["local_kept"]) == sorted(f"本地已回传文件留在原处：{name}" for name in FILES)
+    controls.remove(lib, c["id"], tid)
+    assert path.read_bytes() == VIDEO

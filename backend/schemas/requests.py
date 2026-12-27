@@ -514,6 +514,9 @@ class WebPick(Shape):
 
 class WebDownload(JsonBody):
     picks: SkipValidation[list[WebPick]] = Field(default_factory=list, description="一部电影、一个整季包或多个单集")
+    files: SkipValidation[dict[str, str] | None] = Field(
+        None, description="仅限电影。核对清单后选择正片编码，值为 movie 或空字符串（不入库）"
+    )
     episode_offset: SkipValidation[int] = 0
     downloader: SkipValidation[Literal["qb", "115"]] = "qb"
     subtitle_assumption: SkipValidation[WebSubtitles] = "hardsub_zh_hans"

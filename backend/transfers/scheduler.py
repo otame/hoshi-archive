@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from threading import Event, Lock
 
-from ..background import BackgroundService
+from ..background import BackgroundService, track_writer
 from . import cloud_jobs, controls, service
 from .client import fetch_torrents
 from .commands import command, protect_links
@@ -199,6 +199,7 @@ class Commands(_Worker):
                         self.record_error(code)
                 elif tid not in self.starting and len(self.starting) < self.release_parallelism:
                     future = self.release_pool.submit(self._release, tid, cfg, row["remote_hash"])
+                    track_writer(self.root, future)
                     self.starting[tid] = future
                     future.add_done_callback(lambda _: self.wake_event.set())
             if not pending:
@@ -456,6 +457,7 @@ class Review(_Worker):
                         self.record_error(code)
                 elif tid not in self.running:
                     future = self.pool.submit(review, self, tid)
+                    track_writer(self.root, future)
                     self.running[tid] = future
                     future.add_done_callback(lambda _: self.wake_event.set())
                     if len(self.running) >= self.parallelism:

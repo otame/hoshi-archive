@@ -89,6 +89,7 @@ test("有新版本时在导航提示，忙碌时先问，更新分阶段推进�
   await release.getByRole("button", { name: "立即更新" }).click();
   const choice = release.getByRole("group", { name: "有任务正在处理" });
   await expect(choice).toContainText("入库整理 2 项");
+  await expect(choice.getByRole("button", { name: "等 15 秒，超时取消更新" })).toBeVisible();
   await choice.getByRole("button", { name: "等手头的做完再更新" }).click();
   expect(server.installs).toEqual([
     { version: "9.1.0", backup: false, when: null },

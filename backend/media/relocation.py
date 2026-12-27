@@ -122,8 +122,8 @@ def _season(collection):
 
 
 def _show_folder(db, cid, old_root):
-    """The work folder this collection's episodes are in, or None when it has none there."""
-    names = set()
+    """The work folder and the episodes that must be visible in a complete scan."""
+    names, expected = set(), set()
     for row in db.execute(
         "SELECT dest FROM published WHERE collection=? "
         "UNION SELECT dest FROM episode_versions WHERE collection=? AND state='installed'",
@@ -137,9 +137,10 @@ def _show_folder(db, cid, old_root):
             _conflict(f"片单的文件指向媒体库之外：{row['dest']}")
         if len(parts) >= 3:
             names.add(parts[0])
+            expected.add(Path(row["dest"]))
     if len(names) > 1:
         _conflict("片单的文件分散在多个作品目录里")
-    return old_root / names.pop() if names else None
+    return (old_root / names.pop() if names else None), expected
 
 
 def _shared(db, cid, folder):
@@ -152,8 +153,11 @@ def _shared(db, cid, folder):
 
 def _files(scope):
     """Every file under `scope` except folder junk; symbolic links are refused."""
+    def failed(exc):
+        raise exc
+
     found = []
-    for base, dirs, names in os.walk(scope, followlinks=False):
+    for base, dirs, names in os.walk(scope, followlinks=False, onerror=failed):
         base = Path(base)
         for name in list(dirs):
             if (base / name).is_symlink():
@@ -222,7 +226,7 @@ def plan(data_dir, config, collection, new_root, *, siblings=False, demo=False):
     # On an unmounted share every file looks gone; that must not read as "nothing to move".
     ensure_root(data_dir, old_root, demo=demo, register=False)
     with database(data_dir) as db:
-        show = _show_folder(db, cid, old_root)
+        show, expected = _show_folder(db, cid, old_root)
         if show is None:
             return empty
         season_folder = show / f"S{season:02d}"
@@ -230,7 +234,9 @@ def plan(data_dir, config, collection, new_root, *, siblings=False, demo=False):
         if _shared(db, cid, scope):
             _conflict("这一季的目录里还有其他片单的文件")
         _check_idle(db, cid, scope)
-        files = _files(scope) if scope.is_dir() else []
+        files = _files(scope)
+        if missing := expected.difference(files):
+            _busy(f"尚未读到已入库的剧集，等待重新扫描：{min(missing)}")
         registered = {}
         for path in files:
             row = db.execute(
@@ -306,22 +312,28 @@ def _same_shape(current, signature):
     return current[2] == signature[2] and abs(current[3] - signature[3]) <= _MTIME_SLACK_NS
 
 
-def _settle(config, root, old, new, signature):
+def _settle(config, root, old, new, signature, twin=None):
     """Finish one journalled file: (stamp of the new file, whether it was copied)."""
     copied = False
-    if old.exists() and not new.exists():
+    if old.is_symlink() or new.is_symlink():
+        _conflict(f"移动路径中有符号链接：{old} → {new}")
+    if old.exists() and not new.exists() and not twin:
         if not same_stamp(stamp(old), signature):
             _conflict(f"文件在移动前被改动过：{old}")
         copied = _place(config, root, old, new)
-    if old.exists():
-        if not copied and not (new.is_file() and (old.samefile(new) or same_content(old, new))):
-            _conflict(f"新位置已有不同的文件：{new}")
-        old.unlink()
     if not new.is_file() or new.is_symlink():
         _conflict(f"文件不见了：{old}")
     current = stamp(new)
-    if not _same_shape(current, list(signature)):
+    if not (same_stamp(current, twin) if twin else _same_shape(current, signature)):
         _conflict(f"新位置的文件与移动前不同：{new}")
+    if old.exists():
+        if old.is_symlink() or not same_stamp(stamp(old), signature):
+            _conflict(f"源文件在移动时被改动过：{old}")
+        if not copied and not (old.samefile(new) or same_content(old, new, staged=True)):
+            _conflict(f"新位置已有不同的文件：{new}")
+        if _path_key(old) == _path_key(new) and old.samefile(new):
+            _conflict(f"新旧路径可能指向同一文件：{old}")
+        old.unlink()
     return current, copied
 
 
@@ -418,7 +430,12 @@ def _run(data_dir, config, cid, moves, new_root):
             row = db.execute(f"SELECT done FROM {JOURNAL} WHERE old=?", (str(old),)).fetchone()
         if row and row["done"]:
             continue
-        current, was_copied = _settle(config, new_root, old, new, signature)
+        # Legacy and newly created destinations use the original stamp. An
+        # identical pre-existing movie has its own inode and timestamp.
+        twin = None
+        if isinstance(signature, dict):
+            signature, twin = signature["original"], signature["twin"]
+        current, was_copied = _settle(config, new_root, old, new, signature, twin)
         copied += was_copied
         with database(data_dir) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -669,9 +686,16 @@ def _move_film(data_dir, config, collection, scope, names, *, demo=False):
             ).fetchone()
             if written:
                 _verify_registered(old, written)
-            if new.exists() and not same_content(old, new):
-                _conflict(f"要用的名字已经是另一个文件：{new}")
-            moves.append((old, new, stamp(old)))
+            signature = stamp(old)
+            if new.is_symlink() or old.is_symlink():
+                _conflict(f"移动路径中有符号链接：{old} → {new}")
+            if new.exists():
+                twin = stamp(new)
+                if (_path_key(old) == _path_key(new) and old.samefile(new)
+                        or not same_content(old, new, staged=True)):
+                    _conflict(f"要用的名字已经是另一个文件：{new}")
+                signature = {"original": signature, "twin": twin}
+            moves.append((old, new, signature))
         db.execute("BEGIN IMMEDIATE")
         _journal(db)
         db.executemany(

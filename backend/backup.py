@@ -52,17 +52,18 @@ live 文件夹（见 backend/app.py 的 create_app），备份到 <目标文件�
 
 import argparse
 import hashlib
-import json
 import os
 import re
 import shutil
 import sqlite3
 import sys
+import tempfile
+from contextlib import ExitStack, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
 from . import __version__, db
-from .selfupdate.layout import active_version
+from .selfupdate.layout import active_version, discard_entry, json_text
 
 # 与 backend/app.py 中 FastAPI(version=...) 一致（测试会核对）。
 APP_VERSION = __version__
@@ -192,15 +193,26 @@ def _check_target(state, dest):
         raise BackupError(f"目标文件夹不是空的：{dest}")
 
 
-def _discard(dest, created):
-    if created:
-        shutil.rmtree(dest, ignore_errors=True)
-        return
-    for entry in dest.iterdir():
-        if entry.is_dir() and not entry.is_symlink():
-            shutil.rmtree(entry, ignore_errors=True)
-        else:
-            entry.unlink(missing_ok=True)
+def _publish(staging, dest, manifest):
+    if any(item != staging for item in dest.iterdir()):
+        raise BackupError(f"目标文件夹不是空的：{dest}")
+    with ExitStack() as rollback:
+        for folder in staging.iterdir():
+            target = dest / folder.name
+            files = [(item.relative_to(staging), item.lstat()) for item in folder.rglob("*")]
+            before = folder.lstat()
+            folder.rename(target)
+            rollback.callback(discard_entry, target, before)
+            for path, identity in sorted(files):
+                rollback.callback(discard_entry, dest / path, identity)
+        path = dest / MANIFEST
+        with path.open("x", encoding="utf-8", newline="\n") as handle:
+            try:
+                handle.write(json_text(manifest))
+                handle.flush()
+            finally:
+                rollback.callback(discard_entry, path, os.fstat(handle.fileno()))
+        rollback.pop_all()
 
 
 def drop_root(state):
@@ -261,79 +273,87 @@ def backup(state, dest, *, log=print):
     if not any(found for _, found in plan):
         raise BackupError(f"没有找到数据库：{state}")
     _check_target(state, dest)
+    dest = dest.absolute()
     created = not dest.exists()
-    dest.mkdir(mode=0o700, parents=True, exist_ok=True)
+    dest.mkdir(mode=0o700, parents=True, exist_ok=not created)
     try:
-        entries, skipped = [], {}
-        for folder, found in plan:
-            for source in found:
-                rel = source.relative_to(state)
-                target = dest / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                integrity, version = copy_database(source, target)
-                size = target.stat().st_size
-                entries.append(
-                    {
-                        "path": rel.as_posix(),
-                        "source": str(source.resolve()),
-                        "type": "sqlite",
-                        "size": size,
-                        "sha256": _sha256(target),
-                        "integrity": integrity,
-                        "schema": version,
-                    }
-                )
-                log(
-                    f"已备份 {rel.as_posix()}（{_human(size)}，"
-                    + ("完整性检查通过）" if integrity == "ok" else "完整性检查未通过）")
-                )
-            copied, vanished = [], []
-            for source in list(_extra_files(folder)):
-                rel = source.relative_to(state)
-                target = dest / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    shutil.copy2(source, target)
-                except FileNotFoundError:
-                    if source.exists():
-                        raise
-                    # 列出之后被应用删掉了（例如清理文件池），不再需要备份。
-                    target.unlink(missing_ok=True)
-                    vanished.append(source.relative_to(folder).as_posix())
-                    log(f"已跳过 {rel.as_posix()}：复制前已被删除")
-                    continue
-                copied.append(source)
-                entries.append(
-                    {
-                        "path": rel.as_posix(),
-                        "source": str(source.resolve()),
-                        "type": "file",
-                        "size": target.stat().st_size,
-                        "sha256": _sha256(target),
-                    }
-                )
-            if copied:
-                log(f"已复制 {folder.name} 中的 {len(copied)} 个其他文件")
-            skipped[folder.name] = list(
-                dict.fromkeys([*_skipped(folder, [*found, *copied]), *vanished])
-            )
-        manifest = {
-            "format": 1,
-            # 应用内更新过时，数据由槽位里的版本使用，不一定是执行这条命令的版本。
-            "app_version": active_version(state, APP_VERSION),
-            "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "state_dir": str(state.resolve()),
-            "modes": [folder.name for folder, _ in plan],
-            "files": entries,
-            "skipped": skipped,
-        }
-        (dest / MANIFEST).write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
+        # 在目标下暂存，兼容只能写入该挂载点、不能写其父目录的备份账户。
+        with tempfile.TemporaryDirectory(dir=dest, prefix=".hoshi-backup-") as folder:
+            staging = Path(folder)
+            manifest = _snapshot(state, plan, staging, log)
+            _publish(staging, dest, manifest)
+            return manifest
     except BaseException:
-        _discard(dest, created)
+        if created:
+            with suppress(OSError):
+                dest.rmdir()
         raise
-    return manifest
+
+
+def _snapshot(state, plan, dest, log):
+    entries, skipped = [], {}
+    for folder, found in plan:
+        for source in found:
+            rel = source.relative_to(state)
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            integrity, version = copy_database(source, target)
+            size = target.stat().st_size
+            entries.append(
+                {
+                    "path": rel.as_posix(),
+                    "source": str(source.resolve()),
+                    "type": "sqlite",
+                    "size": size,
+                    "sha256": _sha256(target),
+                    "integrity": integrity,
+                    "schema": version,
+                }
+            )
+            log(
+                f"已备份 {rel.as_posix()}（{_human(size)}，"
+                + ("完整性检查通过）" if integrity == "ok" else "完整性检查未通过）")
+            )
+        copied, vanished = [], []
+        for source in list(_extra_files(folder)):
+            rel = source.relative_to(state)
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                shutil.copy2(source, target)
+            except FileNotFoundError:
+                if source.exists():
+                    raise
+                # 列出之后被应用删掉了（例如清理文件池），不再需要备份。
+                target.unlink(missing_ok=True)
+                vanished.append(source.relative_to(folder).as_posix())
+                log(f"已跳过 {rel.as_posix()}：复制前已被删除")
+                continue
+            copied.append(source)
+            entries.append(
+                {
+                    "path": rel.as_posix(),
+                    "source": str(source.resolve()),
+                    "type": "file",
+                    "size": target.stat().st_size,
+                    "sha256": _sha256(target),
+                }
+            )
+        if copied:
+            log(f"已复制 {folder.name} 中的 {len(copied)} 个其他文件")
+        skipped[folder.name] = list(
+            dict.fromkeys([*_skipped(folder, [*found, *copied]), *vanished])
+        )
+    return {
+        "format": 1,
+        # 应用内更新过时，数据由槽位里的版本使用，不一定是执行这条命令的版本。
+        "app_version": active_version(state, APP_VERSION),
+        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "state_dir": str(state.resolve()),
+        "modes": [folder.name for folder, _ in plan],
+        "files": entries,
+        "skipped": skipped,
+    }
 
 
 def main(argv=None):

@@ -342,9 +342,14 @@ def _episode(collection, key, offset):
 
 def _choices(root, config, sid, owner, body):
     """只接受这次搜索的公开来源，忽略浏览器提供的标题、链接和版本号。"""
+    from . import service
+
     picks = body.get("picks")
     if not isinstance(picks, list) or not 1 <= len(picks) <= len(owner["targets"]):
         invalid("请选择一个发行包或要下载的单集")
+    if body.get("files") and owner["work"]["kind"] != "movie":
+        invalid("只有 WEB 电影可以指定正片编码")
+    files = service.movie_files(owner, body)
     with db(root, config["mode"]) as conn:
         rows = conn.execute(
             "SELECT items FROM results WHERE search_id=? ORDER BY source", (sid,)
@@ -393,6 +398,11 @@ def _choices(root, config, sid, owner, body):
             chosen.add(key)
             payload["revision"] = match["revision"]
         payload["idempotency_key"] = f"web:{release}:{origin}:{key or 'pack'}:{downloader}"
+        if files:
+            payload["files"] = files
+            payload["idempotency_key"] = "web-movie:" + digest(
+                dumps([release, origin, downloader, sorted(files.items())])
+            )
         yield payload, (item, source)
 
 

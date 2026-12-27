@@ -105,6 +105,10 @@ class Launcher:
     def select(self):
         """处理待切换和没做完的回滚，返回要运行的槽位文件夹；None 表示底座。"""
         state = self.layout.state()
+        if "rollback" in (state.get("trial") or {}):
+            # 上次可能刚把原库移开。即使底座更新了，也要先把活动目录恢复完整。
+            self.rollback(state["trial"]["rollback"]["reason"])
+            state = self.layout.state()
         pending = state.pop("pending", None)
         if pending:
             state["trial"] = {**pending, "attempts": 0}
@@ -116,7 +120,7 @@ class Launcher:
             self.layout.save(state)
             trial = None
         if trial:
-            if "rollback" in trial or trial["attempts"] >= MAX_ATTEMPTS:
+            if trial["attempts"] >= MAX_ATTEMPTS:
                 self.rollback("新版本多次启动都没有通过健康检查")
             else:
                 self.layout.point("previous", trial["from"])
@@ -208,6 +212,8 @@ class Launcher:
                     # 数据文件夹不能缺着：旧版本会当成全新安装，建出一套空的数据库。
                     os.rename(failed, live)
                 extra["restore_error"] = str(exc)
+        if not (self.layout.state_dir / trial["mode"]).is_dir():
+            raise RuntimeError("回滚尚未恢复数据目录，请检查升级前的备份")
         self.layout.point("current", trial["from"])
         self.layout.point("previous", BASE)
         with suppress(OSError):
@@ -267,6 +273,10 @@ class Launcher:
         env["HOSHI_LAUNCHER"] = str(LAUNCHER_PROTOCOL)
         env["HOSHI_BASE_VERSION"] = self.base_version
         env["HOSHI_BASE_DIR"] = str(self.base)
+        if watch:
+            env["HOSHI_TRIAL_VERSION"] = slot.name if slot else self.base_version
+        else:
+            env.pop("HOSHI_TRIAL_VERSION", None)
         self.tail.clear()
         self.child = subprocess.Popen(
             [sys.executable, "-m", "backend.server"],
@@ -365,6 +375,9 @@ class Launcher:
             try:
                 slot = self.select()
             except Exception as exc:  # 记录损坏或磁盘写满不能让应用从此起不来。
+                if "rollback" in (self.layout.state().get("trial") or {}):
+                    log(f"回滚未完成，停止启动以免创建空库：{exc!r}")
+                    return 1
                 log(f"处理更新记录时出错，沿用当前版本：{exc!r}")
                 slot = self._current()
             if self.stopping is not None:

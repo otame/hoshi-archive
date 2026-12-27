@@ -12,7 +12,7 @@ from pathlib import Path
 
 import requests
 
-from ..background import BackgroundService
+from ..background import BackgroundService, track_writer
 from ..media.core import MediaError
 from ..settings_ui import settings_path
 from . import acceleration, cloud_jobs, controls, openlist, service
@@ -156,6 +156,7 @@ class CloudWorker(BackgroundService):
                         continue
                     self._active_syncs.add(tid)
                     fut = self._sync_pool.submit(self._run_sync_async, full_job)
+                    track_writer(self.root, fut)
                     self._sync_futures.add(fut)
                     fut.add_done_callback(lambda f: self._sync_futures.discard(f))
                     active_syncs.add(tid)

@@ -419,6 +419,33 @@ test("后端指明出错字段时切到对应分区并聚焦，路径映射按�
   await dock(page).getByRole("button", { name: "撤销更改" }).click();
 });
 
+test("保存中把默认元数据源改回原值，回包后仍可保存最后一次选择", async ({ page }) => {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const saved: string[] = [];
+  await page.route("**/api/settings", async route => {
+    const response = await route.fetch({ method: "GET" });
+    const settings = await response.json();
+    if (route.request().method() === "PUT") {
+      saved.push(route.request().postDataJSON().default_provider);
+      await promise;
+    }
+    await route.fulfill({ json: { ...settings, default_provider: saved.at(-1) || "tmdb" } });
+  });
+  await page.goto("/#/settings");
+  const provider = page.locator("#setting-default_provider");
+  const save = dock(page).getByRole("button", { name: "保存设置" });
+  await provider.selectOption("tvdb");
+  await save.click();
+  await expect.poll(() => saved).toEqual(["tvdb"]);
+  await provider.selectOption("tmdb");
+  resolve();
+  await expect(save).toBeEnabled();
+  await expect(provider).toHaveValue("tmdb");
+  await save.click();
+  await expect(dock(page)).toHaveCount(0);
+  expect(saved).toEqual(["tvdb", "tmdb"]);
+});
+
 test("有未保存的更改时离开设置页要确认", async ({ page }) => {
   await page.goto("/#/settings");
   const field = page.getByLabel("TMDB API Key / Read Access Token", { exact: true });

@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .. import plex
+from ..background import track_writer
 from ..bd_structure import bonus_kind
 from ..catalog.metadata import get_episodes, get_work
 from . import inventory_reorg, matroska
@@ -351,9 +352,11 @@ class OtherScans:
                 if running >= MAX_SCANS:
                     raise MediaError("SCAN_BUSY", "正在扫描其他作品的附加目录，请等它读完或取消后再试")
                 scan = self._scans[unit_id] = _Scan()
-                threading.Thread(
+                thread = threading.Thread(
                     target=self._run, args=(unit_id, scan), name="other-scan", daemon=True
-                ).start()
+                )
+                thread.start()
+                track_writer(self.importer.library.folder, thread)
         if not scan.finished.wait(wait):
             return {
                 "state": "running", "stage": scan.stage, "done": scan.done, "total": scan.total,

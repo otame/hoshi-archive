@@ -101,7 +101,21 @@ test("选择 115 直下，任务列表里可单独加速公开任务或停止已
   await page.getByRole("button", { name: "选择发行包" }).first().click();
   const dock = page.getByRole("region", { name: "确认发行包" });
   await expect(dock.getByLabel("下载方式")).toHaveValue("qb");
+  await page.route("**/api/work-transfers/inspect", route => {
+    const partial = route.request().postDataJSON().downloader !== "115";
+    return route.fulfill({ json: {
+      keys: ["S01E01"], files: [], missing: [],
+      sizes: { total: 2048, download: partial ? 1024 : 2048, library: 1024,
+        partial, unused_videos: 1, unused_bytes: 1024 },
+    } });
+  });
+  await dock.getByRole("button", { name: "核对文件清单" }).click();
+  await expect(dock).toContainText("在 qB 里设为不下载");
   await dock.getByLabel("下载方式").selectOption("115");
+  await expect(dock).not.toContainText("在 qB 里设为不下载");
+  await dock.getByRole("button", { name: "核对文件清单" }).click();
+  await expect(dock).toContainText("会下载 2 KiB");
+  await expect(dock).toContainText("115 不能只取一部分文件");
   await dock.getByRole("button", { name: "确认下载" }).click();
   await expect(page).toHaveURL(new RegExp("collections/" + collection.id + "$"));
   await page.getByRole("button", { name: "片源与下载" }).click({ timeout: 8000 });
@@ -168,6 +182,12 @@ test("手动导入选 115 云下载直接提交，不弹确认框", async ({ pag
   await page.getByText("手动导入磁力或种子").click();
   await page.getByLabel("下载方式").selectOption("115");
   await page.getByLabel("磁力链接").fill(magnet);
+  await page.route("**/api/collections/*/transfers/inspect", route => route.fulfill({ json: {
+    keys: ["S01E01"], files: [], missing: [], message: "等待下载器取得文件清单",
+  } }));
+  const checked = page.waitForRequest("**/api/collections/*/transfers/inspect");
+  await page.getByRole("button", { name: "核对文件清单" }).click();
+  expect((await checked).postDataJSON()).toMatchObject({ magnet, downloader: "115", public_confirmed: true });
   await page.getByRole("button", { name: "提交磁力" }).click();
   await expect(page.getByText("下载任务已受理 · Show")).toBeVisible();
   expect(sent).toMatchObject({ magnet, downloader: "115", public_confirmed: true });

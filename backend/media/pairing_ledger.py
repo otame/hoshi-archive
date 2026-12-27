@@ -223,17 +223,35 @@ def rewrite(library, db, cid, moves):
     decisions = _follow(collection, videos, versions, subtitles, renamed)
     stamp_now = library.utcnow()
     changes = "、".join(f"{m.from_key}→{m.to_key}" for m in videos if m.from_key != m.to_key)
+    revision = library.store.one("SELECT media_revision FROM collections WHERE id=?", (cid,))
+    # The library and media ledger are separate SQLite databases. Keep the
+    # follow-up in the same transaction as the new paths and the undo record.
+    return {
+        "cid": cid, "revision": revision["media_revision"], "decisions": decisions,
+        "now": stamp_now,
+        "message": f"已改名 {len(moved)} 个库存文件" + (f"（视频 {changes}）" if changes else "（只调整字幕）"),
+    }
+
+
+def apply_decisions(library, follow):
+    """Apply a committed pairing once, preserving any intervening user edits."""
+    cid = follow["cid"]
     with library.store.tx() as run:
+        current = run(
+            "SELECT decisions,media_revision FROM collections WHERE id=?", (cid,)
+        ).first()
+        if not current:
+            raise MediaError("REORG_CONFLICT", "片单已不存在，无法恢复库存重排后的选择")
+        if current[1] != follow["revision"]:
+            if json.loads(current[0]) == follow["decisions"]:
+                return
+            raise MediaError("REORG_CONFLICT", "片单在重排期间有变化，已保留当前选择，请核对")
         run(
             "UPDATE collections SET decisions=?,media_revision=media_revision+1,next_run=0,updated=? "
             "WHERE id=?",
-            (dump(decisions), stamp_now, cid),
+            (dump(follow["decisions"]), follow["now"], cid),
         )
-        library.log(
-            run, cid, "inventory_paired",
-            f"已改名 {len(moved)} 个库存文件" + (f"（视频 {changes}）" if changes else "（只调整字幕）"),
-            now=stamp_now,
-        )
+        library.log(run, cid, "inventory_paired", follow["message"], now=follow["now"])
 
 
 def _rekey_proofs(db, cid, videos):

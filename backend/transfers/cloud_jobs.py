@@ -85,26 +85,37 @@ def job_for(root, tid):
     return dict(row) if row else None
 
 
-def cancel_download(root, tid):
-    """删除独占任务前停止云下载。已到回传阶段的任务只需停止本地工作。"""
-    job = job_for(root, tid)
+def cancellation_target(root, job):
+    """预览与执行共用，只有能确认归属的在途云下载才可以取消。"""
     if not job or not job["submitted"] or job["phase"] in ("review", "sync", "ready"):
         return None
     account = openlist.read(root)
     if account.get("id") != job["account"]:
-        return "个 115 任务因 OpenList 连接已变更未取消"
+        fail("OpenList 连接已变更，无法确认原来的 115 云下载任务", "CLOUD_ACCOUNT_CHANGED")
     client = openlist.Client(account)
-    try:
-        task = client.cancellation_target(job)
-    except TransferError as exc:
-        if exc.code == "CLOUD_CONFLICT":
-            return "个 115 任务因无法确认独占归属未取消"
-        raise
+    task = client.cancellation_target(job)
     if not task:
         # 提交时间先于请求落库，删除时 OpenList 可能还没列出这条任务。
         if not job["remote_id"] and time.time() - job["submitted"] < SUBMIT_GRACE:
-            fail("等待 OpenList 确认刚提交的任务，片库会自动重试删除", "SUBMIT_PENDING")
+            fail("等待 OpenList 确认刚提交的任务，请稍后再试", "SUBMIT_PENDING")
         return None
+    return client, task
+
+
+def cancel_download(root, tid, *, strict=False):
+    """整单删除允许只解绑。单独移除下载时，取消不明确则保留记录以便重试。"""
+    job = job_for(root, tid)
+    try:
+        target = cancellation_target(root, job)
+    except TransferError as exc:
+        if not strict and exc.code == "CLOUD_ACCOUNT_CHANGED":
+            return "个 115 任务因 OpenList 连接已变更未取消"
+        if not strict and exc.code == "CLOUD_CONFLICT":
+            return "个 115 任务因无法确认独占归属未取消"
+        raise
+    if not target:
+        return None
+    client, task = target
     if not job["remote_id"]:
         update(root, tid, remote_id=task["id"])
     client.cancel_download(task)

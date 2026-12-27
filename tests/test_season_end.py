@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from api_shapes import documented_get
 from fastapi.testclient import TestClient
 from tracking_fixtures import (
     FEED,
@@ -24,6 +25,7 @@ from backend.library import Library
 from backend.media import relocation, retirement
 from backend.media.publish import _path_key
 from backend.media.subtitles import database
+from backend.schemas import responses as rs
 from backend.tracking import season_end, service
 
 # The demo clock starts on 2026-10-03, the day 潮汐电台 premieres: an autumn show.
@@ -162,7 +164,7 @@ def test_a_finished_show_moves_to_the_tv_library_when_the_new_season_starts(tmp_
 
     clock.set(_local(2026, 12, 31, 23))
     assert library._season_end() is False
-    overview = client.get("/api/tracking/season-end").json()
+    overview = documented_get(client, "/api/tracking/season-end", rs.SeasonEndOverview)
     assert overview["enabled"] is True and overview["moves"] is True
     assert overview["items"][0]["state"] == "waiting"
     assert overview["items"][0]["due"] == _local(2027, 1, 1)
@@ -383,6 +385,40 @@ def test_an_interrupted_move_is_finished_before_the_collection_is_processed(tmp_
     library.season_checked = 0.0
     assert library._season_end() is True
     assert client.get(f"/api/collections/{cid}/subscription").json()["subscription"] is None
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("failure", ["permission", "omitted"])
+def test_incomplete_scan_keeps_the_subscription_and_old_root(tmp_path, monkeypatch, failure):
+    client, library, clock = _app(tmp_path)
+    cid = _finished_show(client, library)
+    old, tv = tmp_path / "Bangumi", Path(library.config()["tv_root"])
+    season = _videos(old)[0].parent
+    _new_season(library, clock)
+    scandir, walk = os.scandir, os.walk
+
+    def deny(folder):
+        if str(folder) == str(season):
+            raise PermissionError(errno.EACCES, "mock NAS permission error", folder)
+        return scandir(folder)
+
+    def omit(*args, **kwargs):
+        for folder, dirs, names in walk(*args, **kwargs):
+            yield folder, dirs, names[1:] if Path(folder) == season else names
+
+    with monkeypatch.context() as patch:
+        if failure == "permission":
+            patch.setattr(os, "scandir", deny)
+        else:
+            patch.setattr(os, "walk", omit)
+        assert library._season_end() is False
+    assert library.collection(cid)["library_root"] == str(old)
+    assert client.get(f"/api/collections/{cid}/subscription").json()["subscription"]
+    assert len(_videos(old)) == 6 and not _videos(tv)
+    assert not _audit(library, cid, "tracking_season_end")
+    clock.advance(601)
+    assert library._season_end() is True
+    assert len(_videos(tv)) == 6 and not _videos(old)
 
 
 @pytest.mark.integration

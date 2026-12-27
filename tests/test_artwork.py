@@ -4,11 +4,13 @@ import time
 from datetime import date
 
 import pytest
+from api_shapes import documented_get
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend.catalog import artwork, discovery, fixtures, metadata, router
 from backend.catalog.common import CatalogError, db_at
+from backend.schemas import responses as rs
 
 pytestmark = pytest.mark.integration
 
@@ -385,7 +387,7 @@ def test_upload_limit_counts_raw_bytes(client):
 
 
 def test_spotlight_leads_with_key_art_and_builds_shelves(client, autumn):
-    page = client.get("/api/spotlight").json()
+    page = documented_get(client, "/api/spotlight", rs.Spotlight)
     hero = page["hero"]
     assert 3 <= len(hero) <= 6
     train = hero[0]
@@ -395,6 +397,9 @@ def test_spotlight_leads_with_key_art_and_builds_shelves(client, autumn):
     assert fixtures.fixture_map(subject) == [{"type": "tv", "id": int(TRAIN), "season": 1}]
     assert train["label"] == "当季在播" and "夜行列车" in train["overview"]
     assert train["logo"] == "/art/title-zh.svg"
+    plain = [item for item in hero if item["title"] != "群青列车"]
+    assert plain and all(item["logo"] is None and item["backdrop"] is None for item in plain)
+    assert all(item["poster"] for item in hero)
     # Two wall entries of one work do not both take a slide.
     works = [tuple(item["work"].values()) for item in hero if item["work"]]
     assert len(works) == len(set(works))
@@ -413,10 +418,3 @@ def test_spotlight_leads_with_key_art_and_builds_shelves(client, autumn):
     )
     again = client.get("/api/spotlight").json()["hero"]
     assert next(i for i in again if i["title"] == "群青列车")["logo"] == japanese
-
-
-def test_spotlight_falls_back_to_posters_without_key_art(client, autumn):
-    hero = client.get("/api/spotlight").json()["hero"]
-    plain = [item for item in hero if item["title"] != "群青列车"]
-    assert plain and all(item["logo"] is None and item["backdrop"] is None for item in plain)
-    assert all(item["poster"] for item in hero)

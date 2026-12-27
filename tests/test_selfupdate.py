@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +27,7 @@ from backend import __version__, backup
 from backend.app import create_app
 from backend.background import BackgroundService
 from backend.launcher import Launcher
+from backend.routes.system import background_services
 from backend.schemas import responses as rs
 from backend.selfupdate import manifest, releases, restart
 from backend.selfupdate.layout import (
@@ -33,10 +35,10 @@ from backend.selfupdate.layout import (
     LAUNCHER_PROTOCOL,
     Layout,
     architecture,
-    incompatibility,
     lock_hash,
     python_version,
 )
+from backend.selfupdate.service import UpdateError, Updater
 from scripts import release_update
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -191,7 +193,8 @@ class Running:
 @pytest.mark.slow
 def test_update_is_kept_until_a_newer_base_takes_over(installation, tmp_path):
     state, layout = installation.state, installation.layout
-    write_code(write_slot(layout, "2.0.0"), "2.0.0", schema=2)
+    # 不带 vendor 的旧版槽位沿用底座依赖，锁定版本一致时允许跨架构迁移。
+    write_code(write_slot(layout, "2.0.0", arch="another"), "2.0.0", schema=2)
     write_slot(layout, "0.9.0")
     with Running(installation.base, state) as app:
         app.wait(lambda: app.get() == "1.0.0")
@@ -203,12 +206,18 @@ def test_update_is_kept_until_a_newer_base_takes_over(installation, tmp_path):
         assert app.get() == "2.0.0" and layout.pointer() == "2.0.0" and layout.pointer("previous") == BASE
         assert app.stop() == 0
         assert (state / "stopped").read_text() == "2.0.0", "停止信号要转发给子进程"
+    # 再次启动时走已安装槽位，不能重新进入试运行或回到底座。
+    launcher = Launcher(state, base=installation.base, base_version="1.0.0", env={})
+    assert launcher.select() == layout.slot("2.0.0")
+    with Running(installation.base, state) as app:
+        app.wait(lambda: app.get() == "2.0.0")
+        assert "trial" not in layout.state() and layout.pointer() == "2.0.0"
     # 用户后来换了更新的镜像：由底座接管，旧槽位清理掉，数据沿用。
     with Running(write_base(tmp_path / "newer", "3.0.0"), state) as app:
         app.wait(lambda: app.get() == "3.0.0")
         assert layout.pointer() == BASE and layout.versions() == []
         assert layout.state()["last"]["result"] == "base"
-        assert starts(state) == ["1.0.0", "2.0.0", "3.0.0"]
+        assert starts(state) == ["1.0.0", "2.0.0", "2.0.0", "3.0.0"]
 
 
 @pytest.mark.integration
@@ -249,7 +258,21 @@ def test_hung_version_is_stopped_and_a_damaged_backup_never_replaces_the_data(in
 
 
 @pytest.mark.integration
-def test_rollback_interrupted_between_renames_is_finished_on_the_next_start(installation, monkeypatch):
+def test_rotation_preserves_manual_backups_even_with_update_names(installation):
+    layout = installation.layout
+    personal = layout.backups / "pre-upgrade-family"
+    personal.mkdir()
+    (personal / "notes").write_text("keep")
+    layout.prune_backups(keep=0)
+    assert (personal / "notes").read_text() == "keep"
+    assert (layout.backups / "pre-upgrade-1.0.0/live/library.sqlite3").is_file()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("next_base", ["1.0.0", "2.0.0"])
+def test_rollback_interrupted_between_renames_is_finished_on_the_next_start(
+    installation, monkeypatch, next_base,
+):
     state, layout = installation.state, installation.layout
     write_slot(layout, "2.0.0")
     layout.save({"trial": {**installation.trial, "attempts": 2}})
@@ -267,6 +290,7 @@ def test_rollback_interrupted_between_renames_is_finished_on_the_next_start(inst
         launcher.select()
     assert not (state / "live").exists()
     monkeypatch.undo()
+    launcher = Launcher(state, base=installation.base, base_version=next_base, env={})
     assert launcher.select() is None
     assert starts(state) == [] and (state / "live/u2-session.json").is_file()
     assert {p.name for p in state.iterdir()} >= {"live", "live.failed-2.0.0"}
@@ -277,8 +301,6 @@ def test_background_work_waits_until_the_launcher_has_confirmed_the_new_version(
     installation, monkeypatch
 ):
     """没通过试运行时只有数据库会还原：确认之前动过的文件回不来，所以后台任务先不开工。"""
-    from backend.selfupdate.service import Updater
-
     class Worker(BackgroundService):
         steps = 0
 
@@ -310,7 +332,10 @@ def test_background_work_waits_until_the_launcher_has_confirmed_the_new_version(
         assert worker.health() == "running" and worker.steps == 0
         state = layout.state()
         state.pop("trial")
-        layout.save(state)  # 引导器确认更新成功。
+        layout.save(state)
+        time.sleep(0.05)
+        assert not worker.steps  # 不能把上一次更新的成功记录当成本次确认。
+        layout.save({"last": {"result": "success", "to_version": installation.trial["to"]}})
         deadline = time.monotonic() + 5
         while not worker.steps and time.monotonic() < deadline:
             time.sleep(0.01)
@@ -328,10 +353,8 @@ def test_background_work_waits_until_the_launcher_has_confirmed_the_new_version(
         ({"launcher": LAUNCHER_PROTOCOL + 1}, "需要更新的引导器"),
         ({"base_version": "1.0.1"}, "需要 1.0.1 或更高版本的镜像或套件"),
         ({"lockhash": "new-dependencies"}, f"没有提供 {architecture()} 架构的依赖包"),
-        # 换了依赖但带着这个架构的依赖包：可以应用内更新。
-        ({"lockhash": "new-dependencies", "files": {architecture(): {}}}, ""),
     ],
-    ids=["compatible", "python", "launcher", "base-version", "dependencies", "bundled-dependencies"],
+    ids=["compatible", "python", "launcher", "base-version", "dependencies"],
 )
 def test_a_release_the_running_base_cannot_take_says_what_has_to_be_upgraded(change, reason):
     abi = {"python": python_version(), "launcher": LAUNCHER_PROTOCOL, "base_version": "1.0.0"}
@@ -345,45 +368,147 @@ def test_a_release_the_running_base_cannot_take_says_what_has_to_be_upgraded(cha
     assert reason in found and bool(found) == bool(reason)
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     "change, reason",
     [
-        ({}, ""),
         ({"python": "2.7"}, "槽位需要 Python 2.7"),
         ({"launcher": LAUNCHER_PROTOCOL + 1}, "槽位需要更新的引导器"),
         ({"launcher": str(LAUNCHER_PROTOCOL)}, "槽位需要更新的引导器"),
         ({"lockhash": "older-dependencies"}, "底座的依赖版本已经变了"),
-        ({"vendor": True, "arch": "another"}, "依赖是 another 架构"),
-        # 自带依赖的槽位不看底座的依赖版本。
-        ({"vendor": True, "lockhash": "older-dependencies"}, ""),
+        ({"vendor": True, "arch": "another", "lockhash": "older-dependencies"}, "依赖是 another 架构"),
     ],
-    ids=["compatible", "python", "launcher", "launcher-unreadable", "base-dependencies", "arch", "own-dependencies"],
+    ids=["python", "launcher", "launcher-unreadable", "base-dependencies", "arch"],
 )
-def test_an_installed_slot_the_base_cannot_run_says_why(change, reason):
-    slot = {
-        "python": python_version(), "arch": architecture(), "launcher": LAUNCHER_PROTOCOL,
-        "lockhash": "base-dependencies", "vendor": False, **change,
-    }
-    found = incompatibility(slot, "base-dependencies")
-    assert reason in found and bool(found) == bool(reason)
-
-
-def test_slot_built_for_another_runtime_falls_back_to_the_base(installation):
+def test_incompatible_installed_slot_reports_the_reason_and_returns_to_base(
+    installation, change, reason,
+):
     layout = installation.layout
-    write_slot(layout, "2.0.0", lockhash="0" * 16)
+    write_slot(layout, "2.0.0", **change)
     layout.point("current", "2.0.0")
     launcher = Launcher(installation.state, base=installation.base, base_version="1.0.0", env={})
     assert launcher.select() is None
     last = layout.state()["last"]
-    assert last["result"] == "incompatible" and "依赖版本已经变了" in last["reason"]
+    assert last["result"] == "incompatible" and reason in last["reason"]
     assert layout.pointer() == BASE
-    # 自带依赖的槽位不看底座的依赖，但其中的扩展只能用在同一架构上。
-    slot = layout.slot("2.0.0")
-    info = json.loads((slot / "slot.json").read_text())
-    for arch, runs in ((architecture(), True), ("riscv64", False)):
-        (slot / "slot.json").write_text(json.dumps({**info, "vendor": True, "arch": arch}))
-        layout.point("current", "2.0.0")
-        assert (launcher.select() == slot) is runs
+
+
+@pytest.mark.integration
+def test_rollback_without_recoverable_data_never_starts_an_empty_library(installation, monkeypatch):
+    state, layout = installation.state, installation.layout
+    layout.save({"trial": {
+        **installation.trial, "attempts": 2,
+        "rollback": {"failed": "live.failed-2.0.0", "reason": "中断"},
+    }})
+    shutil.rmtree(state / "live")
+    shutil.rmtree(layout.backups)
+    launcher = Launcher(state, base=installation.base, base_version="2.0.0", env={})
+    monkeypatch.setattr(signal, "signal", lambda *_: None)
+    monkeypatch.setattr(launcher, "serve", lambda _: pytest.fail("不能用空库启动"))
+    assert launcher.run() != 0
+    assert "rollback" in layout.state()["trial"]
+
+
+def _trial_launcher(state):
+    launcher = Launcher(state, base_version="1.0.0", env={})
+    launcher.layout.save({"trial": {
+        "from": BASE, "from_version": "1.0.0", "to": __version__, "mode": "live", "attempts": 1,
+    }})
+    return launcher
+
+
+@pytest.mark.integration
+def test_trial_defers_writes_and_work_until_launcher_commit(tmp_path, monkeypatch):
+    from backend.transfers import controls
+
+    monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", "test-owner-password")
+    with TestClient(create_app(tmp_path, "live", start_worker=False)) as client:
+        token, _ = client.app.state.access_tokens.create("probe", "read", 1)
+    monkeypatch.setenv("HOSHI_LAUNCHER", str(LAUNCHER_PROTOCOL))
+    launcher = _trial_launcher(tmp_path)
+    recovered = threading.Event()
+    monkeypatch.setattr(controls, "recover_removals", lambda _: recovered.set())
+    app = create_app(tmp_path, "live", start_worker=True)
+    started, ran = threading.Event(), threading.Event()
+    monkeypatch.setattr(app.state.library, "_before_start", started.set)
+    for worker in background_services(app.state).values():
+        monkeypatch.setattr(worker, "_step", lambda: ran.set() or 60)
+    with TestClient(app) as client:
+        # 试运行的健康探针可以使用旧令牌，但连「最近使用」时间也不能写。
+        headers = {"Authorization": "Bearer " + token}
+        assert client.get("/healthz").status_code == 200
+        assert client.get("/api/health", headers=headers).status_code == 200
+        assert client.get("/api/auth/session", headers=headers).json()["authenticated"]
+        assert app.state.access_tokens.items()[0]["last_used"] is None
+        client.auth = ("admin", "test-owner-password")
+        assert client.get("/api/updates").json()["confirming"]
+        assert not recovered.is_set() and not started.is_set() and not ran.is_set()
+        assert client.put("/api/settings", json={"poster_language": "ja"}).status_code == 503
+        assert client.get("/api/settings").json()["poster_language"] == "zh"
+        assert client.post("/api/plex/webhook/invalid", json={}).status_code == 503
+        launcher.commit()
+        deadline = time.monotonic() + 5
+        while (saved := client.put("/api/settings", json={"poster_language": "ja"})).status_code == 503:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert saved.status_code == 200 and saved.json()["poster_language"] == "ja"
+        assert recovered.is_set()
+        assert started.is_set() and ran.wait(2)
+
+
+@pytest.mark.integration
+def test_trial_recovery_failure_keeps_writes_closed_and_fails_health_checks(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOSHI_TRIAL_VERSION", __version__)
+    app = create_app(tmp_path, "live", start_worker=False)
+
+    def failed_recovery():
+        raise OSError("模拟磁盘故障")
+
+    monkeypatch.setattr(app.state.library, "recover_startup", failed_recovery)
+    with TestClient(app) as client:
+        assert client.get("/healthz").status_code == 200
+        _trial_launcher(tmp_path).commit()
+        deadline = time.monotonic() + 3
+        while (health := client.get("/healthz")).status_code == 200:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert health.status_code == 503
+        detail = client.get("/api/health")
+        assert detail.status_code == 503 and detail.json()["worker"] == "failing"
+        assert client.put("/api/settings", json={"poster_language": "ja"}).status_code == 503
+
+
+@pytest.mark.integration
+def test_trial_child_waits_for_valid_confirmation_without_enabling_disabled_services(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOSHI_TRIAL_VERSION", __version__)
+    layout = Layout(tmp_path)
+    layout.root.mkdir()
+    (layout.root / "state.json").write_text("{")
+    # 首次试运行在确认前退出。下次启动确认时，旧实例也不能补跑恢复。
+    first = create_app(tmp_path, "live", start_worker=False)
+    abandoned = threading.Event()
+    monkeypatch.setattr(first.state.library, "recover_startup", abandoned.set)
+    with TestClient(first) as client:
+        assert client.get("/api/updates").json()["confirming"]
+    assert not abandoned.is_set()
+    app = create_app(tmp_path, "live", start_worker=False)
+    recovered = threading.Event()
+    monkeypatch.setattr(app.state.library, "recover_startup", recovered.set)
+    with TestClient(app) as client:
+        assert client.get("/healthz").status_code == 200
+        assert client.get("/api/updates").json()["confirming"]
+        assert client.put("/api/settings", json={"poster_language": "ja"}).status_code == 503
+        assert not recovered.is_set()
+        _trial_launcher(tmp_path).commit()
+        assert recovered.wait(5)
+        deadline = time.monotonic() + 5
+        while client.get("/api/updates").json()["confirming"]:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        saved = client.put("/api/settings", json={"poster_language": "ja"})
+        assert saved.status_code == 200 and saved.json()["poster_language"] == "ja"
+        assert all(worker.thread is None for worker in background_services(app.state).values())
+        assert not abandoned.is_set()
 
 
 # ---- 下载与安装 ----
@@ -418,7 +543,7 @@ def release(tmp_path, monkeypatch):
     keys = [base64.b64decode(public)]
     release_update.sign(files, private, keys)
     monkeypatch.setattr(manifest, "trusted_keys", lambda: keys)
-    monkeypatch.setenv("HOSHI_LAUNCHER", "1")
+    monkeypatch.setenv("HOSHI_LAUNCHER", str(LAUNCHER_PROTOCOL))
     monkeypatch.delenv("ANIMEBD_ADMIN_PASSWORD", raising=False)
     seen = []
 
@@ -451,6 +576,93 @@ def finished(release):
 
 
 @pytest.mark.integration
+def test_release_requires_a_launcher_that_can_resume_rollback(release, monkeypatch):
+    monkeypatch.setenv("HOSHI_LAUNCHER", "1")
+    available = release.client.post("/api/updates/check").json()["available"]
+    assert available["requires_full_upgrade"]
+    assert "引导器" in available["full_upgrade_reason"]
+    started = release.client.post("/api/updates/install", json={"version": "9.9.9", "when": "now"})
+    assert started.status_code == 202
+    job = finished(release)
+    assert job["phase"] == "failed" and "镜像或套件" in job["error"]
+    assert not release.restarted.is_set() and not release.layout.versions()
+
+
+@pytest.mark.integration
+def test_switch_includes_inflight_settings_in_backup_and_refuses_later_writes(release, monkeypatch):
+    client, library = release.client, release.updater.library
+    entered, finish = threading.Event(), threading.Event()
+    configure = library.configure
+
+    def slow_save(patch):
+        if "poster_language" in patch:
+            entered.set()
+            finish.wait(30)
+        return configure(patch)
+
+    monkeypatch.setattr(library, "configure", slow_save)
+    client.post("/api/updates/check").raise_for_status()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        saving = pool.submit(client.put, "/api/settings", json={"poster_language": "ja"})
+        try:
+            assert entered.wait(5)
+            client.post("/api/updates/install", json={"version": "9.9.9", "when": "now"}).raise_for_status()
+            deadline = time.monotonic() + 20
+            while not (job := client.get("/api/updates").json()["job"])["waiting"]:
+                assert job["phase"] not in ("failed", "restarting") and time.monotonic() < deadline, job
+                time.sleep(0.05)
+            assert not release.layout.backups.exists()
+            assert client.put("/api/settings", json={"default_provider": "tvdb"}).status_code == 503
+        finally:
+            finish.set()
+        assert saving.result().status_code == 200
+    assert finished(release)["phase"] == "restarting"
+    assert client.put("/api/settings", json={"default_provider": "tvdb"}).status_code == 503
+    folder = release.layout.state_dir / release.layout.state()["pending"]["backup"]
+    with closing(sqlite3.connect(folder / "live/library.sqlite3")) as db:
+        assert json.loads(db.execute("SELECT value FROM settings").fetchone()[0])["poster_language"] == "ja"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("when", ["now", "idle"])
+def test_update_timeout_or_cancellation_leaves_an_unfinished_webhook_alone(release, monkeypatch, when):
+    from backend.plex import routes
+    from backend.selfupdate import service
+
+    entered, finish = threading.Event(), threading.Event()
+
+    def slow_event(*_):
+        entered.set()
+        finish.wait(30)
+
+    monkeypatch.setattr(routes, "handle_event", slow_event)
+    monkeypatch.setattr(service, "GRACE_SECONDS", 0.1)
+    client = release.client
+    client.post("/api/updates/check").raise_for_status()
+    path = client.get("/api/plex/webhook").json()["path"]
+    try:
+        client.post(path, json={"event": "media.play"}).raise_for_status()
+        assert entered.wait(5)
+        assert "writers" in {task["key"] for task in client.get("/api/updates").json()["busy"]}
+        client.post("/api/updates/install", json={"version": "9.9.9", "when": when}).raise_for_status()
+        if when == "idle":
+            deadline = time.monotonic() + 20
+            while not (job := client.get("/api/updates").json()["job"])["waiting"]:
+                assert job["phase"] not in ("failed", "restarting") and time.monotonic() < deadline, job
+                time.sleep(0.05)
+            client.post("/api/updates/cancel").raise_for_status()
+        job = finished(release)
+        if when == "idle":
+            assert job["phase"] == "cancelled"
+        else:
+            assert job["phase"] == "failed" and "任务" in job["error"]
+        assert not release.layout.backups.exists() and not release.restarted.is_set()
+        assert client.put("/api/settings", json={"poster_language": "ja"}).status_code == 200
+    finally:
+        finish.set()
+
+
+@pytest.mark.integration
 @pytest.mark.slow
 def test_install_waits_for_running_work_then_backs_up_and_hands_over(release):
     client, layout = release.client, release.layout
@@ -459,6 +671,7 @@ def test_install_waits_for_running_work_then_backs_up_and_hands_over(release):
     # 稳定渠道不看预发布版；说明和体积取自验过签的清单。
     assert found["available"]["version"] == "9.9.9" and found["available"]["notes"] == "更新说明"
     assert not found["available"]["requires_full_upgrade"]
+    assert not found["available"]["full_upgrade_reason"]
     layers = [p for p in release.files.iterdir() if p.suffix == ".gz"]
     assert len(layers) == 3
     assert found["available"]["download_size"] == sum(p.stat().st_size for p in layers)
@@ -500,6 +713,9 @@ def test_install_waits_for_running_work_then_backs_up_and_hands_over(release):
         "backup": f"backups/pre-upgrade-{__version__}",
     }
     assert (layout.state_dir / pending["backup"] / "live/library.sqlite3").is_file()
+    # 轮换不能损伤正在交接的还原点。
+    layout.prune_backups(keep=0)
+    assert (layout.state_dir / pending["backup"] / "live/library.sqlite3").is_file()
     slot = layout.slot("9.9.9")
     assert (slot / "vendor/marker.py").is_file() and (slot / "app/frontend/dist/index.html").is_file()
     index = slot / "app" / release_update.INDEX
@@ -508,6 +724,79 @@ def test_install_waits_for_running_work_then_backs_up_and_hands_over(release):
     # 没变的层留在本机，下次只剩应用层要下载。
     app_size = (release.files / "app-9.9.9.tar.gz").stat().st_size
     assert client.get("/api/updates").json()["available"]["download_size"] == app_size
+    # 随包提供当前架构的依赖时，即使与底座依赖不同也能完成交接。
+    info = layout.slot_info("9.9.9")
+    assert info["vendor"] and info["lockhash"] != release.updater.base_lock
+    assert Launcher(layout.state_dir, base=release.updater.base, env={}).select() == slot
+
+
+@pytest.fixture
+def backup_job(installation):
+    """只运行升级前的备份，用现成的状态目录和真实数据库，不重复构建签名发布包。"""
+    updater = Updater(SimpleNamespace(folder=installation.state / "live"), "live")
+    updater.job = {}
+    return updater
+
+
+@pytest.mark.integration
+def test_rotation_preserves_files_added_before_registration(backup_job, monkeypatch):
+    original = backup.backup
+
+    def before_registration(root, dest, **kwargs):
+        saved = original(root, dest, **kwargs)
+        (dest / "live/family").write_bytes(b"private")
+        return saved
+
+    monkeypatch.setattr(backup, "backup", before_registration)
+    folder = backup_job.layout.state_dir / backup_job._backup()
+    backup_job.layout.prune_backups(keep=0)
+    assert (folder / "live/library.sqlite3").is_file()
+    assert (folder / "live/family").read_bytes() == b"private"
+
+
+@pytest.mark.integration
+def test_pre_upgrade_backup_requires_the_original_manifest(backup_job, monkeypatch):
+    original = backup.backup
+
+    def before_registration(root, dest, **kwargs):
+        saved = original(root, dest, **kwargs)
+        (dest / "manifest.json").write_text("{}")
+        return saved
+
+    monkeypatch.setattr(backup, "backup", before_registration)
+    with pytest.raises(UpdateError, match="与清单不一致"):
+        backup_job._backup()
+    backup_job.layout.prune_backups(keep=0)
+    assert (backup_job.layout.backups / f"pre-upgrade-{__version__}/live/library.sqlite3").is_file()
+
+
+@pytest.mark.integration
+def test_rotation_detects_content_changes_that_preserve_size_and_time(backup_job):
+    folder = backup_job.layout.state_dir / backup_job._backup()
+    db = folder / "live/library.sqlite3"
+    original_stat = db.stat()
+    with db.open("r+b") as handle:
+        handle.seek(512)
+        handle.write(b"private")
+    os.utime(db, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+    backup_job.layout.prune_backups(keep=0)
+    assert db.read_bytes()[512:519] == b"private"
+    assert (folder / "manifest.json").is_file()
+
+
+@pytest.mark.integration
+def test_rotation_only_removes_unmodified_automatic_backups(backup_job):
+    layout = backup_job.layout
+    target = layout.state_dir / backup_job._backup()
+    notes = target / "live/notes"
+    notes.write_text("keep")
+    layout.prune_backups(keep=0)
+    assert notes.read_text() == "keep"
+    assert (target / "live/library.sqlite3").is_file()
+    other = layout.state_dir / backup_job._backup()
+    layout.prune_backups(keep=0)
+    assert not other.exists()
+    assert notes.read_text() == "keep"
 
 
 @pytest.mark.integration

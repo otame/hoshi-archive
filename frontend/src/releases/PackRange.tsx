@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Notice } from "../components/ui";
 import { ApiError } from "../api/client";
 import { useAction } from "../api/load";
@@ -21,13 +21,26 @@ export function usePackScope(initial: PackScope = wholeScope, known: PackCoverag
   const [scope, setScope] = useState(initial);
   const [check, setCheck] = useState<PackCoverage | PackCheck | null>(known);
   const [stale, setStale] = useState(false);
+  const revision = useRef(0);
   const show = (result: PackCoverage | PackCheck | null) => {
+    revision.current++;
     setCheck(result);
     setStale(false);
   };
   return {
     scope, check, stale, show,
+    verify: async (read: () => Promise<PackCheck>) => {
+      // 核对期间换了来源或下载器，迟到的旧结果和错误都不再适用。
+      const mine = ++revision.current;
+      try {
+        const result = await read();
+        if (mine === revision.current) show(result);
+      } catch (error) {
+        if (mine === revision.current) throw error;
+      }
+    },
     change: (next: Partial<PackScope>) => {
+      revision.current++;
       const merged = { ...scope, ...next };
       // 不再收的集，之前指定给它的文件要重新定。
       if (next.keys)
@@ -265,7 +278,7 @@ export function PackRange({ targets, occupied, state, inspect, disabled, fixed }
           </select>
         </label>}
         <button type="button" disabled={busy || !inspect || !scopeReady(scope)}
-          onClick={() => inspect && action.run(async () => state.show(await inspect()))}>
+          onClick={() => inspect && action.run(() => state.verify(inspect))}>
           {check ? "重新核对" : "核对文件清单"}
         </button>
         {check && stale && <small>改动后请重新核对</small>}

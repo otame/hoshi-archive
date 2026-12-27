@@ -404,9 +404,11 @@ class Worker:
         be reconciled. A resumed relocation may itself change the inputs and wake us.
         """
         from ..media import MediaError
+        from ..media.inventory_reorg import check_pending
         from ..media.layout_migration import migrate_layout
         from ..media.library_roots import ensure_root
 
+        check_pending(self.folder, c["id"])
         self._resume_relocation(c)
         lease.check()
         preview_only = needs_preview(c)
@@ -649,16 +651,6 @@ class Worker:
             load_verified(self.folder)
         except Exception as exc:
             log.error("启动恢复未完成洗集事务失败：%s", type(exc).__name__)
-        try:
-            from ..media import inventory_reorg
-
-            restored, left = inventory_reorg.recover(self.folder)
-            if restored:
-                self.record_activity("startup", f"上次中断的改名已撤回，{restored} 组文件放回了原路径")
-            if left:
-                log.warning("上次中断的改名还有文件没放回原处：%s", "；".join(left[:5]))
-        except Exception as exc:
-            log.error("启动恢复未完成的改名失败：%s", type(exc).__name__)
         try:
             self.record_activity("startup", "片库已启动，开始检查下载任务")
         except Exception as exc:

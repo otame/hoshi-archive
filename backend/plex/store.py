@@ -63,7 +63,12 @@ def _migrate_plex_v4(conn):
             conn.execute(statement)
 
 
-_PLEX_MIGRATIONS = {2: _migrate_plex_v2, 3: _migrate_plex_v3, 4: _migrate_plex_v4}
+def _migrate_plex_v5(conn):
+    add_column_if_missing(conn, "watch", "item_revision", "INTEGER NOT NULL DEFAULT 0")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_watch_parent ON watch(server, parent_key)")
+
+
+_PLEX_MIGRATIONS = {2: _migrate_plex_v2, 3: _migrate_plex_v3, 4: _migrate_plex_v4, 5: _migrate_plex_v5}
 
 
 def _db(root):

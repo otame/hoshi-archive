@@ -8,11 +8,13 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from api_shapes import documented_get
 from fastapi.testclient import TestClient
-from test_plex_watch import plex_server
+from test_plex_watch import episode, plex_server
 
 from backend import bangumi
 from backend.app import create_app
+from backend.schemas import responses as rs
 from tests.http_fixtures import serve_http
 from tests.plex_fixtures import settled
 
@@ -131,13 +133,13 @@ def test_a_token_is_checked_kept_secret_and_names_the_account(linked):
     saved = client.put("/api/settings", json={"bangumi_token": TOKEN})
     assert saved.json()["configured"]["bangumi_token"] and TOKEN not in saved.text
     # With no background worker running, nothing claims to be syncing.
-    assert not client.get("/api/bangumi/status").json()["syncing"]
+    assert not documented_get(client, "/api/bangumi/status", rs.BangumiStatus)["syncing"]
     assert client.put("/api/settings", json={"bangumi_token": "has space"}).status_code == 422
     # Bangumi asks clients to say who they are.
     assert state["agents"] == {bangumi.USER_AGENT}
 
 
-def test_the_collection_marks_and_filters_the_wall(linked, monkeypatch):
+def test_synced_collection_marks_the_wall_and_populates_the_watching_shelf(linked, monkeypatch):
     client, _ = linked
     def wall(**params):
         return client.get("/api/discovery", params={"year": 2023, "sort": "date_asc", **params}).json()
@@ -163,20 +165,14 @@ def test_the_collection_marks_and_filters_the_wall(linked, monkeypatch):
     client.put("/api/discovery/3303/favorite", json={"favorite": True})
     assert [c["subject_id"] for c in wall(bangumi="wish", favorite="yes")["items"]] == [3303]
     assert wall(bangumi="watching", favorite="yes")["items"] == []
-    # Removing the token hides the collection at once.
-    client.put("/api/settings", json={"bangumi_token": ""})
-    assert all("bangumi" not in c for c in wall()["items"])
-
-
-def test_the_home_page_lists_what_is_being_watched(linked):
-    client, _ = linked
-    client.put("/api/settings", json={"bangumi_token": TOKEN})
-    client.post("/api/bangumi/sync")
     shelves = {s["key"]: s for s in client.get("/api/spotlight").json()["shelves"]}
     shelf = shelves["bangumi"]
     assert shelf["title"] == "Bangumi 在看"
     assert [i["subject_id"] for i in shelf["items"]] == [3304]
     assert shelf["items"][0]["status"]["state"] == "new"
+    # Removing the token hides the collection at once.
+    client.put("/api/settings", json={"bangumi_token": ""})
+    assert all("bangumi" not in c for c in wall()["items"])
 
 
 def card(watched, starts):
@@ -279,40 +275,25 @@ def test_finished_plex_episodes_are_marked_once_and_only_when_asked(tmp_path, mo
         # The rest of the entry watched: the entry itself becomes 看过.
         for e in plex_state["episodes"]:
             e["viewCount"] = 1
-        plex_state["episodes"] += [
-            {**plex_state["episodes"][0], "ratingKey": str(100 + n), "index": n, "viewCount": 1,
-             "Media": [{"Part": [{"id": n, "file": f"/tv/Show/S01E{n:02}.mkv"}]}]}
-            for n in (10, 11, 12)
-        ]
+        # In the same sync the first episode of a wished-for entry (3303) was played.
+        bgm["episodes"][3303] = [ep(800 + n, n) for n in range(1, 7)]
+        plex_state["episodes"] += [episode(n, viewCount=1) for n in (1, 10, 11, 12)]
         client.post("/api/plex/sync")
         settled(client)
-        assert push() == {"marked": 4}
-        assert writes()[-2:] == [
+        assert push() == {"marked": 5}
+        new = writes()[1:]
+        assert [call for call in new if "/3304" in call[1]] == [
             ("PATCH", "/v0/users/-/collections/3304/episodes",
              {"episode_id": [903, 904, 905, 906], "type": 2}),
             ("POST", "/v0/users/-/collections/3304", {"type": 2}),
         ]
+        # The wish must become watching before the episode update.
+        assert [call for call in new if "/3303" in call[1]] == [
+            ("POST", "/v0/users/-/collections/3303", {"type": 3}),
+            ("PATCH", "/v0/users/-/collections/3303/episodes", {"episode_id": [801], "type": 2}),
+        ]
         # Entries already 看过 on Bangumi are never written to.
         assert not any(path.endswith("/3301") or "/3301/" in path for _, path, _ in writes())
-
-
-def test_a_wish_entry_becomes_watching_before_episodes_are_marked(tmp_path, monkeypatch):
-    with (
-        bangumi_server() as (api, bgm),
-        plex_server() as (base, plex_state),
-        TestClient(create_app(tmp_path, "demo", start_worker=False)) as client,
-    ):
-        monkeypatch.setattr(bangumi, "API", api)
-        bgm["collections"][0]["type"] = 1
-        client.put("/api/settings", json={"plex_url": base, "plex_token": plex_state["token"],
-                                          "bangumi_token": TOKEN, "bangumi_sync_watched": True})
-        assert settled(client)["state"] == "ready"
-        client.post("/api/bangumi/sync")
-        library = client.app.state.library
-        assert bangumi.push(library.folder, library.config())["marked"] == 1
-        writes = [c for c in bgm["calls"] if c[0] != "GET"]
-        assert writes[0] == ("POST", "/v0/users/-/collections/3304", {"type": 3})
-        assert writes[1][0] == "PATCH"
 
 
 def test_failed_reads_are_reported_and_retried_without_hammering(linked, monkeypatch):
@@ -373,3 +354,92 @@ def test_a_failing_write_is_logged_once_and_waits_before_retrying(tmp_path, monk
         assert asked == [3304, 3304]
         errors = [i for i in client.get("/api/activity").json()["items"] if i["label"] == "Bangumi 同步失败"]
         assert len(errors) == 1
+
+
+def test_account_change_requires_a_successful_collection_read_before_pushing(linked, monkeypatch):
+    from backend.catalog import plex_matches
+
+    client, _ = linked
+    worker = client.app.state.bangumi
+    library = client.app.state.library
+    client.put("/api/settings", json={"bangumi_token": TOKEN}).raise_for_status()
+    worker.run_once()
+    assert bangumi.collection_map(library.folder, library.config())[3304] == "watching"
+
+    writes = []
+    unavailable = True
+
+    def remote(config, method, path, **kwargs):
+        assert config["bangumi_token"] == "new-account"
+        if path == "/v0/me":
+            return {"id": 43, "username": "second"}
+        if path == "/v0/users/second/collections":
+            if unavailable:
+                raise bangumi.BangumiError("暂时无法读取收藏")
+            return {"data": [{"subject_id": 3303, "type": 3}], "total": 1}
+        if method == "GET":
+            return {"data": [ep(901, 1), ep(902, 2)], "total": 2}
+        writes.append((method, path))
+        return {}
+
+    def annotate(root, config, cards):
+        return {"state": "ready", "message": ""}, [
+            {**c, "_plex_watched_slots": [(1, 1)], "_plex_starts": {1: 1}} for c in cards
+        ]
+
+    monkeypatch.setattr(bangumi, "_call", remote)
+    monkeypatch.setattr(plex_matches, "annotate", annotate)
+    config = {**library.config(), "bangumi_token": "new-account", "bangumi_sync_watched": True,
+              "plex_url": "https://plex.invalid"}
+    monkeypatch.setattr(library, "config", lambda: config)
+    worker.request()
+    worker.run_once()
+    worker.run_once()
+    assert not writes
+    status = client.get("/api/bangumi/status").json()
+    assert status["account"] is None and status["error"] == "暂时无法读取收藏"
+    assert bangumi.collection_map(library.folder, config) == {}
+    assert bangumi.collected_cards(library.folder, config) == []
+
+    unavailable = False
+    worker.request()
+    worker.run_once()
+    assert writes == [("PATCH", "/v0/users/-/collections/3303/episodes")]
+    assert client.get("/api/bangumi/status").json()["account"]["username"] == "second"
+
+
+def test_final_collection_mark_retries_without_replaying_episode_updates(linked, monkeypatch):
+    from backend.catalog import plex_matches
+
+    client, state = linked
+    library = client.app.state.library
+    for row in state["episodes"][3304][1:]:
+        row["type"] = 2
+    config = {**library.config(), "bangumi_token": TOKEN, "bangumi_sync_watched": True,
+              "plex_url": "https://plex.invalid"}
+    monkeypatch.setattr(library, "config", lambda: config)
+    monkeypatch.setattr(plex_matches, "annotate", lambda root, config, cards: (
+        {"state": "ready", "message": ""}, [{**card([(1, 7)], {1: 7}), "subject_id": 3304}],
+    ))
+    real = bangumi._call
+    attempts = []
+
+    def flaky(config, method, path, **kwargs):
+        if method == "POST" and path.endswith("/3304"):
+            attempts.append(kwargs["data"]["type"])
+            if len(attempts) == 1:
+                raise bangumi.BangumiError("暂时写入失败")
+        return real(config, method, path, **kwargs)
+
+    monkeypatch.setattr(bangumi, "_call", flaky)
+    client.app.state.bangumi.run_once()
+    assert client.get("/api/bangumi/status").json()["error"]
+    # 重启后仍能完成最后一步，之后再次读取不重复发送。
+    worker = bangumi.BangumiWorker(library)
+    worker.run_once()
+    worker.request()
+    worker.run_once()
+    assert attempts == [2, 2]
+    assert state["collections"][0]["type"] == 2
+    assert sum(method == "PATCH" for method, *_ in state["calls"]) == 1
+    assert not client.get("/api/bangumi/status").json()["error"]

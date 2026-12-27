@@ -155,12 +155,6 @@ def test_nyaa_terms_never_exclude_words_of_the_title():
     assert search.source_terms("nyaa", quoted)[1] == '"Other Name"|"Say Hello -World"'
 
 
-def test_nyaa_searches_the_japanese_title_when_there_is_no_latin_one():
-    only = {"title": "葬送的芙莉莲", "original_title": "葬送のフリーレン", "aliases": []}
-    assert search.source_terms("nyaa", only, season=1) == ["葬送のフリーレン"]
-    assert search.source_terms("nyaa", {"title": "葬送的芙莉莲"}) == []
-
-
 def test_merged_terms_stay_within_each_site_limit():
     many = {
         "title": "很长的中文片名第一部分",
@@ -182,23 +176,18 @@ def test_merged_terms_stay_within_each_site_limit():
     assert search.source_terms("dmhy", spaced) == ["间谍过家家 代号：白 BDRip", "间谍过家家 代号：白"]
 
 
-def test_tvdb_expanded_translation_is_usable_for_nyaa():
-    row = metadata.metadata_row(
-        "tvdb",
-        "tv",
-        {
-            "id": 6,
-            "name": "葬送のフリーレン",
-            "translations": {
-                "nameTranslations": [
-                    {"language": "eng", "name": "Frieren"},
-                    {"language": "zho", "name": "葬送的芙莉莲"},
-                ]
-            },
-        },
-    )
+def test_nyaa_terms_follow_the_available_tvdb_translations():
+    chinese = {"language": "zho", "name": "葬送的芙莉莲"}
+    english = {"language": "eng", "name": "Frieren"}
+    raw = {"id": 6, "name": "葬送のフリーレン", "translations": {"nameTranslations": [english, chinese]}}
+    row = metadata.metadata_row("tvdb", "tv", raw)
     assert row["title"] == "葬送的芙莉莲"
     assert search.source_terms("nyaa", row) == ["Frieren BDRip", "Frieren", "葬送のフリーレン"]
+    # 没有拉丁译名就搜日文原名。仅有中文译名时不查 Nyaa。
+    raw["translations"]["nameTranslations"] = [chinese]
+    japanese = metadata.metadata_row("tvdb", "tv", raw)
+    assert search.source_terms("nyaa", japanese, season=1) == ["葬送のフリーレン"]
+    assert search.source_terms("nyaa", {"title": row["title"]}) == []
 
 
 @pytest.mark.integration

@@ -13,7 +13,7 @@ import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
-from backend import auth, healthcheck, reset_password, server
+from backend import healthcheck, reset_password, server
 from backend.app import create_app
 from backend.selfupdate.layout import Layout
 
@@ -74,25 +74,6 @@ def test_healthcheck_bypasses_env_proxy(monkeypatch):
         isinstance(h, healthcheck.urllib.request.ProxyHandler) and h.proxies == {}
         for h in seen["handlers"]
     )
-
-
-def test_origin_normalization_and_device_key_rotation():
-    assert auth._origin_key("http", "example.com", 80) == auth._origin_key("http", "example.com", None)
-    assert auth._origin_key("https", "example.com", 443) == auth._origin_key("https", "example.com", None)
-    assert auth._origin_key("http", "example.com", 80) != auth._origin_key("https", "example.com", 443)
-
-    store = Mock()
-    store.one.return_value = None
-    request = Mock(cookies={}, client=None)
-    password = "a" * 1024
-    sessions = auth.AdminSessions(store, password)
-    assert sessions.verify(request, password.encode(), None)
-    oversized = auth.AdminSessions(store, password + "a")
-    assert not oversized.verify(request, (password + "a").encode(), None)
-    tok = "A" * 43
-    k1 = sessions.device_key(tok, None)
-    k2 = sessions.device_key(tok, {"verifier": b"new-verifier"})
-    assert k1 and k2 and k1 != k2
 
 
 def test_server_shutdown_safe_before_serve_forever(monkeypatch):

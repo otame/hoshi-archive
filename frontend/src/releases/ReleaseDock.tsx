@@ -81,7 +81,7 @@ export function ReleaseDock({
             下载来源
             <select
               value={origin}
-              onChange={(e) => { setOrigin(e.target.value); setUseCloud(false); }}
+              onChange={(e) => { setOrigin(e.target.value); setUseCloud(false); range?.state.show(null); }}
             >
               {chosen.origins.map((o: Data) => (
                 <option key={o.id} value={o.id}>
@@ -91,7 +91,10 @@ export function ReleaseDock({
             </select>
           </label>
           {canUseCloud && (
-            <DownloadMethod value={useCloud} change={setUseCloud} hint="消耗配额" />
+            <DownloadMethod value={useCloud} change={value => {
+              setUseCloud(value);
+              range?.state.show(null);
+            }} hint="消耗配额" />
           )}
           {detail && (
             <a

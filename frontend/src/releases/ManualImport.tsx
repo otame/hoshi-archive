@@ -63,7 +63,7 @@ export function ManualImport({
           <WebSubtitles value={assumption} change={setAssumption} />
         </div>}
         {connected && <DownloadMethod className="inline import-row" value={manualCloud}
-          change={setManualCloud} hint="仅公开种子" />}
+          change={value => { setManualCloud(value); scope.show(null); }} hint="仅公开种子" />}
         {draft && !web && <p className="muted">按上方选择的范围整理。获取文件清单后，片单会提示可追加的季度和特别篇。</p>}
         {entry}
         <div className="inline import-row">

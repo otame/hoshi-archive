@@ -11189,6 +11189,13 @@ export interface components {
              */
             episode_offset?: number;
             /**
+             * Files
+             * @description 仅限电影。核对清单后选择正片编码，值为 movie 或空字符串（不入库）
+             */
+            files?: {
+                [key: string]: string;
+            } | null;
+            /**
              * Picks
              * @description 一部电影、一个整季包或多个单集
              */

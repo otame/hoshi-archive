@@ -87,7 +87,7 @@ def state(tmp_path):
 
 
 @pytest.mark.integration
-def test_backup_copies_every_database_consistently_while_the_app_writes(tmp_path, capsys):
+def test_cli_backs_up_animebd_state_consistently_while_the_app_writes(tmp_path):
     state = tmp_path / "state"
     version = _make_state(state)
     (state / "live" / "u2-session.json").write_text('{"cookie":"example=temporary"}', encoding="utf-8")
@@ -106,11 +106,17 @@ def test_backup_copies_every_database_consistently_while_the_app_writes(tmp_path
         writer.execute("INSERT INTO audit(time, action, detail) VALUES ('t', 'uncommitted', '')")
         dest = tmp_path / "backups" / "2026-12-10"
         before = datetime.now(UTC).replace(microsecond=0)
-        backup.main([str(dest), "--state", str(state)])
+        # 和运行中的应用分属不同进程，命令从环境变量取状态目录。
+        command = [sys.executable, "-m", "backend.backup", str(dest)]
+        env = {**os.environ, "ANIMEBD_STATE": str(state)}
+        done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
         writer.rollback()
 
-    out = capsys.readouterr().out
-    assert "备份完成" in out and "完整性检查通过" in out
+    assert done.returncode == 0, done.stderr
+    assert f"备份完成：{dest}" in done.stdout and "完整性检查通过" in done.stdout
+    assert (dest / "manifest.json").is_file()
+    again = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+    assert again.returncode == 1 and "目标文件夹不是空的" in again.stderr
     assert not (dest / "live" / "u2-session.json").exists()
 
     expected_dbs = [
@@ -306,6 +312,23 @@ def test_failed_backup_removes_what_it_wrote(state, tmp_path, monkeypatch, exist
 
 
 @pytest.mark.integration
+def test_failed_backup_preserves_concurrent_writes_to_the_destination(state, tmp_path, monkeypatch):
+    dest = tmp_path / "out"
+    dest.mkdir()
+    unrelated = dest / "family.txt"
+
+    def fail(source, target):
+        unrelated.write_text("keep")
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(backup, "copy_database", fail)
+    with pytest.raises(sqlite3.OperationalError):
+        backup.backup(state, dest)
+    assert unrelated.read_text() == "keep"
+    assert list(dest.iterdir()) == [unrelated]
+
+
+@pytest.mark.integration
 def test_failed_integrity_check_exits_with_code_3(state, tmp_path, monkeypatch, capsys):
     real = backup.copy_database
 
@@ -325,33 +348,6 @@ def test_failed_integrity_check_exits_with_code_3(state, tmp_path, monkeypatch, 
     manifest = json.loads((dest / "manifest.json").read_text(encoding="utf-8"))
     entry = next(f for f in manifest["files"] if f["path"] == "live/catalog.sqlite3")
     assert entry["integrity"].startswith("*** in database main ***")
-
-
-@pytest.mark.integration
-def test_module_entry_point_reads_animebd_state(state, tmp_path):
-    dest = tmp_path / "cli"
-    env = {**os.environ, "ANIMEBD_STATE": str(state)}
-    done = subprocess.run(
-        [sys.executable, "-m", "backend.backup", str(dest)],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert done.returncode == 0, done.stderr
-    assert f"备份完成：{dest}" in done.stdout
-    assert (dest / "manifest.json").is_file()
-    again = subprocess.run(
-        [sys.executable, "-m", "backend.backup", str(dest)],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert again.returncode == 1
-    assert "目标文件夹不是空的" in again.stderr
 
 
 class _Identity:
@@ -386,18 +382,6 @@ def _state(tmp_path, *modes):
     return tmp_path
 
 
-def test_drop_root_switches_to_the_account_that_owns_the_mode_folders(tmp_path, monkeypatch):
-    state = _state(tmp_path, "demo", "live")
-    identity = _Identity(monkeypatch, euid=0)
-    # 状态文件夹本身归 root（例如 root 建的符号链接、对应用的组可写的文件夹）也照样切换。
-    monkeypatch.setattr(backup.os, "lstat", _owners({
-        state: (0, 0), state / "demo": (1026, 100), state / "live": (1026, 100),
-    }))
-    assert backup.drop_root(state) == (1026, 100)
-    # 先清附加组、再换组、最后换用户：换了用户之后就没有权限再换组了。
-    assert identity.calls == [("groups", []), ("gid", 100), ("uid", 1026)]
-
-
 def test_drop_root_stays_root_when_the_app_itself_runs_as_root(tmp_path, monkeypatch):
     # PUID=0 时入口脚本不改所有者：状态文件夹可能归宿主机用户，里面的数据归 root。
     state = _state(tmp_path, "demo")
@@ -428,20 +412,6 @@ def test_main_refuses_inconsistent_owners_without_switching_identity_or_writing(
     assert identity.calls == []
 
 
-def test_main_drops_root_before_backing_up(tmp_path, monkeypatch):
-    order = []
-    monkeypatch.setattr(backup, "drop_root", lambda state: order.append(("drop", state)) or None)
-
-    def fake_backup(state, dest):
-        order.append(("backup", state))
-        raise backup.BackupError("停在这里")
-
-    monkeypatch.setattr(backup, "backup", fake_backup)
-    with pytest.raises(SystemExit):
-        backup.main([str(tmp_path / "dest"), "--state", str(tmp_path)])
-    assert order == [("drop", str(tmp_path)), ("backup", str(tmp_path))]
-
-
 @pytest.mark.parametrize(
     "error",
     [
@@ -449,14 +419,22 @@ def test_main_drops_root_before_backing_up(tmp_path, monkeypatch):
         sqlite3.OperationalError("attempt to write a readonly database"),
     ],
 )
-def test_main_explains_access_errors_after_switching(tmp_path, monkeypatch, error):
-    monkeypatch.setattr(backup, "drop_root", lambda state: (1026, 100))
+def test_main_switches_to_data_owner_before_backup_and_reports_access_errors(tmp_path, monkeypatch, error):
+    state = _state(tmp_path, "demo", "live")
+    identity = _Identity(monkeypatch, euid=0)
+    # 状态文件夹本身归 root 也要用数据目录的账号。保留真实的 drop_root，只替换系统调用。
+    monkeypatch.setattr(backup.os, "lstat", _owners({
+        state: (0, 0), state / "demo": (1026, 100), state / "live": (1026, 100),
+    }))
 
-    def denied(state, dest):
+    def denied(source, dest):
+        identity.calls.append(("backup", source))
         raise error
 
     monkeypatch.setattr(backup, "backup", denied)
     with pytest.raises(SystemExit) as exit_info:
-        backup.main([str(tmp_path / "dest"), "--state", str(tmp_path)])
+        backup.main([str(tmp_path / "dest"), "--state", str(state)])
+    # 附加组、主组都要在换用户前设好，且在读取任何数据之前必须完成降权。
+    assert identity.calls == [("groups", []), ("gid", 100), ("uid", 1026), ("backup", str(state))]
     message = str(exit_info.value.code)
     assert "1026:100" in message and "读取状态文件夹、写入目标文件夹" in message

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from typing import Annotated
 
 import pytest
-from api_shapes import check_shape
+from api_shapes import check_shape, documented_get
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
@@ -88,28 +88,17 @@ def seeded(tmp_path_factory, request):
 # ---- 响应形状 ----
 
 
-def documented_get(seeded, route, model, *, cid=None, params=None):
-    response = seeded.client.get(route.format(cid=cid), params=params)
-    assert response.status_code == 200, response.text
-    data = response.json()
-    check_shape(model, data)
-    documented = seeded.app.openapi()["paths"][route]["get"]["responses"]["200"]
-    schema = documented["content"]["application/json"]["schema"]
-    assert schema == {"$ref": f"#/components/schemas/{model.__name__}"}
-    return data
-
-
 def test_only_a_syncing_wall_page_can_have_an_unknown_page_count(seeded, monkeypatch):
     from backend.catalog import discovery
 
-    wall = documented_get(seeded, "/api/discovery", rs.WallPage)
+    wall = documented_get(seeded.client, "/api/discovery", rs.WallPage)
     assert wall["items"] and wall["complete"] is True and wall["total_pages"] > 0
-    airing = documented_get(seeded, "/api/discovery/airing", rs.AiringPage)
+    airing = documented_get(seeded.client, "/api/discovery/airing", rs.AiringPage)
     assert airing["complete"] is True and isinstance(airing["total_pages"], int)
 
     # 演示目录总是完整的；不让它同步，取一个还没有目录的年份，就是 live 首次打开时的样子。
     monkeypatch.setattr(discovery, "refresh", lambda *args, **kwargs: None)
-    data = documented_get(seeded, "/api/discovery", rs.WallPage, params={"year": 1999})
+    data = documented_get(seeded.client, "/api/discovery", rs.WallPage, params={"year": 1999})
     assert data["complete"] is False and data["total_pages"] is None
     assert data["status"] == "syncing"
     schemas = seeded.app.openapi()["components"]["schemas"]
@@ -120,30 +109,9 @@ def test_only_a_syncing_wall_page_can_have_an_unknown_page_count(seeded, monkeyp
         rs.AiringPage.model_validate({**data, "today_weekday": 1})
 
 
-@pytest.mark.parametrize(
-    "route, model, filled",
-    [
-        ("/api/collections", rs.CollectionList, ["items"]),
-        ("/api/tracking/dashboard", rs.TrackingDashboard, ["schedule", "recent_arrivals"]),
-        ("/api/tracking/badges", rs.NavBadges, []),
-        ("/api/tracking/season-end", rs.SeasonEndOverview, ["items"]),
-        ("/api/activity", rs.ActivityPage, ["items"]),
-        ("/api/spotlight", rs.Spotlight, ["shelves"]),
-        ("/api/upgrade", rs.UpgradeOverview, ["items", "groups"]),
-        ("/api/plex/status", rs.PlexStatus, []),
-        ("/api/catalog-refresh", rs.CatalogRefreshStatus, []),
-        ("/api/bangumi/status", rs.BangumiStatus, []),
-    ],
-)
-def test_documented_responses_match_real_ones(seeded, route, model, filled):
-    data = documented_get(seeded, route, model)
-    for key in filled:
-        assert data[key], f"演示数据里 {key} 是空的，校验不到形状"
-
-
 def test_collection_responses(seeded):
-    archive = documented_get(seeded, "/api/collections/{cid}", rs.CollectionDetail, cid=seeded.archive)
-    tracking = documented_get(seeded, "/api/collections/{cid}", rs.CollectionDetail, cid=seeded.tracking)
+    archive = documented_get(seeded.client, "/api/collections/{cid}", rs.CollectionDetail, cid=seeded.archive)
+    tracking = documented_get(seeded.client, "/api/collections/{cid}", rs.CollectionDetail, cid=seeded.tracking)
     assert archive["history"] and tracking["history"]
     assert "favorited_at" not in archive and "favorited_at" not in tracking
     assert "/api/collections/{cid}/favorite" not in seeded.app.openapi()["paths"]
@@ -151,23 +119,23 @@ def test_collection_responses(seeded):
     row = archive["report"]["rows"][0]
     assert row["candidates"] and "covering_transfers" in row
     route = "/api/collections/{cid}/subscription"
-    documented_get(seeded, route, rs.CollectionSubscription, cid=seeded.archive)
-    documented_get(seeded, route, rs.CollectionSubscription, cid=seeded.tracking)
-    documented_get(seeded, "/api/collections/{cid}/media-review", rs.MediaReviewOverview, cid=seeded.archive)
-    documented_get(seeded, "/api/collections/{cid}/subtitle-only", rs.SubtitleOnlyOverview, cid=seeded.archive)
+    documented_get(seeded.client, route, rs.CollectionSubscription, cid=seeded.archive)
+    documented_get(seeded.client, route, rs.CollectionSubscription, cid=seeded.tracking)
+    documented_get(seeded.client, "/api/collections/{cid}/media-review", rs.MediaReviewOverview, cid=seeded.archive)
+    documented_get(seeded.client, "/api/collections/{cid}/subtitle-only", rs.SubtitleOnlyOverview, cid=seeded.archive)
     dup_route = "/api/collections/{cid}/duplicates"
-    audit = documented_get(seeded, dup_route, rs.DuplicateAudit, cid=seeded.archive)
+    audit = documented_get(seeded.client, dup_route, rs.DuplicateAudit, cid=seeded.archive)
     assert audit["read_only"] is True
     assert set(seeded.app.openapi()["paths"][dup_route]) == {"get"}
 
 
 def test_settings_and_write_responses_match_the_documented_ones(seeded):
-    settings = documented_get(seeded, "/api/settings", rs.SettingsView)
+    settings = documented_get(seeded.client, "/api/settings", rs.SettingsView)
     assert set(settings) == set(rs.SettingsView.model_fields)
     writable = set(seeded.app.state.library.config()) - {"mode", "ffprobe"}
     assert set(rq.SettingsPatch.model_fields) == writable
 
-    documented_get(seeded, "/api/updates", rs.UpdateStatus)
+    documented_get(seeded.client, "/api/updates", rs.UpdateStatus)
     client = seeded.client
     check_shape(rs.SettingsView, client.put("/api/settings", json={}).json())
     route = "/api/discovery/{subject_id}/favorite"
@@ -358,7 +326,7 @@ def test_fields_keep_only_what_was_asked_for(seeded):
     listed = client.get("/api/collections", params={"fields": "id,state"}).json()
     assert {tuple(item) for item in listed["items"]} == {("id", "state")}
     # 只取几项的请求不能顶掉完整列表的缓存。
-    assert "readiness" in client.get("/api/collections").json()["items"][0]
+    assert "readiness" in documented_get(client, "/api/collections", rs.CollectionList)["items"][0]
     plan = client.post(address + "/plans", params={"fields": "id,plan_version"})
     assert plan.status_code == 200 and set(plan.json()) == {"id", "plan_version"}
     wrong = client.get(address, params={"fields": "id,staet"})
