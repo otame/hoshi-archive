@@ -9,6 +9,7 @@ import re
 import types
 import typing
 from functools import cache
+from weakref import WeakKeyDictionary
 
 from fastapi import FastAPI
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -64,12 +65,18 @@ def _named(models, schema):
 
 
 _documented = {}
+_isolated = WeakKeyDictionary()
 
 
 def _operations(app):
     """[(方法, 地址的正则, 200 响应的模型, 请求体的模型)]，顺序和路由表一致；取自接口文档。"""
-    key = (app.title, app.version, len(app.routes))
-    if key not in _documented:
+    # create_app 创建的完整片库共用一套路由。独立测试应用即使路由数相等，
+    # 也可能分别挂了一个接口和一整个路由组，按实例缓存并随实例释放。
+    if hasattr(app.state, "library") and hasattr(app.state, "updater"):
+        documented, key = _documented, (app.title, app.version, len(app.routes))
+    else:
+        documented, key = _isolated, app
+    if key not in documented:
         models, found = _models(), []
         for template, operations in app.openapi()["paths"].items():
             pattern = re.compile(re.sub(r"\\\{[^}]*\\\}", "[^/]+", re.escape(template)))
@@ -81,8 +88,8 @@ def _operations(app):
                     _named(models, reply.get("application/json", {}).get("schema")),
                     _named(models, body.get("application/json", {}).get("schema")),
                 ))
-        _documented[key] = found
-    return _documented[key]
+        documented[key] = found
+    return documented[key]
 
 
 def _operation(app, method, path):
