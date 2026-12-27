@@ -147,14 +147,24 @@ export function settledFault(c: CollectionBase): string {
 }
 
 /**
- * 没到「每一集就绪」，但眼下没有要做的：点名要的集都到了，或者剩下的都只能等——还没播出，
- * 或者正在追更、刚播出不久，字幕组还没发。追更暂停时等不来新的发布，不算后一种。
+ * 片单还没结束，但眼下不用处理。点名要的集都到了就算补齐。
+ * 已经追平、只剩未播出的集或还在等字幕组发布的作品都归入等待更新。
  */
 export function restingAs(c: CollectionBase): "topped" | "upcoming" | null {
   if (statusTone(c) === "warn" || c.cancelled || controlNames[c.state]) return null;
   const r = c.readiness;
   if (!r) return null;
   if (r.requested && r.requested.done >= r.requested.total) return "topped";
+  // 追更期间即使当前集数全部就绪，停订前 done 仍为 false。
+  if (
+    c.lifecycle === "tracking" &&
+    c.subscription?.enabled &&
+    c.subscription.status === "active" &&
+    r.total > 0 &&
+    r.ready === r.total
+  ) {
+    return "upcoming";
+  }
   const open = Object.entries(r.stages).reduce(
     (sum, [stage, count]) => sum + (stage === "ready" || stage === "library" ? 0 : count),
     0,
