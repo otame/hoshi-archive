@@ -258,8 +258,8 @@ def plex_world(tmp_path, monkeypatch):
     monkeypatch.setattr(plex_orders, "_put", put)
     logged = []
     world = dict(
-        root=state, config=config, sections=sections, sent=sent, offered=offered,
-        logged=logged, activity=lambda kind, note: logged.append((kind, note)),
+        root=state, config=config, sections=sections, sent=sent, offered=offered, client=client,
+        logged=logged, activity=lambda kind, note, **kwargs: logged.append((kind, note)),
         ours=plex_show("55", "2", show),
         # 同一部剧在另一个媒体库里也有一份（比如追番目录），那份不归这张片单。
         other=plex_show("77", "3", tmp_path / "Airing" / "星轨档案"),
@@ -307,6 +307,52 @@ def test_plex_without_the_group_is_refreshed_once_then_reported(plex_world):
     # 之后隔几个小时才再试。
     w["sent"].clear()
     assert run(1000 + plex_orders._SETTLE + 60) == [] and w["sent"] == []
+
+
+def test_plex_order_recovery_is_scoped_to_server_and_show(plex_world, monkeypatch):
+    w = plex_world
+    client = w["client"]
+    lib = client.app.state.library
+
+    def apply(key, now, url="http://plex:32400"):
+        return plex_orders.apply(
+            w["root"], {**w["config"], "plex_url": url}, [{**w["ours"], "rating_key": key}],
+            w["sections"], lib.record_activity, now=now,
+        )
+
+    def fail(*args):
+        raise plex.PlexError("无法连接")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(plex_orders, "_ordering_setting", fail)
+        assert not apply("55", 1000)
+        assert not apply("77", 1000)
+    assert client.get("/api/activity").json()["attention_count"] == 2
+    assert apply("55", 10**9) == ["55"]
+    assert apply("77", 10**9, "http://other:32400") == ["77"]
+    assert client.get("/api/activity").json()["attention_count"] == 1
+    assert apply("77", 10**9) == ["77"]
+    assert client.get("/api/activity").json()["attention_count"] == 0
+
+
+def test_plex_sync_recognizes_manually_corrected_order_once(plex_world, monkeypatch):
+    w = plex_world
+    client = w["client"]
+    log = client.app.state.library.record_activity
+
+    def fail(*args):
+        raise plex.PlexError("无法连接")
+
+    monkeypatch.setattr(plex_orders, "_ordering_setting", fail)
+    plex_orders.apply(w["root"], w["config"], [w["ours"]], w["sections"], log)
+    assert client.get("/api/activity").json()["attention_count"] == 1
+    corrected = {**w["ours"], "show_ordering": "tmdb_" + SPLIT_ID}
+    for _ in range(2):
+        assert plex_orders.apply(w["root"], w["config"], [corrected], w["sections"], log) == []
+    history = client.get("/api/activity").json()
+    assert history["attention_count"] == 0
+    assert sum(r["label"] == "调整 Plex 集序" for r in history["items"]) == 1
+    assert not w["sent"]
 
 
 def test_plex_order_is_left_alone_without_published_files_or_a_clear_show(plex_world, tmp_path):

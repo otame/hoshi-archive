@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+from concurrent.futures import Future
 from pathlib import Path
 from urllib.parse import quote
 
@@ -455,8 +456,15 @@ def test_web_movie_rechecks_search_results_and_rejects_episode_picks(app, monkey
     submit(client, result, [{**pick(movie), "target_key": "movie"}], 422)
     submit(client, result, [pick(movie)], 422, episode_offset=1)
     submit(client, result, [{**pick(movie), "episode_offset": 1}], 422)
-    assert not app.state.library.store.one("SELECT 1 FROM collections")
-    assert submit(client, result, [pick(movie)])["transfers"][0]["tier"] == "web"
+    submit(client, result, [pick(movie)], 422, files={"film.mkv": "S01E01"})
+    lib = app.state.library
+    assert not lib.store.one("SELECT 1 FROM collections")
+    files = {"HEVC.mkv": "movie", "AVC.mkv": ""}
+    accepted = submit(client, result, [pick(movie)], files=files)
+    assert accepted["transfers"][0]["tier"] == "web"
+    assert submit(client, result, [pick(movie)], files=files) == accepted
+    task, = service.list_transfers(lib.folder, lib.config(), accepted["collection_id"])
+    assert service._link_meta(task)["selected"]["files"] == files
 
 
 @pytest.mark.integration
@@ -827,6 +835,12 @@ def test_web_source_restrictions_and_cross_search(app):
 
 @pytest.fixture
 def web_cloud_search(tmp_path, monkeypatch):
+    def submit_immediately(fn, *args, **kwargs):
+        # 同步执行并直接暴露异常，成功时保留线程池返回 Future 的契约。
+        task = Future()
+        task.set_result(fn(*args, **kwargs))
+        return task
+
     targets = [{"season": 1, "episode": n, "key": KEYS[n - 1]} for n in (1, 2)]
     items = [
         sources.make_item("mikan", f"[Group] Show [{n}]", f"/Home/Episode/{n}",
@@ -835,7 +849,7 @@ def web_cloud_search(tmp_path, monkeypatch):
     ]
     monkeypatch.setattr("backend.catalog.metadata.get_episodes", lambda *args: targets)
     monkeypatch.setattr(search, "mikan_items", lambda *args: items)
-    monkeypatch.setattr(search._pool, "submit", lambda fn, *args: fn(*args))
+    monkeypatch.setattr(search._pool, "submit", submit_immediately)
     monkeypatch.setattr(cloud_jobs.openlist, "read", lambda root: {"id": "test", "folder": "/archive"})
     with TestClient(create_app(tmp_path, "live", start_worker=False)) as client:
         lib = client.app.state.library

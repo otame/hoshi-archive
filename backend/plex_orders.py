@@ -163,6 +163,25 @@ def _group_name(config, want):
         return ""
 
 
+def _note_recoveries(root, corrected, activity):
+    """Plex 已显示目标集序时，也能结清曾经调整失败的记录。"""
+    if not activity or not corrected:
+        return
+    with readonly_library(root) as con:
+        if con is None:
+            return
+        pending = con.execute(
+            """SELECT entity FROM audit
+               WHERE action IN ('plex_order_error', 'plex_order') AND collection_id IS NULL
+               GROUP BY entity
+               HAVING MAX(CASE WHEN action='plex_order_error' THEN seq ELSE 0 END)
+                    > MAX(CASE WHEN action='plex_order' THEN seq ELSE 0 END)"""
+        ).fetchall()
+    for (entity,) in pending:
+        if entity in corrected:
+            activity("plex_order", f"Plex 里「{corrected[entity]}」的集序已与片单一致", entity=entity)
+
+
 def apply(root, config, works, sections, activity=None, *, now=None):
     """读完 Plex 媒体库之后调用：把放着剧集组片单的剧改成同一个剧集组。
 
@@ -173,22 +192,25 @@ def apply(root, config, works, sections, activity=None, *, now=None):
     if not targets:
         return []
     mounts = plex.library_mounts(config, works)
-    plans = [
-        (want, show)
-        for want in targets
-        for show in shows_for(want, works, sections, config, mounts)
-        if want["group"] not in str(show.get("show_ordering") or "").lower()
-    ]
+    server = plex._server_id(config)
+    plans, corrected = [], {}
+    for want in targets:
+        for show in shows_for(want, works, sections, config, mounts):
+            title = (show.get("titles") or [want["title"]])[0] or want["title"]
+            memo_key = f"group_order:{server}:{show['rating_key']}"
+            if want["group"] in str(show.get("show_ordering") or "").lower():
+                corrected[memo_key] = title
+            else:
+                plans.append((want, show, title, memo_key))
+    _note_recoveries(root, corrected, activity)
     if not plans:
         return []
     now = time.time() if now is None else now
-    server = plex._server_id(config)
     base = config["plex_url"].rstrip("/")
     changed = []
     with closing(plex._db(root)) as conn, plex._session(config) as session:
-        for want, show in plans:
+        for want, show, title, memo_key in plans:
             rating_key = show["rating_key"]
-            memo_key = f"group_order:{server}:{rating_key}"
             try:
                 last = json.loads(plex._meta_get(conn, memo_key) or "{}")
             except ValueError:
@@ -199,7 +221,6 @@ def apply(root, config, works, sections, activity=None, *, now=None):
                 wait = _SETTLE if last.get("result") == "refreshed" else _RETRY
                 if now - float(last.get("at") or 0) < wait:
                     continue
-            title = (show.get("titles") or [want["title"]])[0] or want["title"]
             name = _group_name(config, want)
             shown = f"「{name}」" if name else want["group"]
             path = f"/library/metadata/{rating_key}"
@@ -235,5 +256,8 @@ def apply(root, config, works, sections, activity=None, *, now=None):
             plex._meta_set(conn, memo_key, json.dumps(memo))
             conn.commit()
             if note and activity:
-                activity("plex_order" if memo["result"] == "switched" else "plex_order_error", note)
+                activity(
+                    "plex_order" if memo["result"] == "switched" else "plex_order_error",
+                    note, entity=memo_key,
+                )
     return changed

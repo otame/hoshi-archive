@@ -12,6 +12,7 @@ Plex files as S01E13–E24 starts at S01E13). An entry spread over several Plex 
 left alone rather than guessed.
 """
 
+import hashlib
 import json
 import logging
 import sqlite3
@@ -81,16 +82,27 @@ class BangumiError(ValueError):
         self.status = status
 
 
+def _migrate_v2(conn):
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS finishing(
+            account TEXT NOT NULL, subject INTEGER NOT NULL,
+            PRIMARY KEY(account, subject))"""
+    )
+
+
+_MIGRATIONS = {2: _migrate_v2}
+
+
 def _db(root):
     conn = sqlite3.connect(Path(root) / "bangumi.sqlite3", timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=15000")
-    migrate_schema(conn, _SCHEMA)
+    migrate_schema(conn, _SCHEMA, _MIGRATIONS)
     return conn
 
 
 def _database(root):
-    return db_transaction(Path(root) / "bangumi.sqlite3", _SCHEMA, base_version=1, timeout=15)
+    return db_transaction(Path(root) / "bangumi.sqlite3", _SCHEMA, _MIGRATIONS, timeout=15)
 
 
 def _meta(conn, key, default=""):
@@ -103,6 +115,17 @@ def _set_meta(conn, **values):
         "INSERT OR REPLACE INTO meta(key, value) VALUES(?,?)",
         [(k, str(v)) for k, v in values.items()],
     )
+
+
+def _token_id(config):
+    token = str(config.get("bangumi_token") or "").strip()
+    return hashlib.sha256(token.encode()).hexdigest() if token else ""
+
+
+def _account(conn, config):
+    """只有凭据与最近成功读取的收藏一致时才可读取或回写。"""
+    key = _token_id(config)
+    return _meta(conn, "account") if key and key == _meta(conn, "token_id") else ""
 
 
 def _call(config, method, path, *, params=None, data=None, timeout=None):
@@ -212,13 +235,23 @@ def sync(root, config, activity=None):
         conn.execute("DELETE FROM collection")
         conn.executemany("INSERT OR REPLACE INTO collection VALUES(?,?,?,?,?)", rows)
         conn.execute("DELETE FROM pushed WHERE account<>?", (account,))
+        # 已改为其他状态、取消收藏或切换账号，均不再继续先前的整部标记。
+        conn.execute(
+            """DELETE FROM finishing WHERE account<>? OR subject NOT IN
+               (SELECT subject FROM collection WHERE account=? AND type=?)""",
+            (account, account, CODES["watching"]),
+        )
+        if _meta(conn, "account") != account:
+            _set_meta(conn, pushed=0)
         _set_meta(
             conn,
+            token_id=_token_id(config),
             account=account,
             username=user["username"],
             nickname=user.get("nickname") or user["username"],
             synced=time.time(),
             error="",
+            push_error="",
         )
     with _cache_lock:
         _cache.pop(str(root), None)
@@ -233,9 +266,12 @@ def sync(root, config, activity=None):
     return counts
 
 
-def _record_error(root, message):
+def _record_error(root, config, message, *, writing=False):
     with _database(root) as conn:
-        _set_meta(conn, error=message, attempted=time.time())
+        if writing:
+            _set_meta(conn, push_error=message)
+        else:
+            _set_meta(conn, error=message, error_token=_token_id(config), attempted=time.time())
 
 
 def collection_map(root, config) -> dict[int, str]:
@@ -244,7 +280,10 @@ def collection_map(root, config) -> dict[int, str]:
         return {}
     try:
         with _database(root) as conn:
-            account = _meta(conn, "account")
+            conn.execute("BEGIN")
+            account = _account(conn, config)
+            if not account:
+                return {}
             stamp = account + ":" + _meta(conn, "synced")
             with _cache_lock:
                 cached = _cache.get(str(root))
@@ -315,7 +354,10 @@ def collected_cards(root, config, kinds=(CODES["watching"],), limit=None):
         return []
     try:
         with _database(root) as conn:
-            account = _meta(conn, "account")
+            conn.execute("BEGIN")
+            account = _account(conn, config)
+            if not account:
+                return []
             marks = ",".join("?" * len(kinds))
             rows = conn.execute(
                 f"""SELECT subject, type, subject_json FROM collection
@@ -416,7 +458,15 @@ def push(root, config, activity=None):
     if not config.get("bangumi_sync_watched") or not config.get("plex_url"):
         return {"marked": 0}
     with _database(root) as conn:
-        account = _meta(conn, "account")
+        conn.execute("BEGIN")
+        account = _account(conn, config)
+        if not account:
+            return {"marked": 0}
+        finishing = {
+            int(row["subject"]) for row in conn.execute(
+                "SELECT subject FROM finishing WHERE account=?", (account,)
+            )
+        }
         rows = conn.execute(
             f"SELECT subject, type, subject_json FROM collection WHERE account=? AND type IN ({','.join('?' * len(FOLLOWED))})",
             (account, *FOLLOWED),
@@ -424,7 +474,7 @@ def push(root, config, activity=None):
         done = {}
         for row in conn.execute("SELECT subject, slot FROM pushed WHERE account=?", (account,)):
             done.setdefault(int(row["subject"]), set()).add(row["slot"])
-    if not account or not rows:
+    if not rows:
         return {"marked": 0}
     kinds = {int(r["subject"]): int(r["type"]) for r in rows}
     cards = []
@@ -455,12 +505,18 @@ def push(root, config, activity=None):
         mark, settled = plan_marks(card, episodes, done.get(subject, set()))
         if not settled:
             continue
-        finished = False
+        finished = bool(mark or subject in finishing) and bool(episodes) and all(
+            int(e.get("type") or 0) == 2 or int(e["episode"]["id"]) in mark for e in episodes
+        )
         if mark:
             if kinds[subject] != CODES["watching"]:
                 # Bangumi only keeps episode progress on an entry being watched.
                 _call(config, "POST", f"/v0/users/-/collections/{subject}", data={"type": CODES["watching"]})
                 kinds[subject] = CODES["watching"]
+            if finished:
+                # 最后一集写入成功后，即使进程退出或整部请求失败也要能继续。
+                with _database(root) as conn:
+                    conn.execute("INSERT OR IGNORE INTO finishing VALUES(?,?)", (account, subject))
             _call(
                 config,
                 "PATCH",
@@ -468,24 +524,22 @@ def push(root, config, activity=None):
                 data={"episode_id": mark, "type": 2},
             )
             marked_total += len(mark)
-            finished = bool(episodes) and all(
-                int(e.get("type") or 0) == 2 or int(e["episode"]["id"]) in mark for e in episodes
+        if finished:
+            _call(config, "POST", f"/v0/users/-/collections/{subject}", data={"type": CODES["done"]})
+            kinds[subject] = CODES["done"]
+        if activity and mark:
+            numbers = sorted(
+                int(n) for n, e in _numbered(episodes).items() if int(e["episode"]["id"]) in mark
             )
-            if finished:
-                _call(config, "POST", f"/v0/users/-/collections/{subject}", data={"type": CODES["done"]})
-                kinds[subject] = CODES["done"]
-            if activity:
-                numbers = sorted(
-                    int(n) for n, e in _numbered(episodes).items() if int(e["episode"]["id"]) in mark
-                )
-                shown = "、".join(str(n) for n in numbers[:6]) + ("…" if len(numbers) > 6 else "")
-                activity(
-                    "bangumi_watch",
-                    f"《{card.get('title') or subject}》第 {shown} 集已在 Bangumi 标为看过"
-                    + ("，整部标为看过" if finished else ""),
-                )
+            shown = "、".join(str(n) for n in numbers[:6]) + ("…" if len(numbers) > 6 else "")
+            activity(
+                "bangumi_watch",
+                f"《{card.get('title') or subject}》第 {shown} 集已在 Bangumi 标为看过"
+                + ("，整部标为看过" if finished else ""),
+            )
         now = time.time()
         with _database(root) as conn:
+            conn.execute("DELETE FROM finishing WHERE account=? AND subject=?", (account, subject))
             conn.executemany(
                 "INSERT OR REPLACE INTO pushed VALUES(?,?,?,?,?)",
                 [(account, subject, _slot_key(slot), episode, now) for slot, episode in settled],
@@ -494,7 +548,7 @@ def push(root, config, activity=None):
                 "UPDATE collection SET type=? WHERE account=? AND subject=?",
                 (kinds[subject], account, subject),
             )
-            _set_meta(conn, pushed=now, error="")
+            _set_meta(conn, pushed=now, push_error="")
         with _cache_lock:
             _cache.pop(str(root), None)
     return {"marked": marked_total}
@@ -512,7 +566,11 @@ def status(root, config, worker=None):
     if not configured:
         return {**out, "account": None, "counts": {}, "synced": 0, "error": ""}
     with _database(root) as conn:
-        account = _meta(conn, "account")
+        conn.execute("BEGIN")
+        account = _account(conn, config)
+        if not account:
+            error = _meta(conn, "error") if _meta(conn, "error_token") == _token_id(config) else ""
+            return {**out, "account": None, "counts": {}, "synced": 0, "error": error}
         counts = {name: 0 for name in TYPES.values()}
         for row in conn.execute(
             "SELECT type, COUNT(*) AS n FROM collection WHERE account=? GROUP BY type", (account,)
@@ -533,7 +591,7 @@ def status(root, config, worker=None):
             "synced": float(_meta(conn, "synced", "0") or 0),
             "pushed": float(_meta(conn, "pushed", "0") or 0),
             "matched": int(marked),
-            "error": _meta(conn, "error"),
+            "error": _meta(conn, "error") or _meta(conn, "push_error"),
         }
 
 
@@ -594,7 +652,9 @@ class BangumiWorker(BackgroundService):
         now = time.time()
         # A failed read is tried again after ten minutes, a good one every few hours.
         due = now - attempted >= 600 if failed else now - synced >= SYNC_INTERVAL
-        if self._sync_now or changed_token or due:
+        # 写入失败后先重读收藏，以免把用户已经取消的条目标为整部看过。
+        retry_write = self._push_retry_at and now >= self._push_retry_at
+        if self._sync_now or changed_token or due or (retry_write and not failed):
             self._sync_now = False
             self._token_seen = token
             self.busy = True
@@ -602,7 +662,7 @@ class BangumiWorker(BackgroundService):
                 sync(root, config, self.library.record_activity)
             except (BangumiError, CatalogError, sqlite3.Error) as exc:
                 self._note(exc)
-                _record_error(root, str(exc))
+                _record_error(root, config, str(exc))
                 self.library.record_activity("bangumi_error", str(exc))
                 return
             except Exception:
@@ -613,7 +673,11 @@ class BangumiWorker(BackgroundService):
                 self.busy = False
             self._plex_seen = None
             self._push_retry_at = 0.0
+        elif failed:
+            return
         if not config.get("bangumi_sync_watched") or not config.get("plex_url"):
+            return
+        if self._sync_now or self.library.config().get("bangumi_token") != config.get("bangumi_token"):
             return
         seen = plex.watch_generation(root, config)
         if seen == self._plex_seen or time.time() < self._push_retry_at:
@@ -625,7 +689,7 @@ class BangumiWorker(BackgroundService):
         except (BangumiError, CatalogError) as exc:
             self._note(exc)
             message = f"未能在 Bangumi 标记看过：{exc}"
-            _record_error(root, message)
+            _record_error(root, config, message, writing=True)
             if message != self._push_error:
                 # One entry per problem, not one every half minute while it lasts.
                 self.library.record_activity("bangumi_error", message)
@@ -656,5 +720,5 @@ def sync_now(request: Request):
     try:
         sync(lib.folder, config, lib.record_activity)
     except BangumiError as exc:
-        _record_error(lib.folder, str(exc))
+        _record_error(lib.folder, config, str(exc))
     return status(lib.folder, config, worker)

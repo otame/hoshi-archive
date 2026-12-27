@@ -20,7 +20,7 @@ from media_fixtures import (  # noqa: F401
 )
 
 from backend.media import approval, ledger, publish, replace, staging, workflow
-from backend.media.core import media_executable, probe, stamp
+from backend.media.core import MediaError, media_executable, probe, stamp
 from backend.media.subtitles import database as operations_db
 
 pytestmark = pytest.mark.integration
@@ -604,22 +604,114 @@ def test_old_version_keeps_its_place_while_the_new_copy_is_made(lib, monkeypatch
     assert (dest.parent / "Other" / "NCOP1.mkv").read_bytes() == b"OP"
 
 
-def test_interrupted_replacement_is_undone_then_redone(lib):
-    from backend.media.replace import begin_episode
-
+def _staged_replacement(lib, subtitle=False, *, large=False):
     _, web_plan, bd, bd_assets = _web_then_bd_plan(lib)
     dest = Path(web_plan["rows"][0]["destination"])
     c = lib.collection(bd["id"])
     cfg = lib._config_for(c)
+    if large:
+        video = Path(bd_assets[0]["path"])
+        video.write_bytes(b"bd" * 32768)
+        bd_assets[0]["size"] = video.stat().st_size
+    if subtitle:
+        data = ASS.replace("你好", "新版") + ("\n;" + " " * 65536 if large else "")
+        bd_assets.append(_file(
+            lib, Path(bd_assets[0]["relative"]).stem + ".chs.ass", data,
+            "tr_bd", "bdrip", bd_assets[0]["release"],
+        ))
     plan = workflow.build_plan(lib.folder, cfg, c, bd_assets, c["decisions"])
     ops = [f for f in plan["files"] if f["key"] == "S01E01"]
     video = next(f for f in ops if f["kind"] == "video")
-    # 模拟进程在旧文件移开之后、新文件写入之前退出。
-    begin_episode(
+    job = replace.begin_episode(
         lib.folder, cfg, c, "S01E01", video["replaces"], ops=ops,
         tier="bdrip", version_id=video["version_id"],
     )
     assert not dest.exists()
+    return bd, bd_assets, dest, cfg, ops, job
+
+
+def _install_before_crash(lib, cfg, ops, job, kind):
+    op = next(f for f in ops if f["kind"] == kind)
+    dst = Path(op["destination"])
+    publish._write(
+        lib.folder, cfg, Path(cfg["tv_root"]), Path(op["source"]), dst, op["stamp"], "copy",
+    )
+    saved = next(
+        Path(s["moved"]) for g in job["plan"]["groups"] for s in g["files"] if s["path"] == str(dst)
+    )
+    return dst, saved
+
+
+@pytest.mark.parametrize("after_commit", [False, True], ids=["staged", "deleting"])
+def test_recovery_keeps_old_video_when_new_install_changed(lib, monkeypatch, after_commit):
+    bd, _, _, cfg, ops, job = _staged_replacement(lib)
+    dest, old = _install_before_crash(lib, cfg, ops, job, "video")
+    assert dest.read_bytes() == b"bd" and old.read_bytes() == b"web"
+    if after_commit:
+        def interrupt(*args):
+            raise InterruptedError
+
+        with monkeypatch.context() as patch:
+            patch.setattr(replace, "_remove", interrupt)
+            with pytest.raises(InterruptedError):
+                replace.finish_job(lib.folder, job["id"])
+    dest.write_bytes(b"")
+    with pytest.raises(MediaError) as conflict:
+        replace.recover_jobs(lib.folder, bd["id"])
+    assert conflict.value.code == "TARGET_CONFLICT"
+    assert dest.read_bytes() == b"" and old.read_bytes() == b"web"
+    if not after_commit:
+        assert not _replace_rows(lib)
+        dest.unlink()
+        assert replace.recover_jobs(lib.folder, bd["id"]) == [("restored", [])]
+        assert dest.read_bytes() == b"web"
+
+
+@pytest.mark.parametrize("kind", ["subtitle", "video"])
+def test_recovery_rechecks_same_stamp_copy_before_deleting(lib, kind):
+    bd, _, _, cfg, ops, job = _staged_replacement(lib, subtitle=kind == "subtitle")
+    dest, old = _install_before_crash(lib, cfg, ops, job, kind)
+    prior = old.read_bytes()
+    st = dest.stat()
+    edited = b"x" * st.st_size
+    dest.write_bytes(edited)
+    os.utime(dest, ns=(st.st_atime_ns, st.st_mtime_ns))
+    with pytest.raises(MediaError) as conflict:
+        replace.recover_jobs(lib.folder, bd["id"])
+    assert conflict.value.code == "TARGET_CONFLICT"
+    assert dest.read_bytes() == edited and old.read_bytes() == prior
+
+
+@pytest.mark.parametrize("kind", ["subtitle", "video"])
+def test_recovery_rechecks_unsampled_bytes_before_deleting(lib, kind):
+    bd, _, _, cfg, ops, job = _staged_replacement(lib, subtitle=kind == "subtitle", large=True)
+    dest, old = _install_before_crash(lib, cfg, ops, job, kind)
+    prior = old.read_bytes()
+    st = dest.stat()
+    with dest.open("r+b") as out:
+        out.seek(8192)
+        out.write(b"edit")
+    os.utime(dest, ns=(st.st_atime_ns, st.st_mtime_ns))
+    with pytest.raises(MediaError) as conflict:
+        replace.recover_jobs(lib.folder, bd["id"])
+    assert conflict.value.code == "TARGET_CONFLICT"
+    assert dest.read_bytes()[8192:8196] == b"edit" and old.read_bytes() == prior
+
+
+def test_recovery_keeps_edited_subtitle_and_old_copy(lib):
+    bd, _, _, cfg, ops, job = _staged_replacement(lib, subtitle=True)
+    dest, old = _install_before_crash(lib, cfg, ops, job, "subtitle")
+    dest.write_bytes(b"personal subtitle")
+    with pytest.raises(MediaError) as conflict:
+        replace.recover_jobs(lib.folder, bd["id"])
+    assert conflict.value.code == "TARGET_CONFLICT"
+    assert dest.read_bytes() == b"personal subtitle" and old.read_bytes() == ASS.encode()
+    assert not _replace_rows(lib)
+
+
+def test_interrupted_replacement_is_undone_then_redone(lib):
+    # 模拟进程在旧文件移开之后、新文件写入之前退出。
+    bd, bd_assets, dest, cfg, _, _ = _staged_replacement(lib)
     _run(lib, bd, bd_assets)  # Recovery puts the old file back first.
     _, result, _, report = _run(lib, bd, bd_assets)
     assert not result["issues"]
@@ -1117,6 +1209,29 @@ def test_plex_folders_of_another_work_or_chapter_are_not_used(lib):
             (other["id"], "movie", "x", str(root / "虹咲" / "驹田.mkv")),
         )
     assert folder("虹咲/main.mkv") == LOVELIVE["title"]
+
+
+def test_reunite_uses_identical_movie_target_with_its_own_timestamp(lib, monkeypatch):
+    from backend.media import naming, relocation
+
+    c, bd, second = _komada(lib)
+    old = _outside(second.parent / "驹田蒸馏所 WEB" / KOMADA_WEB)
+    _outside(old.with_name("Fonts.7z"))
+    _with_plex_files(lib, monkeypatch, [old])
+    with monkeypatch.context() as before:
+        before.setattr(naming, "_plex_folder", lambda *a: None)
+        _run(lib, c, bd)
+    c = lib.collection(c["id"])
+    film = second / (KOMADA["title"] + ".mkv")
+    twin = _outside(old.with_name(film.name), film.read_bytes())
+    os.utime(twin, (1234567, 1234567))
+    before = stamp(twin)
+    lib._reunite_film(c, lib._config_for(c))
+    assert relocation.pending(lib.folder, c["id"]) is None
+    assert not film.exists() and stamp(twin) == before and twin.read_bytes() == b"bd"
+    with operations_db(lib.folder) as db:
+        assert publish.owns_file(db, twin)
+        assert db.execute("SELECT dest FROM published WHERE collection=?", (c["id"],)).fetchone()[0] == str(twin)
 
 
 def test_a_movie_published_into_a_second_folder_moves_back(lib, monkeypatch):

@@ -23,6 +23,7 @@ def background_services(state):
         "subtitle_autofill": state.subtitle_autofill,
         "bangumi": state.bangumi,
         "cloud_worker": state.cloud_worker,
+        "baidu_worker": state.baidu_worker,
         **{s.thread_name.replace("-", "_"): s for s in state.library.services},
     }
 
@@ -30,6 +31,8 @@ def background_services(state):
 def component_states(state):
     """两个探针只检查进程内线程状态，保留原四个字段。"""
     states = {name: service.health() for name, service in background_services(state).items()}
+    if state.updater.recovery_failed:
+        states["startup"] = "failing"
     components = {k: states.pop(k) for k in ("worker", "scheduler", "rss_poller", "upgrade_scanner")}
     for status in ("stopped", "failing"):
         if status in states.values() or components["worker"] == status:

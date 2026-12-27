@@ -13,6 +13,7 @@ import sqlite3
 import threading
 import time
 from collections import Counter
+from weakref import WeakKeyDictionary
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -21,9 +22,28 @@ log = logging.getLogger(__name__)
 #: health() 的这两种状态都算健康：线程在跑，或者这次进程根本没启动它。
 HEALTHY = frozenset({"running", "disabled"})
 
+# 部分写入交给独立线程或线程池，外层请求、调度轮次会先结束。更新前也要等它们。
+_writers_lock = threading.Lock()
+_writers = WeakKeyDictionary()
+
+
+def track_writer(folder, task):
+    """启动任务的请求或上级任务结束前登记。弱引用不会延长任务的生命周期。"""
+    with _writers_lock:
+        _writers[task] = str(folder)
+
+
+def pending_writers(folder):
+    with _writers_lock:
+        return sum(
+            task.is_alive() if isinstance(task, threading.Thread) else not task.done()
+            for task, root in _writers.items() if root == str(folder)
+        )
+
+
 # 诊断只暴露约定的错误码。即使上游把响应原文塞进 code 也不能带到接口中。
 _CODES = frozenset({
-    "AUTH_REQUIRED", "CLIENT_CHANGED", "CLIENT_REJECTED", "CLIENT_VERSION",
+    "AUTH_REQUIRED", "BAIDU", "CLIENT_CHANGED", "CLIENT_REJECTED", "CLIENT_VERSION",
     "CONFIG_REQUIRED", "INVALID_KEY", "INVALID_RESPONSE", "RATE_LIMITED",
     "RESPONSE_LIMIT", "UPSTREAM_HTTP", "UPSTREAM_REDIRECT", "UPSTREAM_TIMEOUT",
     "UPSTREAM_UNAVAILABLE", "WAIT_FILES", "PATH_UNMAPPED", "LIBRARY_UNMOUNTED",

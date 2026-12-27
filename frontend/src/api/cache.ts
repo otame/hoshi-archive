@@ -12,11 +12,14 @@ interface Entry<T> {
   data?: T;
   at: number;
   pending?: Promise<T>;
+  reuseMs?: number;
 }
 
 export interface AskOptions<T> {
   /** 不接正在路上的请求，重新问一遍；原来那次的结果不再记下。 */
   fresh?: boolean;
+  /** 预取的结果在这段时间内可以直接复用；显式刷新仍然重读。 */
+  reuseMs?: number;
   /** 怎么读，默认是这个地址的 GET。 */
   read?: () => Promise<T>;
   /** 读到的结果要不要留：不给就都留。 */
@@ -46,9 +49,9 @@ export function keepCache<T>({
   }
 
   /** 记下一份结果（刚读到的，或者写接口返回的最新状态）。还在路上的旧请求晚到也不会把它盖掉。 */
-  function put(key: string, data: T) {
+  function put(key: string, data: T, reuseMs = 0) {
     entries.delete(key);
-    entries.set(key, { data, at: Date.now() });
+    entries.set(key, { data, at: Date.now(), reuseMs });
     while (entries.size > max) entries.delete(entries.keys().next().value!);
   }
 
@@ -70,9 +73,11 @@ export function keepCache<T>({
 
   /** 读 key，同一个 key 正在读时接上那次请求。读到的结果记下来；
    *  途中这一条被作废、被改写或被更新的请求顶替，就不记。 */
-  function ask(key: string, { fresh = false, read, keep, gone }: AskOptions<T> = {}): Promise<T> {
+  function ask(key: string, { fresh = false, reuseMs = 0, read, keep, gone }: AskOptions<T> = {}): Promise<T> {
     const entry = entries.get(key);
     if (entry?.pending && !fresh) return entry.pending;
+    if (!fresh && entry?.reuseMs && entry.data !== undefined && Date.now() - entry.at < entry.reuseMs)
+      return Promise.resolve(entry.data);
     const current = () => entries.get(key)?.pending === pending;
     // 没有结果可留的那一条不占位置。
     const settle = () => {
@@ -83,7 +88,7 @@ export function keepCache<T>({
     const pending: Promise<T> = (read ? read() : api<T>(key)).then(
       (data) => {
         if (current()) {
-          if (!keep || keep(data)) put(key, data);
+          if (!keep || keep(data)) put(key, data, reuseMs);
           else if (current()) settle();
         }
         return data;
@@ -96,7 +101,7 @@ export function keepCache<T>({
         throw error;
       },
     );
-    entries.set(key, { ...(entry || { at: 0 }), pending });
+    entries.set(key, { ...(entry || { at: 0 }), pending, reuseMs });
     return pending;
   }
 
@@ -106,5 +111,6 @@ export function keepCache<T>({
       onStale?.();
     });
 
-  return { peek, put, drop, revise, ask };
+  const dropPrefetched = () => drop((key) => !!entries.get(key)?.reuseMs);
+  return { peek, put, drop, dropPrefetched, revise, ask };
 }

@@ -162,6 +162,35 @@ def test_new_items_and_unknown_keys_read_the_library_again(connected):
 
 
 @pytest.mark.integration
+def test_webhook_progress_survives_an_older_library_read(connected, monkeypatch):
+    client, state, library = connected
+    read = plex.sync._read_library_full
+
+    def during_sync(*args, **kwargs):
+        result = read(*args, **kwargs)
+        state["episodes"][0] = episode(7)  # 用户主动取消已看
+        state["episodes"][2] = episode(9, viewCount=1)
+        for key in ("107", "109"):
+            plex.routes.handle_event(library.folder, library.config(), "media.scrobble", key)
+        return result
+
+    state["episodes"][1] = episode(8, viewOffset=720_000)
+    with monkeypatch.context() as patch:
+        patch.setattr(plex.sync, "_read_library_full", during_sync)
+        client.post("/api/plex/sync").raise_for_status()
+        assert settled(client)["state"] == "ready"
+    current = seen(library)
+    assert not current[(1, 7)]["watched"] and current[(1, 9)]["watched"]
+    assert current[(1, 8)]["progress"] == 0.5
+
+    state["episodes"][0] = episode(7, viewCount=1)
+    state["episodes"].pop()
+    client.post("/api/plex/sync").raise_for_status()
+    assert settled(client)["state"] == "ready"
+    assert seen(library)[(1, 7)]["watched"] and (1, 9) not in seen(library)
+
+
+@pytest.mark.integration
 def test_the_webhook_address_is_its_only_credential(tmp_path, monkeypatch):
     monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", "webhook-regression-secret")
     monkeypatch.setattr(plex.routes, "_spawn", lambda target, *args: target(*args))

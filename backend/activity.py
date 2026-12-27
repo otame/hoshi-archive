@@ -218,28 +218,32 @@ def _marks(values):
 KEY_ACTION = f"action NOT IN ({_marks(DETAIL)})"
 
 
-def repeated_error(run, action, detail):
+def repeated_error(run, action, detail, entity=""):
     if action not in RECOVERED_BY:
         return False
     actions = (action, *RECOVERED_BY[action])
     last = run(
-        f"SELECT action,detail FROM audit WHERE action IN ({_marks(actions)}) ORDER BY seq DESC LIMIT 1",
-        actions,
+        f"SELECT action,detail FROM audit WHERE action IN ({_marks(actions)}) "
+        "AND entity=? ORDER BY seq DESC LIMIT 1",
+        (*actions, entity),
     ).first()
     return last == (action, detail)
 
 
-def _has_issues(report, field="issues"):
-    try:
-        return bool((json.loads(report or "{}") or {}).get(field))
-    except (ValueError, TypeError, AttributeError):
-        return False
+def _reports_with(store, field):
+    # 与迁移 0019 的部分索引同一条件，只读仍有问题的片单 ID，不取数十 KiB 的报告。
+    return {
+        row["id"] for row in store.all(
+            f"SELECT id FROM collections WHERE CASE WHEN json_valid(report) "
+            f"THEN json_array_length(report,'$.{field}')>0 END"
+        )
+    }
 
 
 def _still_open(row, latest, collections, subscriptions, subtitled):
     action, seq = row["action"], row["seq"]
     if action in RECOVERED_BY:
-        return all(latest.get(done, 0) < seq for done in RECOVERED_BY[action])
+        return all(latest.get((done, row["entity"]), 0) < seq for done in RECOVERED_BY[action])
     if not row["collection_id"]:
         return True
     c = collections.get(row["collection_id"])
@@ -254,23 +258,37 @@ def _still_open(row, latest, collections, subscriptions, subtitled):
     if action == "worker_error":
         return bool(c["failure"])
     if action == "scope_review":
-        return c["state"] == "active" and _has_issues(c["report"], "scope_candidates")
-    return _has_issues(c["report"])
+        return c["state"] == "active"
+    return True
 
 
 def unresolved(store, rows):
     """这一页里仍待处理的出错记录（seq）：看之后有没有成功记录，以及片单和订阅现在的状态。"""
-    errors = [r for r in rows if r["action"] in ERRORS]
+    active = {}
+    errors = []
+    for row in rows:
+        action, cid = row["action"], row["collection_id"]
+        if action not in ERRORS:
+            continue
+        # 升级前的集序记录没有服务器与剧的标识，无法安全匹配恢复事件，仅保留历史。
+        if action == "plex_order_error" and not row["entity"]:
+            continue
+        if cid and action in {"issue", "scope_review"}:
+            if action not in active:
+                active[action] = _reports_with(store, "issues" if action == "issue" else "scope_candidates")
+            if cid not in active[action]:
+                continue
+        errors.append(row)
     if not errors:
         return set()
     # 只需看比本页最早一条出错更晚的记录，按主键范围读，不扫整张表
     since = min(r["seq"] for r in errors)
     done = tuple(sorted({a for actions in RECOVERED_BY.values() for a in actions}))
     latest = {
-        r["action"]: r["seq"]
+        (r["action"], r["entity"]): r["seq"]
         for r in store.all(
-            "SELECT action, MAX(seq) AS seq FROM audit "
-            f"WHERE seq > ? AND action IN ({_marks(done)}) GROUP BY action",
+            "SELECT action, entity, MAX(seq) AS seq FROM audit "
+            f"WHERE seq > ? AND action IN ({_marks(done)}) GROUP BY action,entity",
             (since, *done),
         )
     }
@@ -281,7 +299,7 @@ def unresolved(store, rows):
         collections = {
             r["id"]: r
             for r in store.all(
-                f"SELECT id,state,cancelled,failure,report FROM collections WHERE id IN ({marks})",
+                f"SELECT id,state,cancelled,failure FROM collections WHERE id IN ({marks})",
                 cids,
             )
         }
@@ -309,6 +327,11 @@ def unresolved(store, rows):
 
 def event(row, open_errors=frozenset()):
     text = description(row)
+    if row.get("current_issues"):
+        # 旧版的历史记录只保留一条新增问题。待处理页展示当前的摘要，历史页保持原文。
+        issues = _distinct_issues(json.loads(row["current_issues"]))
+        if issues:
+            text["message"] = _issue_message(list(issues.values()))
     return {
         "id": row["seq"],
         "time": row["time"],
@@ -324,10 +347,10 @@ def event(row, open_errors=frozenset()):
 def _attention(store, collection_id):
     # 先在全部历史中确定每个问题的最后一条，再分页，否则旧错误会在后页重新出现。
     rows = store.all(
-        "SELECT MAX(seq) AS seq,action,collection_id FROM audit "
+        "SELECT MAX(seq) AS seq,action,collection_id,entity FROM audit "
         f"WHERE action IN ({_marks(ERRORS)}) "
         + ("AND collection_id=? " if collection_id is not None else "")
-        + "GROUP BY action,collection_id",
+        + "GROUP BY action,collection_id,entity",
         tuple(ERRORS) + ((collection_id,) if collection_id is not None else ()),
     )
     return unresolved(store, rows)
@@ -373,11 +396,13 @@ def activity(
             args.extend(actions)
     rows = store.all(
         """SELECT a.seq,a.time,a.action,a.detail,a.collection_id,
+                  CASE WHEN ? AND a.action='issue' AND json_valid(c.report)
+                       THEN json_extract(c.report,'$.issues') END AS current_issues,
                   json_extract(c.work, '$.title') AS title,c.state
            FROM audit a LEFT JOIN collections c ON c.id=a.collection_id """
         + ("WHERE " + " AND ".join(conditions) if conditions else "")
         + " ORDER BY a.seq DESC LIMIT ?",
-        (*args, limit + 1),
+        (category == "attention", *args, limit + 1),
     )
     return {
         "items": [event(r, open_errors) for r in rows[:limit]],
@@ -423,23 +448,37 @@ REASONS = {
 }
 
 
+def _distinct_issues(issues):
+    found = {}
+    for issue in issues or ():
+        if isinstance(issue, dict):
+            key = tuple(str(issue.get(name) or "") for name in ("code", "transfer_id", "key"))
+            found.setdefault(key, issue)
+    return found
+
+
+def _issue_message(issues):
+    first = issues[0]
+    reason = REASONS.get(str(first.get("code")))
+    if not reason:
+        message = str(first.get("message") or "")
+        # 仅保留简短的中文提示，其他内容留在片单中核对。
+        reason = message if re.fullmatch(r"[一-鿿，。！？、：；（） ]{2,80}", message) else "请打开片单核对处理问题"
+    key = str(first.get("key") or "")
+    prefix = f"{key} · " if re.fullmatch(r"S[0-9]+E[0-9]+", key) else ""
+    suffix = f"等 {len(issues)} 项" if len(issues) > 1 else ""
+    return prefix + reason + suffix
+
+
 def log_issues(log, run, cid, old, new):
-    seen = {(i.get("code"), i.get("transfer_id")) for i in old.get("issues", [])}
-    added = []
-    for issue in new["issues"]:
-        key = issue.get("code"), issue.get("transfer_id")
-        if key not in seen:
-            seen.add(key)
-            added.append(issue)
+    previous = _distinct_issues(old.get("issues"))
+    current = _distinct_issues(new["issues"])
+    added = [issue for key, issue in current.items() if key not in previous]
     if added:
-        first = added[0]
-        reason = REASONS.get(first.get("code"))
-        if not reason:
-            message = first.get("message") or ""
-            # 仅保留简短的中文提示，其他内容留在片单中核对。
-            reason = message if re.fullmatch(r"[一-鿿，。！？、：；（） ]{2,80}", message) else "请打开片单核对处理问题"
-        suffix = f"等 {len(added)} 项" if len(added) > 1 else ""
-        log(run, cid, "issue", reason + suffix)
+        log(run, cid, "issue", _issue_message(added))
+    elif current and previous.keys() != current.keys():
+        # 部分问题恢复后，让最新的待处理记录对应留下来的问题。
+        log(run, cid, "issue", _issue_message(list(current.values())))
 
 
 def publication_message(keys, report):

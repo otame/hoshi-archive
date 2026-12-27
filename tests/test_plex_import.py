@@ -1,5 +1,6 @@
 """从 Plex 认领已有作品：建片单、把现有文件登记进台账，磁盘上的文件一个都不动。"""
 
+import errno
 import io
 import json
 import multiprocessing
@@ -15,7 +16,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from backend import plex_import
-from backend.media import ledger, replace
+from backend.media import inventory_reorg, ledger, replace
+from backend.media.core import MediaError
 from backend.media.subtitles import database as operations_db
 from tests.http_fixtures import serve_http
 from tests.plex_fixtures import PlexHandler, settled
@@ -1371,6 +1373,308 @@ def _swap_videos(client, uid, videos, subs):
     return body, client.post("/api/plex/import/pairing/preview", json=body).json()
 
 
+def test_pairing_does_not_claim_a_case_variant_of_another_source(tmp_path, monkeypatch):
+    app, client, videos, subs, sections = _adopted_specials(tmp_path, monkeypatch)
+    videos[0] = videos[0].rename(videos[0].with_name("ORBIT - S00E01.mkv"))
+    sections[0]["episodes"][0] = _episode("1", 0, 1, videos[0])
+    foreign = videos[1].with_name("ORBIT - S00E02.mkv")
+    foreign.write_bytes(b"private edition")
+    before = _tree(foreign.parent)
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_scan=False)
+        body, preview = _swap_videos(client, "1:tmdb:tv:900001:0", videos, subs)
+        assert not preview["can_apply"] and any(foreign.name in c for c in preview["conflicts"])
+        response = client.post("/api/plex/import/pairing/apply", json={
+            **body, "confirm": True, "preview_token": preview["preview_token"],
+        })
+        assert response.status_code >= 400
+    assert _tree(foreign.parent) == before and foreign.read_bytes() == b"private edition"
+
+
+def test_pairing_preserves_forced_subtitle_tags_and_undo(tmp_path, monkeypatch):
+    _, client, videos, subs, sections = _adopted_specials(tmp_path, monkeypatch)
+    sub = subs[0].rename(videos[0].with_suffix(".zh.forced.ass"))
+    target = videos[1].with_suffix(".zh.forced.ass")
+    content = sub.read_bytes()
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_scan=False)
+        body = {"unit_id": "1:tmdb:tv:900001:0", "mode": "re_pair",
+                "video_assignments": {}, "subtitle_assignments": {str(sub): "S00E02"}}
+        preview = client.post("/api/plex/import/pairing/preview", json=body).json()
+        assert preview["can_apply"]
+        move = next(m for m in preview["subtitle_moves"] if m["from_path"] == str(sub))
+        assert move["to_path"] == str(target)
+        result = client.post("/api/plex/import/pairing/apply", json={
+            **body, "confirm": True, "preview_token": preview["preview_token"],
+        }).json()
+        assert target.read_bytes() == content and not sub.exists()
+        undone = client.post("/api/plex/import/pairing/undo", json={"batch_id": result["batch_id"]})
+        assert undone.status_code == 200
+        assert sub.read_bytes() == content and not target.exists()
+
+
+def _rearrange(library, root, moves):
+    return inventory_reorg._execute_two_phase_moves(
+        library.folder, root, moves, kind="pairing", unit_id="season", metadata={},
+    )
+
+
+def test_inventory_undo_refuses_occupied_case_variant(tmp_path):
+    app, _, _ = _app(tmp_path)
+    library = app.state.library
+    root = Path(library.config()["tv_root"])
+    one, two = root / "Video1.mkv", root / "Video2.mkv"
+    one.write_bytes(b"one")
+    two.write_bytes(b"two")
+    dest = root / "VIDEO1.mkv"
+    batch = _rearrange(library, root, [(one, root / "Video3.mkv"), (two, dest)])
+    one.write_bytes(b"foreign")
+    before = _tree(root)
+    with pytest.raises(MediaError) as exc:
+        inventory_reorg.undo_batch(library, batch["batch_id"])
+    assert exc.value.code == "UNDO_CONFLICT"
+    assert _tree(root) == before and one.read_bytes() == b"foreign"
+
+
+def test_inventory_overlapping_undo_requests_restore_a_swap_once(tmp_path, monkeypatch):
+    app, _, _ = _app(tmp_path)
+    library = app.state.library
+    root = Path(library.config()["tv_root"])
+    one, two = root / "One.mkv", root / "Two.mkv"
+    one.write_bytes(b"one")
+    two.write_bytes(b"two")
+    batch = _rearrange(library, root, [(one, two), (two, one)])["batch_id"]
+    holding = inventory_reorg._holding
+
+    @contextmanager
+    def after_another_request(*args):
+        # Both requests have read the original undo record. Another one gets
+        # the work lock and completes first.
+        monkeypatch.setattr(inventory_reorg, "_holding", holding)
+        assert inventory_reorg.undo_batch(library, batch)["restored"] == 2
+        with holding(*args):
+            yield
+
+    monkeypatch.setattr(inventory_reorg, "_holding", after_another_request)
+    with pytest.raises(MediaError) as repeated:
+        inventory_reorg.undo_batch(library, batch)
+    assert repeated.value.code == "UNDO_ALREADY"
+    assert one.read_bytes() == b"one" and two.read_bytes() == b"two"
+
+
+@pytest.mark.parametrize("cross_disk", [False, True], ids=["same-volume", "cross-volume"])
+def test_reorg_never_overwrites_a_late_arrival(tmp_path, monkeypatch, cross_disk):
+    app, _, _ = _app(tmp_path)
+    library = app.state.library
+    root = Path(library.config()["tv_root"])
+    old, new = root / "one.mkv", root / "two.mkv"
+    old.write_bytes(b"original")
+    rename = inventory_reorg.rename_new
+    crossed = []
+
+    def race(src, dst, **kw):
+        if dst == new:
+            if cross_disk and not crossed:
+                crossed.append(src)
+                raise OSError(errno.EXDEV, "different volume")
+            new.write_bytes(b"late arrival")
+        return rename(src, dst, **kw)
+
+    monkeypatch.setattr(inventory_reorg, "rename_new", race)
+    with pytest.raises(MediaError) as error:
+        _rearrange(library, root, [(old, new)])
+    assert error.value.code == "REORG_CONFLICT" and bool(crossed) == cross_disk
+    assert old.read_bytes() == b"original" and new.read_bytes() == b"late arrival"
+    assert not list(root.glob(".hoshi-*mkv"))
+
+
+def test_reorg_stops_when_no_exclusive_move_is_available(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.media import core
+
+    old = _video(tmp_path / "old.mkv", "original")
+    new = tmp_path / "new.mkv"
+    before = old.read_bytes()
+
+    def no_links(*args, **kwargs):
+        raise OSError(errno.EPERM, "hard links unavailable")
+
+    monkeypatch.setattr(core, "_rename_exclusive", lambda *_: errno.ENOSYS)
+    monkeypatch.setattr(core, "os", SimpleNamespace(name="posix", link=no_links, strerror=os.strerror))
+    with pytest.raises(MediaError) as error:
+        inventory_reorg._execute_two_phase_moves(
+            tmp_path, tmp_path, [(old, new)], kind="pairing", unit_id="season", metadata={},
+        )
+    assert error.value.code == "REORG_CONFLICT"
+    assert old.read_bytes() == before and not new.exists()
+    assert inventory_reorg.recover(tmp_path) == (0, [])
+
+
+def _interrupted_process(target, *args):
+    proc = multiprocessing.get_context("spawn").Process(target=target, args=args)
+    proc.start()
+    proc.join(timeout=30)
+    if proc.is_alive():
+        proc.terminate()
+        proc.join()
+    assert proc.exitcode == 57
+
+
+def _interrupt_undo(folder, batch):
+    from types import SimpleNamespace
+
+    move = inventory_reorg._move_file_safe
+
+    def interrupt(*args):
+        move(*args)
+        os._exit(57)
+
+    inventory_reorg._move_file_safe = interrupt
+    inventory_reorg.undo_batch(SimpleNamespace(folder=folder), batch)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("occupied", [False, True], ids=["retry", "occupied"])
+def test_restart_recovers_interrupted_inventory_undo(tmp_path, occupied):
+    app, _, _ = _app(tmp_path)
+    lib = app.state.library
+    root = Path(lib.config()["tv_root"])
+    one, two = root / "One.mkv", root / "Two.mkv"
+    one.write_bytes(b"first")
+    two.write_bytes(b"second")
+    batch = _rearrange(lib, root, [(one, two), (two, one)])["batch_id"]
+    before = _tree(root)
+    lib.close()
+    _interrupted_process(_interrupt_undo, lib.folder, batch)
+    if occupied:
+        assert not two.exists()
+        two.write_bytes(b"foreign")
+    reopened, _, _ = _app(tmp_path)
+    if occupied:
+        assert two.read_bytes() == b"foreign"
+        assert any(p.read_bytes() == b"first" for p in root.glob(".hoshi-*.mkv"))
+        reopened.state.library.close()
+        two.unlink()
+        reopened, _, _ = _app(tmp_path)
+    assert _tree(root) == before
+    restored = inventory_reorg.undo_batch(reopened.state.library, batch)
+    assert restored["restored"] == 2 and one.read_bytes() == b"first"
+    reopened.state.library.close()
+
+
+def _interrupted_cross_volume_move(folder, old, new, step):
+    rename = inventory_reorg.rename_new
+
+    def cross(src, dst, **kw):
+        if dst == new and src.parent == old.parent:
+            raise OSError(errno.EXDEV, "different volume")
+        rename(src, dst, **kw)
+        if dst == new and step in ("placed", "changed"):
+            os._exit(57)
+
+    def copying(src, dst, **kw):
+        dst.write(src.read(3))
+        dst.flush()
+        os._exit(57)
+
+    def stop(*args, **kw):
+        os._exit(57)
+
+    inventory_reorg.rename_new = cross
+    if step == "copying":
+        inventory_reorg.shutil.copyfileobj = copying
+    inventory_reorg._complete = stop
+    inventory_reorg._execute_two_phase_moves(
+        folder, old.parent, [(old, new)], kind="other_extract", unit_id="movie",
+        metadata={}, allowed_roots=[old.parent, new.parent],
+    )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("step", ["copying", "placed", "changed", "committed", "source-edited"])
+def test_cross_volume_pairing_recovery_preserves_unknown_files(tmp_path, step):
+    app, _, _ = _app(tmp_path)
+    lib = app.state.library
+    old = Path(lib.config()["tv_root"]) / "Video.mkv"
+    new = Path(lib.config()["movie_root"]) / "Film.mkv"
+    old.write_bytes(b"original" * (8192 if step == "source-edited" else 1))
+    lib.close()
+    _interrupted_process(_interrupted_cross_volume_move, lib.folder, old, new, step)
+    if step == "changed":
+        st = new.stat()
+        new.write_bytes(b"personal")
+        os.utime(new, ns=(st.st_atime_ns, st.st_mtime_ns))
+    if step == "source-edited":
+        [source] = old.parent.glob(".hoshi-*.mkv")
+        st = source.stat()
+        with source.open("r+b") as f:
+            f.seek(8192)
+            f.write(b"edit")
+        os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns))
+        reopened, _, _ = _app(tmp_path)
+        assert source.read_bytes()[8192:8196] == b"edit" and new.read_bytes() == b"original" * 8192
+        reopened.state.library.close()
+        return
+    reopened, _, _ = _app(tmp_path)
+    lib = reopened.state.library
+    assert not list(old.parent.glob(".hoshi-*.mkv")) and not list(new.parent.glob(".hoshi-*.mkv"))
+    if step == "committed":
+        assert new.read_bytes() == b"original" and not old.exists()
+        with operations_db(lib.folder) as db:
+            batch = db.execute("SELECT id FROM requests WHERE collection='_inventory_reorg'").fetchone()
+        assert inventory_reorg.undo_batch(lib, batch["id"])["restored"] == 1
+    assert old.read_bytes() == b"original"
+    if step == "changed":
+        assert new.read_bytes() == b"personal"
+    else:
+        assert not new.exists()
+    lib.close()
+
+
+@pytest.mark.parametrize("changed", [False, True], ids=["intact", "changed"])
+def test_committed_inventory_recovery_checks_targets_before_following_decisions(
+    tmp_path, monkeypatch, changed,
+):
+    app, client, videos, subs, sections = _adopted_specials(tmp_path, monkeypatch)
+    library, uid = app.state.library, "1:tmdb:tv:900001:0"
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_section_tiers={"1": "bd"}, plex_scan=False)
+        assert _adopt(client, [uid])["imported"] == 1
+        _drain(library)
+        [cid] = [c["id"] for c in client.get("/api/collections").json()["items"]]
+        library.decide(cid, "waive", {"key": "S00E01"})
+        _drain(library)
+        decided = library.collection(cid)["decisions"]
+        body, preview = _swap_videos(client, uid, videos, subs)
+        assert preview["can_apply"]
+
+        def stop(*args, **kwargs):
+            raise InterruptedError
+
+        with monkeypatch.context() as patch:
+            patch.setattr(inventory_reorg, "_complete", stop)
+            with pytest.raises(InterruptedError):
+                inventory_reorg.apply_pairing(app.state.plex_importer, {
+                    **body, "preview_token": preview["preview_token"], "confirm": True,
+                })
+    if changed:
+        st = videos[0].stat()
+        videos[0].write_bytes(b"x" * st.st_size)
+        os.utime(videos[0], ns=(st.st_atime_ns, st.st_mtime_ns))
+    library.recover_startup()
+    library.recover_startup()
+    if changed:
+        assert library.collection(cid)["decisions"] == decided
+        with pytest.raises(MediaError):
+            inventory_reorg.check_pending(library.folder, cid)
+    else:
+        assert library.collection(cid)["decisions"] != decided
+        inventory_reorg.check_pending(library.folder, cid)
+        rows = library.store.all("SELECT * FROM audit WHERE action='inventory_paired'")
+        assert len(rows) == 1
+
+
 def test_adopted_specials_are_paired_again_together_with_their_records_and_can_be_undone(
     tmp_path, monkeypatch
 ):
@@ -1507,14 +1811,14 @@ def interrupted_rename(folder, stage):
     count = {"staged": 0, "placed": 0}
     staged, placed = inventory_reorg.rename_new, inventory_reorg._move_file_safe
 
-    def stage_one(src, dst):
-        staged(src, dst)
+    def stage_one(src, dst, **kwargs):
+        staged(src, dst, **kwargs)
         count["staged"] += 1
         if stage == ("staged", count["staged"]):
             os._exit(57)
 
-    def place_one(src, dst, part=None):
-        placed(src, dst, part)
+    def place_one(src, dst, *args):
+        placed(src, dst, *args)
         count["placed"] += 1
         if stage == ("placed", count["placed"]):
             os._exit(57)
@@ -1537,21 +1841,15 @@ def test_a_rename_cut_short_by_a_dying_process_is_put_back_at_the_next_start(tmp
     for number, path in enumerate(files, 1):
         _video(path, f"episode-{number}")
     before = {path: path.read_bytes() for path in files}
-    proc = multiprocessing.get_context("spawn").Process(
-        target=interrupted_rename, args=(tmp_path, stage)
-    )
-    proc.start()
-    proc.join(timeout=30)
-    if proc.is_alive():
-        proc.terminate()
-        proc.join()
-    assert proc.exitcode == 57
+    original = _tree(tmp_path / "TV")
+    _interrupted_process(interrupted_rename, tmp_path, stage)
     # 进程死在半路：文件散在暂存名和新位置上，没有撤销记录，只有「进行中」这一条。
     assert {p: p.read_bytes() for p in files if p.exists()} != before
     with operations_db(tmp_path) as db:
         assert [r["state"] for r in db.execute("SELECT state FROM requests")] == ["moving"]
 
     assert inventory_reorg.recover(tmp_path) == (1, [])
+    assert _tree(tmp_path / "TV") == original
     assert {p: p.read_bytes() for p in sorted((tmp_path / "TV").iterdir())} == before
     with operations_db(tmp_path) as db:
         assert not db.execute("SELECT 1 FROM requests").fetchall()
@@ -1592,6 +1890,14 @@ def test_a_rename_that_cannot_be_put_back_keeps_every_file_and_blocks_the_next_o
     assert files[0].read_bytes() == b"someone else's file"
     assert Path(planned[0]["temp_path"]).read_bytes() == before[files[0]]
     assert {p: p.read_bytes() for p in files[1:]} == {p: before[p] for p in files[1:]}
+    # 旧日志没有片单编号，由已登记路径识别需要暂缓的片单。
+    with operations_db(tmp_path) as db:
+        db.execute("INSERT INTO published(collection,target,source,dest) VALUES(?,?,?,?)",
+                   ("affected", "S01E01", str(files[0]), str(files[0])))
+    with pytest.raises(MediaError) as blocked:
+        inventory_reorg.check_pending(tmp_path, "affected")
+    assert blocked.value.code == "REORG_CONFLICT"
+    inventory_reorg.check_pending(tmp_path, "unrelated")
     with pytest.raises(MediaError) as refused:
         inventory_reorg._execute_two_phase_moves(
             tmp_path, tmp_path / "TV", [(files[2], files[2].with_name("Show - S01E09.mkv"))],

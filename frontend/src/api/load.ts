@@ -7,17 +7,22 @@ import { dataMoved } from "../lib/polling";
 // 条目页认出作品时也借它预取作品页的数据，跳过去时请求已经在路上。
 const KEEP_MS = 10 * 60_000;
 // 收藏、确认对照、改片源之后，留着的旧结果都不再可信。
-const kept = keepCache<unknown>({ max: 60, staleOn: ["hoshi:tracking-changed"] });
+const kept = keepCache<unknown>({
+  max: 60,
+  staleOn: ["hoshi:tracking-changed", "hoshi:login-required", "hoshi:signed-out"],
+});
+// 导航预取完成后或还在路上时发生了写操作，进入页面时就得重新问。
+addEventListener("hoshi:written", () => kept.dropPrefetched());
 
 /** 读一个 GET 接口并把结果留在内存里；同一路径正在读时接上那次请求，fresh 时重新问。
  *  T 是响应类型（见 api/types.ts），没给时退回宽松的 Data。 */
-export function keptGet<T = Data>(path: string, fresh = false): Promise<T> {
+export function keptGet<T = Data>(path: string, fresh = false, reuseMs = 0): Promise<T> {
   // 服务端答了「不行」（比如片单已经删掉），上次的结果就不可信了；只是没连上的话先留着。
-  return kept.ask(path, { fresh, gone: (error) => error instanceof ApiError }) as Promise<T>;
+  return kept.ask(path, { fresh, reuseMs, gone: (error) => error instanceof ApiError }) as Promise<T>;
 }
 
-export function prefetch(path: string) {
-  keptGet(path).catch(() => {});
+export function prefetch(path: string, reuseMs = 0) {
+  keptGet(path, false, reuseMs).catch(() => {});
 }
 
 /** 这个路径上的东西已经删掉了：留着的旧结果不要再画出来。 */

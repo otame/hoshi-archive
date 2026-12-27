@@ -1,6 +1,7 @@
 """Retire a completed torrent only after its library outputs are independently usable."""
 
 import logging
+import os
 import zipfile
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -35,7 +36,7 @@ from .core import (
 from .decisions import effective_keys
 from .episode_audio import collectible_audio
 from .library_roots import ensure_root
-from .publish import _path_key, same_content
+from .publish import _path_key, matches_product, same_content
 from .release_assets import SIDECARS
 from .subtitles import bundle_key, database
 
@@ -266,6 +267,9 @@ def _proof(folder, collection, plan, assets, tid, fonts=None, config=None):
         "outputs": outputs,
         "covered": covered,
         "destinations": destinations,
+        "change_times": {
+            src: _change_times(src, targets) for src, targets in destinations.items()
+        },
         "library": collection["library_root"],
         "extras": [
             x
@@ -382,14 +386,46 @@ def _transfer_superseded(folder, collection, tid):
         return True
 
 
-def _check_outputs(proofs):
+def _check_outputs(proofs, db=None):
     for proof in proofs:
         for name, identity in proof["outputs"].items():
             if not same_stamp(_snapshot(Path(name)), identity):
                 _flag("已入库成品发生变化，下载源文件已保留", "CLEANUP_CHANGED")
+        if db is not None:
+            for source, targets in proof["destinations"].items():
+                _check_copies(db, proof, source, targets)
 
 
-def _check_member_outputs(proofs, source):
+def _change_times(source, targets):
+    return {p: Path(p).stat().st_ctime_ns for p in (source, *targets)}
+
+
+def verified_products(db, source, targets, previous):
+    """Detect equal-size edits with a restored mtime, including between checks.
+    Only an uncommon ctime change or an old receipt calls for a full read."""
+    try:
+        current = _change_times(source, targets)
+        for dest in targets:
+            changed = any(current[p] != previous.get(p) for p in (source, dest))
+            if not matches_product(db, source, dest, full=changed or os.name == "nt"):
+                return None
+        if current == _change_times(source, targets):
+            return current
+    except OSError:
+        pass
+    return None
+
+
+def _check_copies(db, proof, source, targets):
+    # An older version retired by a different release is not a byte copy.
+    # After an interrupted deletion some source paths no longer exist.
+    if not proof.get("superseded") and Path(source).exists():
+        previous = proof.get("change_times", {}).get(source, {})
+        if not verified_products(db, source, targets, previous):
+            _flag("入库成品与下载源内容不一致，已保留源文件", "CLEANUP_CHANGED")
+
+
+def _check_member_outputs(folder, proofs, source):
     # 其他程序仍可在清理期间移动成品。逐项核验直接对应的成品，压缩包和旧回执
     # 可能没有完整的逐项映射，此时按整份回执复核，避免删掉最后一份源文件。
     for proof in proofs:
@@ -398,6 +434,8 @@ def _check_member_outputs(proofs, source):
             for name in targets:
                 if not same_stamp(_snapshot(Path(name)), proof["outputs"][name]):
                     _flag("对应的入库成品已变化，已保留下载源文件", "CLEANUP_CHANGED")
+            with database(folder) as db:
+                _check_copies(db, proof, source, targets)
         elif Path(source).suffix.lower() in SIDECARS | FONT_SUFFIXES or archive_part(source):
             _check_outputs([proof])
 
@@ -472,6 +510,26 @@ def _member_path(config, content, pack, save, name, single):
     return name, path
 
 
+def _partial_files(config, row):
+    """Only record qB temporary files already present at publication, never a plain
+    filename from a deselected member. This evidence must not change on refresh."""
+    skipped = review.skipped_names(row["manifest"])
+    if not skipped:
+        return {}
+    info = load(row["info"] or "{}")
+    if not isinstance(info, dict) or not info.get("content_path") or not info.get("save_path"):
+        return {}
+    content, save = pure_path(info["content_path"]), pure_path(info["save_path"])
+    _, pack = _check_scope(config, content, row["remote_hash"], [])
+    found = {}
+    for name in skipped:
+        _, path = _member_path(config, content, pack, save, name, False)
+        part = path.with_name(path.name + ".!qB")
+        if part.is_file():
+            found[str(part)] = _snapshot(part)
+    return found
+
+
 def _verified_members(config, content, base, pack, remote_hash, save, selected, files, proofs):
     for proof in proofs:
         library_root = Path(proof["library"]).resolve()
@@ -488,13 +546,15 @@ def _verified_members(config, content, base, pack, remote_hash, save, selected, 
         if path == pack:
             folder = own_folder(base, path, name)
         if item.get("skipped") and item.get("progress", 0) < 1:
-            # 星轨设为不下载之前写进来的残片，和其余成员一起清掉。qB 可能给没下完的文件加后缀。
-            found = [p for p in (path, path.with_name(path.name + ".!qB"))
-                     if p.is_file() and not p.is_symlink()]
-            if found:
-                records.update((str(p), _snapshot(p)) for p in found)
-                leftovers += map(str, found)
-                continue
+            part = path.with_name(path.name + ".!qB")
+            if part.exists() or part.is_symlink():
+                sig = _snapshot(part)
+                if not item.get("progress") or sig[2] > item["size"] or not all(
+                    same_stamp(proof.get("partials", {}).get(str(part)), sig) for proof in proofs
+                ):
+                    _flag("无法确认未选中的下载残片，已保留源文件")
+                records[str(part)] = sig
+                leftovers.append(str(part))
         if name not in selected_names:
             # Previous versions removed deselected collectibles. Never infer that
             # unrelated user data with the same filename is a torrent member.
@@ -590,6 +650,9 @@ def _check_sources(cfg, torrents, journal, proofs):
         **journal.get("kept", {}),
     })
     for proof in proofs:
+        for path in leftovers:
+            if not same_stamp(proof.get("partials", {}).get(path), journal["records"][path]):
+                _flag("下载残片缺少入库时的记录，已保留源文件", "CLEANUP_CHANGED")
         root = Path(proof["library"]).resolve()
         if root.is_relative_to(pack) or pack.is_relative_to(root):
             _flag("下载包与媒体库重叠，已保留所有文件")
@@ -612,7 +675,7 @@ def _remove(library, cfg, row, torrents, proofs, journal, version):
     owners = _owners(library.folder, tid)
     checked = None
     for name, sig in journal["records"].items():
-        _check_member_outputs(proofs, name)
+        _check_member_outputs(library.folder, proofs, name)
         # Decisions take guard, not work. Recheck after the slow filesystem checks,
         # and again on edits between unlinks. A retiring notification may itself
         # advance the revision without changing any of the bound inputs.
@@ -946,6 +1009,9 @@ def prepare(library, config, collection, assets, plan, report, fonts=None, lease
                     proof.update(binding=binding, revision=revision, plan=report["plan_version"],
                                  manifest=row["version"], members=member_ver,
                                  member_stamps=members)
+                    partials = old.get("partials", {}) if old else _partial_files(config, row)
+                    if partials:
+                        proof["partials"] = partials
                     if expected_font_root is not None:
                         proof["font_root"] = expected_font_root
                     _save_proof(library, cid, tid, proof, lease)
@@ -971,7 +1037,8 @@ def _check_roots(library, proofs):
 def _check_mounts(library, proofs):
     _check_roots(library, proofs)
     try:
-        _check_outputs(proofs)
+        with database(library.folder) as db:
+            _check_outputs(proofs, db)
     except (MediaError, FileNotFoundError):
         # A share may have disappeared between checking its marker and the output.
         # Keep retrying in that case. A missing output on a mounted volume invalidates the proof.

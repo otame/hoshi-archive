@@ -222,10 +222,15 @@ export default function Releases({
     setResult(r);
   }
 
-  async function submitWeb(picks: WebPick[], downloader: WebDownload["downloader"] = "qb") {
+  async function submitWeb(
+    picks: WebPick[],
+    downloader: WebDownload["downloader"] = "qb",
+    files?: WebDownload["files"],
+  ) {
     const payload: WebDownload = {
       picks, ...webOptions, downloader,
       policy,
+      ...(files && { files }),
     };
     if (!result) throw new Error("请先搜索 WEB 片源");
     const accepted = await api<WebAccepted>("/searches/" + result.id + "/web-download", "POST", payload);
@@ -254,11 +259,16 @@ export default function Releases({
     setReceipt("");
     action.clear();
   }
+  // 预检与正式提交按同一种下载方式计算整包或部分下载；手动选 115 即确认资源公开。
+  const manualDownloader = connected && manualCloud
+    ? { downloader: "115" as const, public_confirmed: true }
+    : {};
   /** 下载之前取得种子，列出文件各是哪一集；不创建任务。 */
   function inspect(source: Pick<TransferSubmit, "release_id" | "origin_id" | "magnet" | "torrent_base64">) {
     const picked = !!source.release_id;
     const body = {
       ...source, ...scopeBody((picked ? dockScope : manualScope).scope),
+      ...(picked ? (connected && useCloud && { downloader: "115" }) : manualDownloader),
       ...(!picked && web && {
         episode_offset: Number(offset), ...(manualKey && { target_keys: [manualKey] }),
       }),
@@ -275,19 +285,17 @@ export default function Releases({
     return state.attempt(() => send(payload, state.scope));
   }
   async function send(payload: TransferSubmit & WorkSearchDownload, scope: PackScope) {
-    const scoped = !movie && isScoped(scope);
+    const scoped = isScoped(scope);
     // 请求标识只认种子来源；换过范围的提交不能被当成上一次的重放。
     if (scoped) payload = { ...payload, ...scopeBody(scope), idempotency_key: undefined };
-    if (webPack && !scoped && payload.release_id && payload.origin_id)
-      return submitWeb([{ release_id: payload.release_id, origin_id: payload.origin_id }], payload.downloader);
+    if (webPack && (movie || !scoped) && payload.release_id && payload.origin_id)
+      return submitWeb([{ release_id: payload.release_id, origin_id: payload.origin_id }], payload.downloader, payload.files);
     if (web && !payload.release_id) {
       payload = { ...payload, ...webOptions, ...(manualKey ? {
         role: "episode", target_keys: [manualKey],
       } : {}) };
     }
-    // 选「115 云下载（仅公开种子）」本身就是确认公开。
-    if (connected && manualCloud && (payload.magnet || payload.torrent_base64))
-      payload = { ...payload, downloader: "115", public_confirmed: true };
+    if (payload.magnet || payload.torrent_base64) payload = { ...payload, ...manualDownloader };
     if (selection && (payload.magnet || payload.torrent_base64)) {
       const accepted = await api("/work-transfers", "POST", { ...selection, ...payload });
       go("/collections/" + accepted.collection_id);

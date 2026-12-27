@@ -17,6 +17,8 @@ from ..storage import (
     json_optional,
 )
 
+_SETTINGS = "SELECT value FROM settings WHERE id=1"
+
 
 def progress(total):
     return dict(total=total, downloaded=0, subtitled=0, published=0, waived=0)
@@ -42,11 +44,14 @@ class Records:
         if seen is not None and seen == last and cached is not None:
             saved = cached
         else:
-            row = self.store.one("SELECT value FROM settings WHERE id=1")
+            row = self.store.one(_SETTINGS)
             saved = json.loads(row["value"]) if row else {}
-            if not isinstance(saved, dict):
-                saved = {}
             self._saved_config = (seen, saved)
+        return self._merged_config(saved)
+
+    def _merged_config(self, saved):
+        if not isinstance(saved, dict):
+            saved = {}
         allowed = self.default.keys() - READ_ONLY
         filtered = {k: v for k, v in saved.items() if k in allowed}
         if "plex_section_tiers" in filtered and not isinstance(
@@ -77,14 +82,23 @@ class Records:
         return gone
 
     def configure(self, patch):
-        result = validated(self.config(), patch)
-        with self.store.tx() as run:
-            run(
-                "INSERT OR REPLACE INTO settings VALUES (1,?)",
-                (dump({k: result[k] for k in result if k not in READ_ONLY}),),
-            )
-            run("UPDATE collections SET media_revision=media_revision+1,next_run=0 WHERE cancelled=0")
-            self.log(run, None, "settings", "已保存片库配置")
+        # 校验可能访问挂载目录，在写事务之外进行。有人先保存时按最新设置重新合并和校验。
+        row = self.store.one(_SETTINGS)
+        saved = row["value"] if row else None
+        while True:
+            result = validated(self._merged_config(json.loads(saved) if saved else {}), patch)
+            with self.store.tx() as run:
+                latest = run(_SETTINGS).scalar()
+                if latest != saved:
+                    saved = latest
+                    continue
+                run(
+                    "INSERT OR REPLACE INTO settings VALUES (1,?)",
+                    (dump({k: result[k] for k in result if k not in READ_ONLY}),),
+                )
+                run("UPDATE collections SET media_revision=media_revision+1,next_run=0 WHERE cancelled=0")
+                self.log(run, None, "settings", "已保存片库配置")
+                break
         self.downloads.login.clear()  # 用户可能刚换好了下载器的 API Key。
         self.season_checked = 0.0  # 刚打开季度完结处理时马上看一次。
         self.season_end.wake_event.set()
@@ -268,17 +282,17 @@ class Records:
         self.changed.set()
         return self.collection(cid)
 
-    def log(self, run, cid, action, detail, *, now=None):
-        if repeated_error(run, action, detail):
+    def log(self, run, cid, action, detail, *, now=None, entity=""):
+        if repeated_error(run, action, detail, entity):
             return
         run(
-            "INSERT INTO audit(collection_id,time,action,detail) VALUES(?,?,?,?)",
-            (cid, now or self.utcnow(), action, detail),
+            "INSERT INTO audit(collection_id,time,action,detail,entity) VALUES(?,?,?,?,?)",
+            (cid, now or self.utcnow(), action, detail, entity),
         )
 
-    def record_activity(self, action, detail, cid=None):
+    def record_activity(self, action, detail, cid=None, *, entity=""):
         with self.store.tx() as run:
-            self.log(run, cid, action, detail)
+            self.log(run, cid, action, detail, entity=entity)
 
     def wake(self, cid, audit=None, *, lease=None):
         with (lease.write() if lease else self.store.tx()) as run:

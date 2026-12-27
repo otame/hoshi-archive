@@ -8,6 +8,7 @@ from pathlib import PurePosixPath
 
 import requests
 
+from ..background import track_writer
 from ..settings_ui import settings_path
 from . import sync
 from .client import PlexError, _section_summary, _sections, _server_id, _session
@@ -275,6 +276,6 @@ def request_scan(root, config, folders, activity=None):
             start_thread = True
         coord.enqueue(config, folders, activity)
     if start_thread:
-        threading.Thread(
-            target=coord.run, daemon=True, name="plex-scan"
-        ).start()
+        thread = threading.Thread(target=coord.run, daemon=True, name="plex-scan")
+        thread.start()
+        track_writer(root, thread)

@@ -1423,7 +1423,9 @@ def test_remote_plex_tracking_root_and_media_codecs_v1_migration_and_idempotency
         cols = {r[1] for r in conn.execute("PRAGMA table_info(library)").fetchall()}
         assert {"sections", "schema_version", "config_hash"} <= cols
         assert conn.execute("SELECT server FROM library").fetchone()[0] == "srv1"
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert "item_revision" in {row[1] for row in conn.execute("PRAGMA table_info(watch)")}
+        assert "ix_watch_parent" in {row[1] for row in conn.execute("PRAGMA index_list(watch)")}
 
     # 2. P2-2 (stacked CD1+CD2 in 1 Media) & P2-4 (codec/subtitle accuracy) & P2-8 (infinite bitrate)
     stacked = {

@@ -397,12 +397,12 @@ def test_alembic_0007_dirty_rows_and_half_migrated_recovery(tmp_path):
         conn.exec_driver_sql("ALTER TABLE collections ADD COLUMN owner_key TEXT")
         command.upgrade(cfg, "head")
         ver = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
-        assert ver == "0017"
+        assert ver == "0019"
         indexes = {
             r[0]
             for r in conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='index'").all()
         }
-        assert "ix_feed_items_verdict_seen" in indexes
+        assert {"ix_feed_items_verdict_seen", "ix_audit_action", "ix_collection_issues", "ix_collection_scope_candidates"} <= indexes
     engine2.dispose()
 
 
@@ -424,6 +424,46 @@ def test_upgrade_keeps_pending_control_retries_separate_from_media(tmp_path):
             "SELECT id,control_due,media_revision,download_seq FROM collections ORDER BY id"
         ).all() == [("a", 0, 0, 0), ("b", 20, 0, 0)]
     engine.dispose()
+
+
+def test_upgrade_keeps_issue_history_and_pages_current_attention(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from backend.app import create_app
+
+    folder = tmp_path / "live"
+    folder.mkdir()
+    engine = create_engine(f"sqlite:///{folder / 'library.sqlite3'}")
+    cfg = Config()
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "backend/migrations"))
+    with engine.begin() as conn:
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0017")
+        conn.exec_driver_sql(
+            """INSERT INTO collections(id,identity,work,ordering,targets,policy,library_root,
+                                      created,updated,report)
+               VALUES('a','1','{}','aired','[]','{}','/tv','t','t','{"issues":[{"code":"NO_SPACE"}]}')"""
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO audit(collection_id,time,action,detail) VALUES(?,'t',?,?)",
+            [
+                ("a", "issue", "磁盘空间不足"), ("a", "issue", "入库目标已有其他文件"),
+                (None, "plex_order_error", "未知的旧集序错误"), (None, "plex_error", "连接失败"),
+            ],
+        )
+    engine.dispose()
+    with TestClient(create_app(tmp_path, "live", start_worker=False)) as client:
+        path = "/api/activity?category=attention&limit=1"
+        first = client.get(path).json()
+        second = client.get(f"{path}&before={first['next_before']}").json()
+        assert first["attention_count"] == second["attention_count"] == 2
+        assert [r["detail"] for r in first["items"] + second["items"]] == ["连接失败", "磁盘空间不足"]
+        assert second["next_before"] is None
+        history = client.get("/api/activity").json()["items"]
+        assert [r["detail"] for r in history] == [
+            "连接失败", "未知的旧集序错误", "入库目标已有其他文件", "磁盘空间不足",
+        ]
+        assert not history[1]["attention"]
 
 
 @pytest.fixture
@@ -583,7 +623,9 @@ def test_upgrade_restores_archived_collections_with_enabled_subscriptions(librar
         ("paused", "tracking", "dynamic", "paused", 0),
         ("retry", "tracking", "dynamic", "active", 0),
     ]
-    assert conn.exec_driver_sql("SELECT * FROM subscriptions ORDER BY id").all() == subscriptions
+    assert conn.exec_driver_sql("SELECT * FROM subscriptions ORDER BY id").all() == [
+        (*row, 0) for row in subscriptions
+    ]
 
 
 def test_transfer_v5_to_v6_preserves_existing_rows_with_safe_defaults(tmp_path):

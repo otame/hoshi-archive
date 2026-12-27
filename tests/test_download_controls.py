@@ -436,6 +436,7 @@ def test_a_shared_download_is_only_unlinked_until_its_last_list(setup):
     assert _transfers(api, b)[0]["status"] == "downloading"
 
     url = f"/api/collections/{b}/transfers/{transfer['id']}"
+    qb.rows[0].update(content_path=lib.config()["download_root"] + "/Show")
     last = api.delete(url)
     assert last.status_code == 200, last.text
     assert last.json()["message"] == "已删除 qB 里的任务和下载的文件"
@@ -550,6 +551,8 @@ def test_batch_remove_one_snapshot_and_partial_protection(setup, monkeypatch):
         ledger.record_installed_version(
             db, cid, "S01E29", source="/dl/e29", dest="/tv/e29", tier="web", transfer_id=tasks[29]
         )
+    for task in qb.rows:
+        task["content_path"] = lib.config()["download_root"] + "/" + task["hash"]
     reads = []
     monkeypatch.setattr(qb, "torrents", lambda: reads.append(True) or list(qb.rows))
     url = f"/api/collections/{cid}/transfers/remove"
@@ -593,3 +596,60 @@ def test_batch_delete_confirms_only_selected_hashes(monkeypatch):
     assert checks == [f"?hashes={HASH}%7C{other}", f"?hashes={other}"]
     with pytest.raises(TransferError):
         qb.delete_many(["all"])
+
+
+def test_remove_protects_another_qb_task_using_the_same_content(setup, tmp_path):
+    api, lib, qb, make = setup
+    root = tmp_path / "downloads"
+    lib.configure({"download_root": str(root)})
+    cid = make(1)
+    [transfer] = _transfers(api, cid)
+    url = f"/api/collections/{cid}/transfers"
+    tid = transfer["id"]
+    qb.rows[0].update(content_path=str(root / "Show"), save_path=str(root))
+    qb.rows.append({**qb.rows[0], "tags": "foreign", "hash": "b" * 40})
+    refused = api.delete(f"{url}/{tid}")
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "CLEANUP_OVERLAP"
+    assert not api.get(f"{url}/{tid}/removal-preview").json()["can_remove"]
+    qb.rows[1]["content_path"] = str(root / "Show" / "Sub")
+    result = api.post(f"{url}/remove", json={"ids": [tid]}).json()
+    assert not result["removed"] and result["skipped"][0]["code"] == "CLEANUP_OVERLAP"
+    assert not qb.calls and len(qb.rows) == 2 and _transfers(api, cid) == [transfer]
+
+
+def test_remove_refuses_unknown_qb_content_path(setup):
+    api, _, qb, make = setup
+    cid = make(1)
+    [transfer] = _transfers(api, cid)
+    refused = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "PATH_UNMAPPED"
+    assert not qb.calls and _transfers(api, cid) == [transfer]
+
+
+def test_batch_removal_rechecks_overlap_after_dropping_metadata(setup, monkeypatch):
+    api, lib, qb, make = setup
+    cid = make(1)
+    [first] = _transfers(api, cid)
+    second = service.submit(
+        lib.folder, lib.config(), lib.collection(cid),
+        {"magnet": "magnet:?xt=urn:btih:" + "b" * 40},
+    )["id"]
+    lib.downloads.step()
+    root = lib.config()["download_root"]
+    qb.rows[0].update(content_path=root + "/Show", save_path=root)
+    qb.rows[1].update(content_path="", save_path=root, state="metaDL")
+    external = {**qb.rows[0], "tags": "external", "hash": "c" * 40}
+    original = qb.control
+
+    def intervening_task(cmd, ident, delete_files=False):
+        original(cmd, ident, delete_files)
+        if ident == "b" * 40:
+            qb.rows.append(external)
+
+    monkeypatch.setattr(qb, "control", intervening_task)
+    monkeypatch.setattr(qb, "torrents", lambda: list(qb.rows))
+    result = controls.remove_many(lib, cid, [first["id"], second])
+    assert result["removed"] == [second]
+    assert [item["code"] for item in result["skipped"]] == ["CLEANUP_OVERLAP"]
+    assert qb.calls == [("delete", "b" * 40)]
+    assert [item["id"] for item in _transfers(api, cid)] == [first["id"]]

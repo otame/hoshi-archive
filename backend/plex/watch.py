@@ -7,7 +7,7 @@ from collections import defaultdict
 from . import client
 from .client import PlexError, _server_id, _session
 from .rows import _watch_fields
-from .store import database
+from .store import _meta_get, _meta_set, database
 
 _watch_lock = threading.Lock()
 _watch_cache: dict[tuple[str, str], tuple[int, dict]] = {}
@@ -91,6 +91,11 @@ def item_durations(root, config) -> dict[tuple, float]:
     }
 
 
+def item_revision(conn, server):
+    """按服务器递增的单项刷新序号。与观看状态在同一事务中写入。"""
+    return int(_meta_get(conn, "watch:" + server) or 0)
+
+
 def refresh_item(root, config, rating_key: str) -> str:
     """Re-read one item's watch state. Returns "updated", "unknown" or "unavailable"."""
     if not config.get("plex_url") or not str(rating_key).isdecimal():
@@ -112,11 +117,16 @@ def refresh_item(root, config, rating_key: str) -> str:
         if not row or str(row.get("ratingKey") or "") != rating_key:
             return "unavailable"
         with database(root) as conn:
-            conn.execute(
-                """UPDATE watch SET view_count=?, view_offset=?, duration=?, last_viewed=?
+            conn.execute("BEGIN IMMEDIATE")
+            revision = item_revision(conn, server) + 1
+            updated = conn.execute(
+                """UPDATE watch SET view_count=?, view_offset=?, duration=?, last_viewed=?, item_revision=?
                    WHERE server=? AND rating_key=?""",
-                (*_watch_fields(row), server, rating_key),
+                (*_watch_fields(row), revision, server, rating_key),
             )
+            if not updated.rowcount:
+                return "unknown"
+            _meta_set(conn, "watch:" + server, revision)
     except (PlexError, sqlite3.Error):
         return "unavailable"
     _watch_changed(root, server)

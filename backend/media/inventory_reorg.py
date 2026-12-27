@@ -18,9 +18,10 @@ from pathlib import Path
 
 from .. import plex
 from ..catalog.metadata import get_episodes
+from ..db import operations_path
 from . import pairing_ledger
 from .core import MediaError, confined, digest, probe, rename_new, stamp, token
-from .publish import _path_key
+from .publish import _path_key, _same_samples
 from .release_assets import SIDECARS
 from .subtitle_only import request_scan
 from .subtitles import LIMIT_FILE, _decode_subtitle_bytes, database, language, parse_cues
@@ -196,37 +197,8 @@ def _preview_token(kind: str, unit_id: str, moves: list[tuple[Path, Path]]) -> s
     return token(payload)
 
 
-def _move_file_safe(src: Path, dst: Path, part: Path | None = None) -> None:
-    """改名到目标位置，目标已有文件时报 FileExistsError，绝不覆盖。
-
-    跨分区（EXDEV）时先复制到目标旁的临时文件 ``part``、核对摘要，再改成目标名并删除源。
-    """
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        rename_new(src, dst)
-        return
-    except OSError as exc:
-        if exc.errno != errno.EXDEV:
-            raise
-    part = part or dst.with_name(f".hoshi-xdev-{uuid.uuid4().hex[:8]}{dst.suffix}")
-    try:
-        src_hash = digest(src)
-        shutil.copy2(src, part)
-        if digest(part) != src_hash:
-            raise MediaError("REORG_VERIFY_FAILED", f"跨盘移动校验不一致，已保留原件：{src.name}")
-        rename_new(part, dst)
-        src.unlink()
-    except Exception:
-        try:
-            if part.exists():
-                part.unlink()
-        except OSError:
-            pass
-        raise
-
-
 # 同一时刻只挪一组文件；启动恢复也拿这把锁，不会把正在挪的一组当成上次留下的。
-_moving = threading.Lock()
+_moving = threading.RLock()
 
 
 def _planned(moves: list[tuple[Path, Path]], label: str) -> list[dict]:
@@ -250,130 +222,276 @@ def _planned(moves: list[tuple[Path, Path]], label: str) -> list[dict]:
     return planned
 
 
-def _is_ours(path: Path, entry: dict, *, copied=False) -> bool:
-    """这个位置上是不是记录里的那个文件。改名不改变文件身份；跨盘复制出来的只有大小和时间相同。"""
-    try:
-        if path.is_symlink() or not path.is_file():
-            return False
-        now = stamp(path)
-    except OSError:
-        return False
-    return now[2:] == entry["stamp"][2:] if copied else now == entry["stamp"]
+def _conflict(path):
+    raise MediaError("REORG_CONFLICT", f"文件已变化或路径被占用，保留现状，请核对：{path}")
 
 
-def _other_volume(a: Path, b: Path) -> bool:
-    """两个位置是否在不同的卷上；只有那时挪动才是复制而不是改名。"""
-    try:
-        return a.parent.stat().st_dev != b.parent.stat().st_dev
-    except OSError:
-        return False
+def _owned(path, expected):
+    return not path.is_symlink() and path.is_file() and stamp(path) == expected
 
 
-def _put_back(planned: list[dict]) -> list[str]:
-    """把一组挪到一半的文件放回原路径，返回放不回去的原因（空表示全部在原处）。
-
-    只动认得出来的文件：暂存名是这一组自己的，其余位置按挪动前记下的身份核对。
-    """
-    problems: list[str] = []
-    rows = [
-        (e, Path(e["from_path"]), Path(e["temp_path"]), Path(e["to_path"]), Path(e["part_path"]))
-        for e in planned
-    ]
-    # 已经就位的先退回暂存名：互换时原路径可能正被另一个文件占着。
-    for e, old, tmp, new, part in reversed(rows):
+def _rename(src, dst, expected):
+    """Same-volume move, including replay after a fallback link but before unlink."""
+    if not _owned(src, expected):
+        _conflict(src)
+    if not (_owned(dst, expected) and src.samefile(dst)):
         try:
-            if part.is_file() and not part.is_symlink():
-                part.unlink()  # 跨盘复制到一半的临时文件。
-            if _is_ours(old, e):
-                continue
-            # 跨盘挪动是复制：目标上那份只有大小和时间对得上，不在别的卷上就不这样认。
-            copied = _other_volume(tmp, new) and _is_ours(new, e, copied=True)
-            if tmp.is_file() and not tmp.is_symlink():
-                # 目标已复制好、源还没删：撤掉这次写的副本。
-                if copied and digest(new) == digest(tmp):
-                    new.unlink()
-            elif _is_ours(new, e) or (copied and not old.exists()):
-                _move_file_safe(new, tmp)
-        except OSError as exc:
-            problems.append(f"{new.name}：{exc.strerror or type(exc).__name__}")
-    for e, old, tmp, _new, _part in reversed(rows):
-        try:
-            if _is_ours(old, e):
-                continue
-            if tmp.is_file() and not tmp.is_symlink():
-                _move_file_safe(tmp, old)
-            elif not _is_ours(old, e, copied=True):
-                problems.append(f"{old.name}：找不到这个文件")
+            rename_new(src, dst, strict=True)
         except FileExistsError:
-            problems.append(f"{old.name}：原路径已有其他文件，暂存为 {tmp.name}")
+            _conflict(dst)
         except OSError as exc:
-            problems.append(f"{old.name}：{exc.strerror or type(exc).__name__}")
-    return problems
+            if exc.errno != errno.EOPNOTSUPP:
+                raise
+            raise MediaError("REORG_CONFLICT", f"文件系统不支持安全改名，已保留原件：{src}") from exc
+    if not _owned(dst, expected):
+        _conflict(dst)
+    if _owned(src, expected) and src.samefile(dst):
+        src.unlink()
 
 
-def _swap_files(data_dir, moves: list[tuple[Path, Path]], label: str, finish) -> None:
-    """先记下要挪的文件，再全部改成暂存名、各就各位，最后由 ``finish(db)`` 保存记录。
-
-    ``finish`` 和删除「进行中」记录在同一次事务里，提交了才算完成。任何一步出错都放回原路径；
-    进程中途退出时「进行中」记录还在，下次启动由 ``recover`` 按它放回原路径。
-    """
-    with _moving:
-        planned = _planned(moves, label)
-        with database(data_dir) as db:
-            db.execute(
-                "INSERT INTO requests(collection, id, state, result, updated) VALUES(?,?,'moving',?,?)",
-                (
-                    _MOVING,
-                    label,
-                    json.dumps({"moves": planned}, ensure_ascii=False, separators=(",", ":")),
-                    time.time(),
-                ),
-            )
-        try:
-            for e in planned:
-                rename_new(e["from_path"], e["temp_path"])
-            for e in planned:
-                _move_file_safe(Path(e["temp_path"]), Path(e["to_path"]), Path(e["part_path"]))
-            with database(data_dir) as db:
-                finish(db)
-                db.execute("DELETE FROM requests WHERE collection=? AND id=?", (_MOVING, label))
-        except BaseException:
-            # 放回去了才删记录；放不回去的留给下次启动再试。
-            if not _put_back(planned):
-                with database(data_dir) as db:
-                    db.execute("DELETE FROM requests WHERE collection=? AND id=?", (_MOVING, label))
+def _move_file_safe(src, dst, item, persist):
+    """Install without replacing any directory entry. Across volumes the original
+    stays under its staging name until the ledger and undo record are committed."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists() or dst.is_symlink():
+        _conflict(dst)
+    try:
+        _rename(src, dst, item["stamp"])
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
             raise
+    part = Path(item["part_path"])
+    with src.open("rb") as source, part.open("xb") as copy:
+        item["part_inode"] = os.fstat(copy.fileno()).st_ino
+        persist()
+        shutil.copyfileobj(source, copy, length=1024 * 1024)
+        copy.flush()
+        os.fsync(copy.fileno())
+    if part.is_symlink() or part.stat().st_ino != item["part_inode"]:
+        _conflict(part)
+    shutil.copystat(src, part)
+    copied = stamp(part)
+    checksum = digest(src)
+    if (copied[1] != item["part_inode"] or digest(part) != checksum
+            or not _owned(src, item["stamp"]) or not _owned(part, copied)):
+        raise MediaError("REORG_VERIFY_FAILED", f"跨盘移动校验不一致，已保留原件：{src.name}")
+    item.update(copied=copied, digest=checksum)
+    persist()
+    _rename(part, dst, copied)
 
 
-def recover(data_dir) -> tuple[int, list[str]]:
-    """把上次进程退出时挪到一半的文件放回原路径：``(放回了几组, 仍放不回去的原因)``。
+def _save_move(db, job):
+    db.execute(
+        "INSERT OR REPLACE INTO requests(collection,id,state,result,updated) VALUES(?,?,?,?,?)",
+        (_MOVING, job["id"], "moving", json.dumps(job, ensure_ascii=False), time.time()),
+    )
 
-    启动时调用一次；每次改名、撤销之前也先调用（见 ``_settled``）。
-    """
+
+def _persist(data_dir, job):
+    with database(data_dir) as db:
+        _save_move(db, job)
+
+
+def _forget(data_dir, job):
+    with database(data_dir) as db:
+        db.execute("DELETE FROM requests WHERE collection=? AND id=?", (_MOVING, job["id"]))
+
+
+def _check_paths(job):
+    roots = job["roots"]
+    for item in job["moves"]:
+        for key in ("from_path", "temp_path", "to_path", "part_path"):
+            path = Path(item[key])
+            if path != confined(path, roots) or path.is_symlink():
+                _conflict(path)
+
+
+def _remove_part(item):
+    part = Path(item["part_path"])
+    if "part_inode" not in item or not part.exists():
+        return
+    if part.is_symlink() or not part.is_file() or part.stat().st_ino != item["part_inode"]:
+        _conflict(part)
+    # After an interrupted copy only a matching prefix belongs to this batch.
+    with part.open("rb") as incoming, Path(item["temp_path"]).open("rb") as original:
+        while data := incoming.read(1024 * 1024):
+            if data != original.read(len(data)):
+                _conflict(part)
+    part.unlink()
+
+
+def _rollback(data_dir, job):
+    """First evacuate destinations of a cycle. Persist that boundary before
+    restoring the sources, so a second interruption can repeat either phase."""
+    _check_paths(job)
+    if job["phase"] == "placing":
+        for item in reversed(job["moves"]):
+            tmp, new = Path(item["temp_path"]), Path(item["to_path"])
+            before = item["stamp"]
+            if not tmp.exists():
+                if _owned(Path(item["from_path"]), before):
+                    continue  # Legacy receipts can include files already restored.
+                if "copied" in item or not _owned(new, before):
+                    _conflict(new)
+                _rename(new, tmp, before)
+            elif not _owned(tmp, before):
+                _conflict(tmp)
+            elif _owned(new, before) and new.samefile(tmp):
+                new.unlink()  # Interrupted between linking the destination and unlinking tmp.
+            elif item.get("copied") and _owned(new, item["copied"]):
+                if (digest(new) == item["digest"] == digest(tmp)
+                        and _owned(new, item["copied"]) and _owned(tmp, before)):
+                    new.unlink()
+            _remove_part(item)
+        job["phase"] = "staging"
+        _persist(data_dir, job)
+    for item in reversed(job["moves"]):
+        old, tmp = Path(item["from_path"]), Path(item["temp_path"])
+        if tmp.exists():
+            _rename(tmp, old, item["stamp"])
+        elif not _owned(old, item["stamp"]):
+            _conflict(old)
+    _forget(data_dir, job)
+
+
+def _complete(data_dir, job, library, *, replay=False):
+    """The transaction has committed. Never roll it back or discard a staged
+    original whose cross-volume destination can no longer be verified."""
+    _check_paths(job)
+    remove = []
+    for item in job["moves"]:
+        tmp, new = Path(item["temp_path"]), Path(item["to_path"])
+        if (not _owned(new, item.get("copied", item["stamp"]))
+                or new.stat().st_ctime_ns != item["installed_ctime"]):
+            _conflict(new)
+        if "copied" not in item:
+            continue
+        if replay and digest(new) != item["digest"]:
+            _conflict(new)
+        if tmp.exists():
+            if (not _owned(tmp, item["stamp"]) or tmp.stat().st_ctime_ns != item["source_ctime"]
+                    or replay and digest(tmp) != item["digest"]
+                    or not _same_samples(tmp, new, item["stamp"][2])):
+                _conflict(tmp)
+            remove.append(item)
+    if job.get("follow"):
+        pairing_ledger.apply_decisions(library, job["follow"])
+    for item in remove:
+        tmp, new = Path(item["temp_path"]), Path(item["to_path"])
+        if (not _owned(tmp, item["stamp"]) or tmp.stat().st_ctime_ns != item["source_ctime"]
+                or not _owned(new, item["copied"]) or new.stat().st_ctime_ns != item["installed_ctime"]):
+            _conflict(tmp)
+        tmp.unlink()
+    _forget(data_dir, job)
+
+
+def recover(data_dir, *, library=None) -> tuple[int, list[str]]:
+    """恢复未提交的改名，或补齐已提交批次的片单选择和跨盘收尾。"""
+    if not operations_path(data_dir).is_file():
+        return 0, []
     with _moving:
         with database(data_dir) as db:
             pending = db.execute(
-                "SELECT id, result FROM requests WHERE collection=? AND state='moving'", (_MOVING,)
+                "SELECT id,result FROM requests WHERE collection=? AND state='moving'", (_MOVING,)
             ).fetchall()
         restored, left = 0, []
         for row in pending:
-            problems = _put_back(json.loads(row["result"])["moves"])
-            if problems:
-                left.extend(problems)
-                continue
-            with database(data_dir) as db:
-                db.execute("DELETE FROM requests WHERE collection=? AND id=?", (_MOVING, row["id"]))
-            restored += 1
+            job = json.loads(row["result"])
+            # 旧版日志只记录了 moves，按各文件原有身份判断中断点。
+            if "phase" not in job:
+                placed = any(
+                    not _owned(Path(m["from_path"]), m["stamp"]) and
+                    _owned(Path(m["to_path"]), m["stamp"]) for m in job["moves"]
+                )
+                roots = {str(Path(m[key]).parent) for m in job["moves"] for key in ("from_path", "to_path")}
+                job.update(id=row["id"], phase="placing" if placed else "staging", roots=sorted(roots), cid=None)
+            try:
+                if job["phase"] == "committed":
+                    if job.get("follow") and library is None:
+                        raise MediaError("REORG_PENDING", "需要片库启动后恢复重排选择")
+                    _complete(data_dir, job, library, replay=True)
+                else:
+                    _rollback(data_dir, job)
+                restored += 1
+            except (OSError, MediaError) as exc:
+                left.append(str(exc))
         return restored, left
 
 
-def _settled(data_dir) -> None:
+def _settled(data_dir, library=None):
     """上次没挪完的先放回去；还有放不回去的，就不再动别的文件。"""
-    _, left = recover(data_dir)
+    _, left = recover(data_dir, library=library)
     if left:
         raise MediaError(
             "REORG_PENDING", "上次没挪完的文件还没放回原处，请先处理：" + "；".join(left[:5])
         )
+
+
+def check_pending(data_dir, cid):
+    with database(data_dir) as db:
+        rows = db.execute("SELECT result FROM requests WHERE collection=?", (_MOVING,))
+        unknown = set()
+        for row in rows:
+            job = json.loads(row["result"])
+            if job.get("cid") == cid:
+                raise MediaError("REORG_CONFLICT", "库存重排未完成，请核对文件冲突后重启以继续恢复")
+            if not job.get("cid"):
+                unknown.update(m[key] for m in job["moves"] for key in ("from_path", "to_path"))
+        if unknown and any(r["dest"] in unknown for r in db.execute(
+            "SELECT dest FROM published WHERE collection=? UNION "
+            "SELECT dest FROM episode_versions WHERE collection=? AND state='installed'", (cid, cid),
+        )):
+            raise MediaError("REORG_CONFLICT", "库存重排未完成，请核对文件冲突后重启以继续恢复")
+
+
+def _swap_files(data_dir, roots, moves, label, finish, *, library=None, cid=None):
+    files = _planned(moves, label)
+    job = {"id": label, "roots": list(map(str, roots)), "cid": cid,
+           "phase": "staging", "moves": files}
+    with _moving:
+        _check_paths(job)
+        with database(data_dir) as db:
+            db.execute("BEGIN IMMEDIATE")
+            paths = {p for f in files for p in (f["from_path"], f["to_path"])}
+            for row in db.execute("SELECT result FROM requests WHERE collection=?", (_MOVING,)):
+                other = json.loads(row["result"])
+                if (cid and other.get("cid") == cid) or any(
+                    f["from_path"] in paths or f["to_path"] in paths for f in other["moves"]
+                ):
+                    raise MediaError("REORG_CONFLICT", "库存重排未完成，请核对文件冲突后重启以继续恢复")
+            _save_move(db, job)
+        try:
+            for item in files:
+                _rename(Path(item["from_path"]), Path(item["temp_path"]), item["stamp"])
+                item["source_ctime"] = Path(item["temp_path"]).stat().st_ctime_ns
+            job["phase"] = "placing"
+            _persist(data_dir, job)
+            for item in files:
+                _move_file_safe(Path(item["temp_path"]), Path(item["to_path"]), item,
+                                lambda: _persist(data_dir, job))
+            for item in files:
+                if not _owned(Path(item["to_path"]), item.get("copied", item["stamp"])):
+                    _conflict(item["to_path"])
+                item["installed_ctime"] = Path(item["to_path"]).stat().st_ctime_ns
+            with database(data_dir) as db:
+                db.execute("BEGIN IMMEDIATE")
+                job["follow"] = finish(db)
+                job["phase"] = "committed"
+                _save_move(db, job)
+        except BaseException as exc:
+            # Read back the durable phase. A failed commit must not be mistaken
+            # for a committed operation or invalidate the previous undo record.
+            with database(data_dir) as db:
+                raw = db.execute("SELECT result FROM requests WHERE collection=? AND id=?",
+                                 (_MOVING, label)).fetchone()
+            saved = json.loads(raw["result"])
+            if saved["phase"] != "committed":
+                _rollback(data_dir, saved)
+            if isinstance(exc, FileExistsError):
+                _conflict(exc.filename)
+            raise
+        _complete(data_dir, job, library)
 
 
 def _execute_two_phase_moves(
@@ -386,6 +504,8 @@ def _execute_two_phase_moves(
     metadata: dict,
     allowed_roots: list[Path] | None = None,
     record=None,
+    library=None,
+    cid=None,
 ) -> dict:
     """两阶段临时改名：支持循环互换与跨媒体库安全移动，遇到外部冲突先整体中止并保留所有原件。
 
@@ -393,9 +513,9 @@ def _execute_two_phase_moves(
     """
     if not moves:
         return {"batch_id": "", "moved": 0, "moves": []}
-    _settled(data_dir)
+    _settled(data_dir, library)
     roots = [Path(r).resolve() for r in (allowed_roots or [root])]
-    source_keys = {_path_key(old) for old, _ in moves}
+    sources = {str(old) for old, _ in moves}
     dest_keys: set[str] = set()
     for old, new in moves:
         if old.is_symlink() or not old.is_file():
@@ -408,7 +528,7 @@ def _execute_two_phase_moves(
         dest_keys.add(dk)
         if new.is_symlink():
             raise MediaError("REORG_CONFLICT", f"目标路径存在符号链接，保留原件：{new.name}")
-        if new.exists() and dk not in source_keys:
+        if new.exists() and str(new) not in sources:
             raise MediaError("REORG_CONFLICT", f"目标路径已有其他文件，保留原件：{new.name}")
 
     # 只记录实际需要移动/改名的项。
@@ -437,8 +557,7 @@ def _execute_two_phase_moves(
                 for old, new in effective
             ],
         }
-        if record:
-            record(db)
+        follow = record(db) if record else None
         db.execute(
             "INSERT OR REPLACE INTO requests(collection, id, state, result, updated) "
             "VALUES(?, ?, 'done', ?, ?)",
@@ -449,8 +568,9 @@ def _execute_two_phase_moves(
                 time.time(),
             ),
         )
+        return follow
 
-    _swap_files(data_dir, effective, batch_id, finish)
+    _swap_files(data_dir, roots, effective, batch_id, finish, library=library, cid=cid)
     return {
         "batch_id": batch_id,
         "moved": len(effective),
@@ -466,7 +586,7 @@ def undo_batch(library, batch_id: str) -> dict:
     data_dir = library.folder
     if not isinstance(batch_id, str) or not batch_id.strip():
         raise MediaError("UNDO_INVALID", "缺少批次编号 batch_id")
-    _settled(data_dir)
+    _settled(data_dir, library)
     with database(data_dir) as db:
         row = db.execute(
             "SELECT result FROM requests WHERE collection=? AND id=?",
@@ -488,10 +608,10 @@ def undo_batch(library, batch_id: str) -> dict:
             raise MediaError("UNDO_CHANGED", f"文件在改名后已被改动，为保护数据停止撤销：{cur.name}")
         reverse_moves.append((cur, orig))
 
-    source_keys = {_path_key(cur) for cur, _ in reverse_moves}
+    sources = {str(cur) for cur, _ in reverse_moves}
     for _, orig in reverse_moves:
         confined(orig, roots)
-        if orig.is_symlink() or (orig.exists() and _path_key(orig) not in source_keys):
+        if orig.is_symlink() or (orig.exists() and str(orig) not in sources):
             raise MediaError("UNDO_CONFLICT", f"原路径已有其他文件占用，保留现状：{orig.name}")
 
     undone_moves = [
@@ -511,8 +631,7 @@ def undo_batch(library, batch_id: str) -> dict:
     def finish(db):
         record["undone"] = True
         record["undone_at"] = time.time()
-        if cid:
-            pairing_ledger.rewrite(library, db, cid, undone_moves)
+        follow = pairing_ledger.rewrite(library, db, cid, undone_moves) if cid else None
         db.execute(
             "UPDATE requests SET result=?, updated=? WHERE collection=? AND id=?",
             (
@@ -522,9 +641,23 @@ def undo_batch(library, batch_id: str) -> dict:
                 batch_id.strip(),
             ),
         )
+        return follow
 
-    with _holding(library, cid, undone_moves):
-        _swap_files(data_dir, reverse_moves, "undo-" + uuid.uuid4().hex[:10], finish)
+    with _holding(library, cid, undone_moves), _moving:
+        # Another request may have completed this exact swap while we waited.
+        # In a cycle all the same paths still exist after a successful undo.
+        with database(data_dir) as db:
+            current = db.execute(
+                "SELECT result FROM requests WHERE collection=? AND id=?",
+                (_UNDO_COLLECTION, batch_id.strip()),
+            ).fetchone()
+        if not current or current["result"] != row["result"]:
+            raise MediaError("UNDO_ALREADY", "这组变更已经撤销过")
+        for item in record["moves"]:
+            if not _owned(Path(item["to_path"]), item["after_stamp"]):
+                raise MediaError("UNDO_CHANGED", "文件在等待撤销期间发生变化，已保留现状")
+        _swap_files(data_dir, roots, reverse_moves, "undo-" + uuid.uuid4().hex[:10],
+                    finish, library=library, cid=cid)
     if undone_moves:
         request_scan(library, roots[0], reverse_moves[0][1])
     return {
@@ -712,7 +845,7 @@ def preview_season_remap(
             new_name = _replace_key_in_name(old_video.name, to_key)
             new_video = target_dir / new_name
             conflict = ""
-            if new_video.exists() and _path_key(new_video) != _path_key(old_video):
+            if new_video.is_symlink() or (new_video.exists() and str(new_video) != str(old_video)):
                 conflict = f"目标位置已存在文件：{new_video.name}"
                 conflicts.append(conflict)
             videos_plan.append(
@@ -731,7 +864,7 @@ def preview_season_remap(
                 subtitle_pks.add(_path_key(sub))
                 new_sub = _rename_subtitle_for_video(sub, old_video, new_video)
                 sub_conflict = ""
-                if new_sub.exists() and _path_key(new_sub) != _path_key(sub):
+                if new_sub.is_symlink() or (new_sub.exists() and str(new_sub) != str(sub)):
                     sub_conflict = f"目标位置已存在字幕：{new_sub.name}"
                     conflicts.append(sub_conflict)
                 subtitles_plan.append(
@@ -1076,9 +1209,15 @@ def preview_pairing(importer, payload: dict) -> dict:
         old_sub = Path(s["path"])
         if mode == "re_pair" and target_key in new_video_by_key:
             _, target_video_path = new_video_by_key[target_key]
-            # 保留字幕语言和扩展名（如 .zh.ass），主干跟随配对后的目标视频名。
-            m = re.search(r"(\.[a-z]{2,3}(?:-[a-z0-9]+)?)*\.[a-z0-9]+$", old_sub.name, re.IGNORECASE)
-            suffix_part = m.group(0) if m else old_sub.suffix
+            # 已配对字幕完整保留视频主干之后的部分，包括语言、版本和 forced/SDH 等标签。
+            if s["video_name"]:
+                suffix_part = old_sub.name[len(Path(s["video_name"]).stem):]
+            else:
+                tail = re.search(
+                    r"(?:\.[a-z]{2,3}(?:-[a-z0-9]+)?)*(?:\.(?:forced|sdh|cc))*\.[a-z0-9]+$",
+                    old_sub.name, re.IGNORECASE,
+                )
+                suffix_part = tail.group(0) if tail else old_sub.suffix
             new_sub = old_sub.parent / (target_video_path.stem + suffix_part)
         else:
             # rename_only：只替换字幕自身的集号标记，不强制套用视频主干名。
@@ -1097,7 +1236,7 @@ def preview_pairing(importer, payload: dict) -> dict:
         all_moves.append((old_sub, new_sub))
 
     # 检测所有目标路径之间的冲突或与磁盘外部文件的冲突。
-    source_pks = {_path_key(old) for old, _ in all_moves}
+    sources = {str(old) for old, _ in all_moves}
     seen_dests: dict[str, str] = {}
     for old, new in all_moves:
         dk = _path_key(new)
@@ -1105,7 +1244,7 @@ def preview_pairing(importer, payload: dict) -> dict:
             conflicts.append(f"目标路径冲突：{seen_dests[dk]} 与 {old.name} 均指向 {new.name}")
         else:
             seen_dests[dk] = old.name
-        if new.is_symlink() or (new.exists() and dk not in source_pks):
+        if new.is_symlink() or (new.exists() and str(new) not in sources):
             conflicts.append(f"目标路径已存在无关文件，已保护原件：{new.name}")
 
     if cid:
@@ -1220,6 +1359,7 @@ def apply_pairing(importer, payload: dict) -> dict:
                     for m in files
                 ],
             },
+            library=library, cid=cid,
             record=(lambda db: pairing_ledger.rewrite(library, db, cid, files)) if cid else None,
         )
     importer.invalidate_snapshot()

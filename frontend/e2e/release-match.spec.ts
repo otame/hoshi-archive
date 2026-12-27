@@ -109,6 +109,16 @@ test("电影搜索区分影院拍摄、原声和命中片段，并可核对多�
   await dock.locator("summary").filter({ hasText: "附加短片 · 2 个" }).click();
   await expect(dock).toContainText("观影礼仪");
   await expect(dock).toContainText("舞台问候");
+  const files = { "星轨档案 [1080p HEVC FLAC].mkv": "movie", "星轨档案 [1080p AVC FLAC].mkv": "" };
+  await dock.getByRole("button", { name: "只保留此编码" }).first().click();
+  const checked = page.waitForRequest("**/api/work-transfers/inspect");
+  await dock.getByRole("button", { name: "重新核对" }).click();
+  expect((await checked).postDataJSON().files).toEqual(files);
+  await page.route("**/api/work-searches/*/download", route =>
+    route.fulfill({ status: 409, json: { detail: "模拟下载" } }));
+  const submitted = page.waitForRequest("**/api/work-searches/*/download");
+  await dock.getByRole("button", { name: "确认下载" }).click();
+  expect((await submitted).postDataJSON()).toMatchObject({ release_id: "bd-ok", files });
 
   // 原声和主题曲折叠在一起，没有「选择」入口；一个正片都没有时直接说明。
   const music = page.locator("summary").filter({ hasText: "原声或音乐，不含正片（1）" });

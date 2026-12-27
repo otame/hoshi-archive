@@ -191,7 +191,7 @@ def _rename_exclusive(src, dst):
     return ctypes.get_errno() if failed else 0
 
 
-def rename_new(src, dst, *, keep=False):
+def rename_new(src, dst, *, keep=False, strict=False):
     """Give the file at ``src`` the name ``dst``. An existing ``dst`` is never replaced:
     that raises FileExistsError and leaves both files alone.
 
@@ -226,6 +226,10 @@ def rename_new(src, dst, *, keep=False):
             # or a second link would be left beside the published file.
             os.unlink(src)
             return
+    # Inventory and replacement recovery cannot tolerate a prechecked POSIX
+    # rename racing another writer. Retain the source on unsupported volumes.
+    if strict:
+        raise OSError(errno.EOPNOTSUPP, os.strerror(errno.EOPNOTSUPP), str(dst))
     # Neither call exists on this file system: looking first is all that is left.
     if dst.exists() or dst.is_symlink():
         raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(dst))

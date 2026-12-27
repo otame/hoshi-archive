@@ -250,6 +250,7 @@ def test_health_endpoints_share_one_component_check(tmp_path, monkeypatch):
             ("library", "worker", "failing"),
             ("library", "worker", "stopped"),
             ("rss_poller", "rss_poller", "failing"),
+            ("baidu_worker", "worker", "stopped"),
         ):
             service = getattr(app.state, name)
             monkeypatch.setattr(service, "health", lambda s=state: s)
@@ -284,12 +285,14 @@ def test_schedule_diagnostics_use_existing_auth_and_only_expose_fixed_codes(tmp_
         assert client.get(path).status_code == 401
         assert client.get("/healthz").json() == {"status": "ok"}
         app.state.library.inspection.record_error(secret)
+        app.state.baidu_worker.record_error("BAIDU")
         response = client.get(path, auth=("admin", secret))
         assert response.status_code == 200 and secret not in response.text
         services = response.json()["services"]
         assert services["archive_inspection"]["errors"] == {"UNKNOWN": 1}
+        assert services["baidu_worker"]["errors"] == {"BAIDU": 1}
         assert {k: v["status"] for k, v in services.items()} == dict.fromkeys(
-            ("worker", "scheduler", "rss_poller", "upgrade_scanner", "cloud_worker",
+            ("worker", "scheduler", "rss_poller", "upgrade_scanner", "cloud_worker", "baidu_worker",
              "subtitle_autofill", "bangumi", "download_events", "download_sync",
              "download_commands", "download_review", "source_cleanup", "online_subtitles",
              "season_end", "placeholders", "maintenance", "archive_inspection", "media_staging"), "disabled"

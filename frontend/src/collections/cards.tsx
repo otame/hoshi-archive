@@ -126,38 +126,44 @@ export const PosterCard = React.memo(function PosterCard({
   );
 });
 
-export function CollectionCard({
+export const CollectionCard = React.memo(function CollectionCard({
   collection: c,
   boostable,
   changed,
   removed,
   notify,
-  select,
+  selecting,
+  chosen,
+  toggle,
+  blocked,
 }: {
   collection: CollectionBase;
   boostable: boolean;
   changed: () => void;
   removed: (message: string) => void;
   notify?: (text: string, tone: Tone) => void;
-  select?: { chosen: boolean; toggle: () => void; blocked: string };
+  selecting: boolean;
+  chosen: boolean;
+  toggle: (id: string) => void;
+  blocked: string;
 }) {
   return (
     <article
       className={
         "download-card" +
-        (select ? " selecting" : "") +
-        (select?.blocked ? " unavailable" : "")
+        (selecting ? " selecting" : "") +
+        (blocked ? " unavailable" : "")
       }
       {...warmCollection(c.id, c.work)}
     >
-      {select && (
-        <label className="card-select" title={select.blocked || undefined}>
+      {selecting && (
+        <label className="card-select" title={blocked || undefined}>
           <input
             type="checkbox"
             aria-label={`选择《${c.work.title}》`}
-            disabled={!!select.blocked}
-            checked={select.chosen}
-            onChange={select.toggle}
+            disabled={!!blocked}
+            checked={chosen}
+            onChange={() => toggle(c.id)}
           />
         </label>
       )}
@@ -183,7 +189,7 @@ export function CollectionCard({
         <ReadyMeter collection={c} />
         <DownloadProgress collection={c} />
       </div>
-      {!select && (
+      {!selecting && (
         <DownloadActions
           collection={c}
           boostable={boostable}
@@ -194,4 +200,4 @@ export function CollectionCard({
       )}
     </article>
   );
-}
+});

@@ -9,12 +9,13 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from ..background import track_writer
 from ..settings_ui import settings_metadata, settings_path
 from .client import PlexError, _machine, _server_id
 from .paths import canonical_path
 from .reading import _PartialRefresh, _read_library_full
 from .store import _meta_get, _meta_set, database
-from .watch import _watch_changed
+from .watch import _watch_changed, item_revision
 
 log = logging.getLogger(__package__)  # 日志来源保持「backend.plex」
 
@@ -107,7 +108,25 @@ def _load_existing_snapshot(root, server, request: _SyncRequest) -> tuple[_Parti
         return None, ""
 
 
-def _diff_watch(conn, server, watch, *, scope_keys: set[str] | None = None) -> bool:
+def _watch_rows(conn, server, scope_keys, new_keys):
+    if scope_keys is None:
+        yield from conn.execute("SELECT * FROM watch WHERE server=?", (server,))
+        return
+    # 分开查两个复合索引，避免 OR 使每一批都要扫描整台服务器。跨库移动时也要找到新键原来的记录。
+    remaining = scope_keys | new_keys
+    for column, keys in (("parent_key", scope_keys), ("rating_key", remaining)):
+        ordered = sorted(keys)
+        for i in range(0, len(ordered), 400):
+            chunk = ordered[i : i + 400]
+            marks = ",".join("?" for _ in chunk)
+            for row in conn.execute(
+                f"SELECT * FROM watch WHERE server=? AND {column} IN ({marks})", (server, *chunk)
+            ):
+                remaining.discard(row["rating_key"])
+                yield row
+
+
+def _diff_watch(conn, server, watch, *, scope_keys: set[str] | None = None, since=None) -> bool:
     """增量更新 watch 表，仅增删改有变化的记录，避免每次同步重写全库 3 万+行。"""
     new_map = {
         str(row[0]): (
@@ -122,46 +141,23 @@ def _diff_watch(conn, server, watch, *, scope_keys: set[str] | None = None) -> b
         )
         for row in watch
     }
-    if scope_keys is None:
-        existing_rows = conn.execute(
-            """SELECT rating_key,parent_key,season,episode,last,
-                      view_count,view_offset,duration,last_viewed
-               FROM watch WHERE server=?""",
-            (server,),
-        ).fetchall()
-    else:
-        keys = sorted(scope_keys | new_map.keys())
-        existing_rows = []
-        for i in range(0, len(keys), 400):
-            chunk = keys[i : i + 400]
-            marks = ",".join("?" for _ in chunk)
-            existing_rows.extend(
-                conn.execute(
-                    f"""SELECT rating_key,parent_key,season,episode,last,
-                               view_count,view_offset,duration,last_viewed
-                        FROM watch
-                        WHERE server=? AND (rating_key IN ({marks}) OR parent_key IN ({marks}))""",
-                    (server, *chunk, *chunk),
-                ).fetchall()
-            )
-    existing = {
-        str(r["rating_key"]): (
-            str(r["parent_key"]),
-            int(r["season"]),
-            int(r["episode"]),
-            int(r["last"]),
-            int(r["view_count"]),
-            int(r["view_offset"]),
-            int(r["duration"]),
-            int(r["last_viewed"]),
+    # 读取媒体库期间的单集刷新优先，既能新增已看，也能主动取消已看。
+    existing = {}
+    newer = set()
+    for r in _watch_rows(conn, server, scope_keys, new_map.keys()):
+        key = str(r["rating_key"])
+        if since is not None and r["item_revision"] > since:
+            newer.add(key)
+            continue
+        existing[key] = (
+            str(r["parent_key"]), int(r["season"]), int(r["episode"]), int(r["last"]),
+            int(r["view_count"]), int(r["view_offset"]), int(r["duration"]), int(r["last_viewed"]),
         )
-        for r in existing_rows
-    }
     removed = sorted(existing.keys() - new_map.keys())
     upserts = [
         (server, *row)
         for row in watch
-        if existing.get(str(row[0])) != new_map[str(row[0])]
+        if str(row[0]) not in newer and existing.get(str(row[0])) != new_map[str(row[0])]
     ]
     for i in range(0, len(removed), 400):
         chunk = removed[i : i + 400]
@@ -185,9 +181,11 @@ def _start_locked(root, server, request):
     key = (str(root), server)
     _running[key] = request
     try:
-        threading.Thread(
+        thread = threading.Thread(
             target=_sync, args=(root, server, request), daemon=True, name="plex-library"
-        ).start()
+        )
+        thread.start()
+        track_writer(root, thread)
     except RuntimeError:
         del _running[key]
         raise
@@ -200,6 +198,8 @@ def _sync(root, server, request):
     try:
         strict_cache, fallback_cache, stale_sigs = _load_stream_caches(root, server)
         partial, cached_machine = _load_existing_snapshot(root, server, request)
+        with database(root) as conn:
+            since = item_revision(conn, server)
         watch: list = []
         works, counts, sections, cache_writes = _read_library_full(
             config,
@@ -265,7 +265,7 @@ def _sync(root, server, request):
                     "DELETE FROM stream_cache WHERE server=? AND updated < ?",
                     (server, now - 30 * 86400),
                 )
-            watch_dirty = _diff_watch(conn, server, watch, scope_keys=scope_keys)
+            watch_dirty = _diff_watch(conn, server, watch, scope_keys=scope_keys, since=since)
             if machine and machine != cached_machine:
                 _meta_set(conn, "machine:" + server, machine)
         if watch_dirty:

@@ -24,6 +24,7 @@ from .core import (
     folded_path,
     progressed,
     rename_new,
+    same_stamp,
     stamp,
     stamp_tokens,
     token,
@@ -160,6 +161,41 @@ def _same_samples(src, dest, size):
             if len(data) != block or data != copy.read(block):
                 return False
     return True
+
+
+def _same_bytes(src, dst):
+    """Byte-for-byte comparison that never consults the digest or receipt caches."""
+    with src.open("rb") as source, dst.open("rb") as copy:
+        while block := source.read(1024 * 1024):
+            if block != copy.read(len(block)):
+                return False
+        return not copy.read(1)
+
+
+def matches_product(db, source, destination, *, full=False):
+    """Recheck a stamped copy without relying on a cached digest after an edit.
+
+    FFmpeg output is deliberately different. In that case bind both the output
+    and this particular video or soundtrack to the completed mux receipt.
+    """
+    src, dst = Path(source), Path(destination)
+    try:
+        if src.is_symlink() or dst.is_symlink() or not src.is_file() or not dst.is_file():
+            return False
+        size = src.stat().st_size
+        if size == dst.stat().st_size and _same_samples(src, dst, size):
+            return not full or src.samefile(dst) or _same_bytes(src, dst)
+        mux = db.execute(
+            "SELECT source,video,audio FROM episode_mux WHERE dest=? AND output IN (?,?)",
+            (_path_key(dst), *stamp_tokens(dst)),
+        ).fetchone()
+        if not mux:
+            return False
+        if mux["source"] == str(src):
+            return mux["video"] in stamp_tokens(src)
+        return same_stamp(json.loads(mux["audio"]).get(str(src)), stamp(src))
+    except OSError:
+        return False
 
 
 def same_content(src, dest, *, staged=False):
@@ -1199,6 +1235,9 @@ def _finish_replacement(run, key, job, extras, result):
 
     try:
         outcome, removed = finish_job(run.data_dir, job["id"], run.now)
+    except MediaError as exc:
+        result["issues"].append(exc.issue(key=key))
+        return
     except OSError as exc:
         outcome, removed = "failed", []
         result["issues"].append(
@@ -1491,7 +1530,11 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None, 
     from .replace import recover_jobs
 
     # A replacement this collection left half done is finished or undone first.
-    recover_jobs(data_dir, collection["id"], run.now)
+    try:
+        recover_jobs(data_dir, collection["id"], run.now)
+    except MediaError as exc:
+        result["issues"].append(exc.issue())
+        return result
     groups, video_keys = defaultdict(list), defaultdict(set)
     for f in plan["files"]:
         groups[f["key"]].append(f)

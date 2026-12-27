@@ -386,6 +386,40 @@ def test_an_interrupted_move_is_finished_before_the_collection_is_processed(tmp_
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("failure", ["permission", "omitted"])
+def test_incomplete_scan_keeps_the_subscription_and_old_root(tmp_path, monkeypatch, failure):
+    client, library, clock = _app(tmp_path)
+    cid = _finished_show(client, library)
+    old, tv = tmp_path / "Bangumi", Path(library.config()["tv_root"])
+    season = _videos(old)[0].parent
+    _new_season(library, clock)
+    scandir, walk = os.scandir, os.walk
+
+    def deny(folder):
+        if str(folder) == str(season):
+            raise PermissionError(errno.EACCES, "mock NAS permission error", folder)
+        return scandir(folder)
+
+    def omit(*args, **kwargs):
+        for folder, dirs, names in walk(*args, **kwargs):
+            yield folder, dirs, names[1:] if Path(folder) == season else names
+
+    with monkeypatch.context() as patch:
+        if failure == "permission":
+            patch.setattr(os, "scandir", deny)
+        else:
+            patch.setattr(os, "walk", omit)
+        assert library._season_end() is False
+    assert library.collection(cid)["library_root"] == str(old)
+    assert client.get(f"/api/collections/{cid}/subscription").json()["subscription"]
+    assert len(_videos(old)) == 6 and not _videos(tv)
+    assert not _audit(library, cid, "tracking_season_end")
+    clock.advance(601)
+    assert library._season_end() is True
+    assert len(_videos(tv)) == 6 and not _videos(old)
+
+
+@pytest.mark.integration
 def test_a_busy_collection_waits_for_the_next_check(tmp_path):
     client, library, clock = _app(tmp_path)
     cid = _finished_show(client, library)

@@ -10,10 +10,10 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
-from backend.media import fonts, manual_cleanup
+from backend.media import fonts, manual_cleanup, retirement
 from backend.media.core import MediaError
 from backend.transfers import service
-from tests.test_bd_cleanup import SAMPLE, clutter, setup  # noqa: F401  (fixture)
+from tests.test_bd_cleanup import SAMPLE, clutter, corrupt_copy, edit_middle, large_video, setup  # noqa: F401  (fixture)
 
 pytestmark = pytest.mark.integration
 
@@ -207,6 +207,22 @@ def test_downloads_that_cannot_be_attributed_are_kept(cleaning, case, reason):
     assert (root / "Show S01E01.mkv").exists() and not qb.commands
 
 
+@pytest.mark.parametrize("change", [{"priority": 0}, {"progress": 0.5}, {"size": 123456}])
+def test_unverified_torrent_member_is_kept(cleaning, change):
+    lib, root, qb, add, _ = cleaning
+    cid, _ = add(preview=True)
+    path = root / "keep.txt"
+    qb.members.append({"name": "Show/keep.txt", "priority": 1, "progress": 1,
+                       "size": path.stat().st_size, "index": 4, **change})
+    preview = manual_cleanup.preview(lib, [cid])
+    assert preview["files"] == 4
+    [item] = preview["items"]
+    assert item["kept"] == 1
+    result = manual_cleanup.run(lib, [cid], preview["token"])
+    assert result["files"] == 4 and result["items"][0]["kept"][0]["name"].endswith("keep.txt")
+    assert path.read_text() == "user file"
+
+
 def test_lost_downloader_reply_is_finished_by_the_next_request(cleaning):
     lib, root, qb, add, _refresh = cleaning
     cid, tid = add(preview=True)
@@ -225,6 +241,121 @@ def test_lost_downloader_reply_is_finished_by_the_next_request(cleaning):
     assert files_in(root) == ["keep.txt"]
     transfer = service.list_transfers(lib.folder, lib.config(), cid)[0]
     assert transfer["status"] == "retired"
+
+
+def test_other_torrent_takes_over_directory_during_delete(cleaning, monkeypatch):
+    lib, root, qb, add, _ = cleaning
+    cid, _ = add(preview=True)
+    preview = manual_cleanup.preview(lib, [cid])
+    control = qb.control
+
+    def takeover(action, ident):
+        control(action, ident)
+        qb.jobs.append({"hash": "bb" * 20, "content_path": str(root / "Scans")})
+
+    monkeypatch.setattr(qb, "control", takeover)
+    result = manual_cleanup.run(lib, [cid], preview["token"])
+    assert result["failed"] == 1 and result["files"] == 0
+    assert (root / "Scans/scan.jpg").read_bytes() == b"scan"
+    assert manual_cleanup.preview(lib, [cid])["files"] == 0
+
+
+def test_external_task_with_same_hash_blocks_cleanup_recovery(cleaning):
+    lib, root, qb, add, _ = cleaning
+    cid, _ = add(preview=True)
+    external = {**qb.jobs[0], "tags": "external"}
+    qb.lost = True
+    preview = manual_cleanup.preview(lib, [cid])
+    assert manual_cleanup.run(lib, [cid], preview["token"])["failed"] == 1
+    qb.jobs.append(external)
+    retry = manual_cleanup.preview(lib, [cid])
+    assert retry["files"] == 0 and "不是由片库添加" in retry["items"][0]["skipped"][0]["reason"]
+    assert (root / "Show S01E01.mkv").is_file() and qb.commands == ["delete"]
+
+
+def test_missing_output_requires_a_new_confirmation_and_offers_keep(cleaning):
+    lib, root, qb, add, refresh = cleaning
+    cid, _ = add()
+    report = refresh(cid, cleanup=False)
+    first = manual_cleanup.preview(lib, [cid])
+    assert first["items"][0]["unlinked_count"] == 0
+    Path(report["rows"][0]["destination"]).unlink()
+    with pytest.raises(HTTPException) as stale:
+        manual_cleanup.run(lib, [cid], first["token"])
+    assert stale.value.status_code == 409 and not qb.commands
+    current = manual_cleanup.preview(lib, [cid])
+    item = current["items"][0]
+    assert item["published"]["done"] == 0 and item["unlinked"] == ["Show S01E01.mkv"]
+    video = next(f for f in item["protected"] if f["name"] == "Show S01E01.mkv")
+    assert video["only"]
+    manual_cleanup.run(lib, [cid], current["token"], [video["id"]])
+    assert (root / "Show S01E01.mkv").is_file()
+
+
+def test_same_stamp_output_change_invalidates_confirmation(cleaning):
+    lib, root, qb, add, refresh = cleaning
+    cid, _ = add()
+    report = refresh(cid, cleanup=False)
+    before = manual_cleanup.preview(lib, [cid])
+    corrupt_copy(Path(report["rows"][0]["destination"]))
+    with pytest.raises(HTTPException) as stale:
+        manual_cleanup.run(lib, [cid], before["token"])
+    assert stale.value.status_code == 409 and not qb.commands
+    retry = manual_cleanup.preview(lib, [cid])
+    assert retry["items"][0]["unlinked"] == ["Show S01E01.mkv"]
+    assert retry["items"][0]["published"]["done"] == 0
+    assert (root / "Show S01E01.mkv").read_bytes() == SAMPLE.read_bytes()
+
+
+def test_manual_cleanup_rechecks_unsampled_content_before_confirming(cleaning):
+    lib, root, qb, add, refresh = cleaning
+    video = large_video(root, qb)
+    cid, _ = add()
+    report = refresh(cid, cleanup=False)
+    before = manual_cleanup.preview(lib, [cid])
+    edit_middle(Path(report["rows"][0]["destination"]))
+    with pytest.raises(HTTPException) as stale:
+        manual_cleanup.run(lib, [cid], before["token"])
+    assert stale.value.status_code == 409 and not qb.commands
+    assert video.is_file()
+
+
+def test_output_disappears_during_remote_removal(cleaning, monkeypatch):
+    lib, root, qb, add, refresh = cleaning
+    cid, _ = add()
+    report = refresh(cid, cleanup=False)
+    preview = manual_cleanup.preview(lib, [cid])
+    control = qb.control
+
+    def remove(action, ident):
+        control(action, ident)
+        Path(report["rows"][0]["destination"]).unlink()
+
+    monkeypatch.setattr(qb, "control", remove)
+    result = manual_cleanup.run(lib, [cid], preview["token"])
+    assert result["failed"] == 1 and (root / "Show S01E01.mkv").is_file()
+
+
+def test_local_write_failure_can_retry_without_removing_task_again(cleaning, monkeypatch):
+    lib, root, qb, add, _ = cleaning
+    cid, _ = add(preview=True)
+    preview = manual_cleanup.preview(lib, [cid])
+    unlink = manual_cleanup._unlink_recorded
+
+    def denied(base, path, sig):
+        if path.suffix == ".mkv":
+            raise PermissionError(13, "read only")
+        unlink(base, path, sig)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(manual_cleanup, "_unlink_recorded", denied)
+        result = manual_cleanup.run(lib, [cid], preview["token"])
+    assert result["failed"] == 1 and result["files"] == 2 and result["transfers"] == 0
+    assert result["items"][0]["errors"] and len(result["items"][0]["kept"]) == 2
+    retry = manual_cleanup.preview(lib, [cid])
+    assert retry["files"] == 2 and not retry["items"][0]["clean"]
+    assert manual_cleanup.run(lib, [cid], retry["token"])["files"] == 2
+    assert qb.commands == ["delete"] and files_in(root) == ["keep.txt"]
 
 
 def test_stopped_automatic_cleanup_is_finished_on_confirmation(cleaning):
@@ -252,6 +383,38 @@ def test_stopped_automatic_cleanup_is_finished_on_confirmation(cleaning):
     assert files_in(root) == ["Scans/scan.jpg", "keep.txt"]
     report = refresh(cid)
     assert report["transfers"][0]["status"] == "retired" and report["complete"]
+
+
+def test_stopped_cleanup_does_not_claim_unselected_files_from_legacy_receipt(cleaning):
+    lib, root, qb, add, refresh = cleaning
+    cid, tid = add()
+    qb.lost = True
+    assert refresh(cid)["source_cleanup"]["status"] == "pending"
+    qb.lost = False
+    foreign = root / "keep.txt"
+    _, journal = manual_cleanup._receipt(lib.folder, "source-cleanup", tid)
+    journal["leftovers"] = [str(foreign)]
+    journal["records"][str(foreign)] = manual_cleanup.stamp(foreign)
+    manual_cleanup._receipt(lib.folder, "source-cleanup", tid, journal)
+    assert retirement.protect_remaining(lib, tid)
+    preview = manual_cleanup.preview(lib, [cid])
+    assert preview["files"] == 4 and preview["items"][0]["kept"] == 1
+    assert manual_cleanup.run(lib, [cid], preview["token"])["files"] == 4
+    assert files_in(root) == ["keep.txt"]
+
+
+def test_pending_manual_cleanup_without_original_mapping_keeps_sources(cleaning):
+    lib, root, qb, add, _ = cleaning
+    cid, tid = add(preview=True)
+    qb.lost = True
+    preview = manual_cleanup.preview(lib, [cid])
+    assert manual_cleanup.run(lib, [cid], preview["token"])["failed"] == 1
+    _, journal = manual_cleanup._receipt(lib.folder, manual_cleanup.JOURNAL, tid)
+    journal.pop("content", None)
+    manual_cleanup._receipt(lib.folder, manual_cleanup.JOURNAL, tid, journal)
+    retry = manual_cleanup.preview(lib, [cid])
+    assert retry["files"] == 0 and "缺少下载目录映射" in retry["items"][0]["skipped"][0]["reason"]
+    assert (root / "Show S01E01.mkv").is_file()
 
 
 def test_uncollected_fonts_survive_manual_cleanup(cleaning, tmp_path, monkeypatch):

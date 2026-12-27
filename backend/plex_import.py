@@ -36,6 +36,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from . import plex
+from .background import track_writer
 from .catalog.common import CatalogError
 from .catalog.metadata import get_episodes, get_work
 from .catalog.plex_matches import (
@@ -962,6 +963,7 @@ class PlexImporter:
                 name="plex-import-refresh",
             )
             self._refresh_thread.start()
+            track_writer(self.library.folder, self._refresh_thread)
             return self._refresh_progress_locked()
 
     def _run_refresh(self, config: dict, queued_at: float):
@@ -1406,6 +1408,7 @@ class PlexImporter:
                 name="plex-import",
             )
             self.thread.start()
+            track_writer(self.library.folder, self.thread)
         return self.status()
 
     def _note(self, unit, reason=None, episodes=0, collection_id=None):

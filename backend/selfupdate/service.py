@@ -20,6 +20,7 @@ from functools import cached_property, lru_cache
 from pathlib import Path, PurePosixPath
 
 from .. import __version__
+from ..background import pending_writers
 from . import manifest, releases, restart
 from .layout import (
     BACKUP_PREFIX,
@@ -103,8 +104,17 @@ def _extract(archive, target, limit, allowed=()):
             tar.extract(member, target, filter="data")
 
 
+def trial_version(state_dir):
+    """手动启动不等旧的试运行记录；引导器给出的版本在状态文件暂不可读时也有效。"""
+    if version := os.environ.get("HOSHI_TRIAL_VERSION"):
+        return version
+    if os.environ.get("HOSHI_LAUNCHER"):
+        return (Layout(state_dir).state().get("trial") or {}).get("to")
+    return None
+
+
 class Updater:
-    def __init__(self, library, mode, services=dict):
+    def __init__(self, library, mode, services=dict, *, trial=None):
         self.library = library
         self.mode = mode
         self.services = services  # 返回 {名称: BackgroundService}；在应用组装完成后才取。
@@ -119,6 +129,26 @@ class Updater:
         self._closing = threading.Event()
         self.job = None
         self.thread = None
+        self.trial = trial or (trial_version(self.layout.state_dir) if mode == "live" else None)
+        self._confirmation = None
+        self.recovery_failed = False
+        self.paused = bool(self.trial)
+        self.requests = 0
+
+    def begin_request(self):
+        with self.lock:
+            if self.paused:
+                return False
+            self.requests += 1
+            return True
+
+    def end_request(self):
+        with self.lock:
+            self.requests -= 1
+
+    def resume(self):
+        with self.lock:
+            self.paused = False
 
     @cached_property
     def base_lock(self):
@@ -205,7 +235,7 @@ class Updater:
             write_json(self.layout.root / "check.json", {**cache, "checked_at": 0})
 
     def _check_if_due(self):
-        if self.unsupported() or self.checking.locked():
+        if self.paused or self.unsupported() or self.checking.locked():
             return
         if self._due(self._cache(), self.library.config()):
             threading.Thread(target=self._quiet_check, name="update-check", daemon=True).start()
@@ -293,6 +323,8 @@ class Updater:
                 found[key] = {"key": key, "label": label, "count": count}
         for item in self._working():
             found.setdefault(item["key"], item)
+        if count := pending_writers(self.library.folder):
+            found["writers"] = {"key": "writers", "label": "后台写入", "count": count}
         return list(found.values())
 
     def _working(self, over=1.0):
@@ -323,7 +355,7 @@ class Updater:
             "busy": self.busy() if not reason else [],
             "job": job,
             "last": state.get("last"),
-            "confirming": "trial" in state,
+            "confirming": "trial" in state or (self.paused and not job),
         }
 
     # ---- 更新 ----
@@ -373,17 +405,18 @@ class Updater:
         """应用退出：下载和等待立即停下。"""
         self.cancel_event.set()
         self._closing.set()
+        if self._confirmation:
+            self._confirmation.join()
 
     # ---- 试运行 ----
 
-    def hold_until_confirmed(self, poll=0.5):
+    def hold_until_confirmed(self, poll=0.5, *, before_resume=None):
         """新版本试运行期间不让后台任务开工，引导器确认更新成功后再放开。返回是否在等。
 
         没通过试运行时引导器只用升级前的备份还原数据库；这段时间里挪过、删过的文件回不来，
-        还原后的台账就和磁盘对不上。线程照常启动（健康检查看的是线程），只是不开始第一轮。
-        要在各个后台任务 start() 之前调用。
+        还原后的台账就和磁盘对不上。启动恢复也会操作文件，确认后再执行，再开放后台和请求。
         """
-        if not os.environ.get("HOSHI_LAUNCHER") or "trial" not in self.layout.state():
+        if not self.trial:
             return False
         services = list(self.services().values())
         for service in services:
@@ -392,16 +425,29 @@ class Updater:
         def wait():
             while not self._closing.wait(poll):
                 state = self.layout.state()
-                # 读不出来时得到的是空记录，不能当成「已确认」；引导器写的记录总带 schema。
-                if state.get("schema") and "trial" not in state:
+                last = state.get("last") or {}
+                if (
+                    state.get("schema") and "trial" not in state
+                    and last.get("result") == "success" and last.get("to_version") == self.trial
+                ):
                     break
             else:
                 return  # 应用先退出了：close() 会各自放开线程。
+            if before_resume:
+                try:
+                    before_resume()
+                except Exception as exc:
+                    self.recovery_failed = True
+                    log.error("更新确认后恢复失败，暂不开放写入：%s", type(exc).__name__)
+                    log.debug("恢复失败详情", exc_info=True)
+                    return
             log.info("更新已确认，后台任务开始工作")
             for service in services:
                 service.resume()
+            self.resume()
 
-        threading.Thread(target=wait, daemon=True, name="update-trial").start()
+        self._confirmation = threading.Thread(target=wait, daemon=True, name="update-trial")
+        self._confirmation.start()
         return True
 
     def _progress(self, **fields):
@@ -440,6 +486,7 @@ class Updater:
             if not restarting:
                 for service in self.services().values():
                     service.resume()
+                self.resume()
                 shutil.rmtree(self.layout.tmp, ignore_errors=True)
 
     def _fail(self, message):
@@ -567,19 +614,29 @@ class Updater:
     def _drain(self, when):
         """暂停后台任务，等手头的做完。排队的任务留在库里，重启后继续。"""
         self._checkpoint()
-        self._progress(phase="waiting")
+        with self.lock:
+            self.paused = True
+            self.job.update(phase="waiting")
         services = self.services()
         for service in services.values():
             service.pause()
         deadline = time.monotonic() + GRACE_SECONDS
         while True:
             self._checkpoint()
-            if all(s.busy_seconds() is None for s in services.values()):
-                return
             waiting = self._working(over=0)
-            # 只有实际工作值得一直等；其他线程（刷新目录、查订阅）最多等一小会儿。
-            if time.monotonic() >= deadline and (when == "now" or not waiting):
+            if not waiting and any(s.busy_seconds() is not None for s in services.values()):
+                waiting.append({"key": "worker", "label": "后台任务", "count": 1})
+            # 先看所有能创建子任务的入口，再看已离开请求或调度线程的任务。
+            with self.lock:
+                requests = self.requests
+            if requests:
+                waiting.append({"key": "requests", "label": "正在处理的请求", "count": requests})
+            if count := pending_writers(self.library.folder):
+                waiting.append({"key": "writers", "label": "后台写入", "count": count})
+            if not waiting:
                 return
+            if when == "now" and time.monotonic() >= deadline:
+                raise UpdateError("仍有任务没有完成，已停止更新，请稍后重试", "UPDATE_BUSY")
             self._progress(waiting=waiting)
             self.cancel_event.wait(0.3)
 
@@ -594,6 +651,9 @@ class Updater:
         self.layout.backups.mkdir(mode=0o700, exist_ok=True)
         try:
             result = backup(self.layout.state_dir, target, log=lambda message: log.info("%s", message))
+            self.layout.record_backup(target, result)
+        except ValueError:
+            raise UpdateError("升级前备份与清单不一致，没有更新", "UPDATE_BACKUP") from None
         except (BackupError, OSError, sqlite3.Error) as exc:
             detail = str(exc) if isinstance(exc, BackupError) else type(exc).__name__
             raise UpdateError(f"升级前备份失败，没有更新：{detail}", "UPDATE_BACKUP") from None

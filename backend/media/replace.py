@@ -26,7 +26,6 @@ Plex 认作同一部电影、放在媒体库另一个文件夹里的。文件夹
 import json
 import os
 import re
-import shutil
 import time
 import unicodedata
 import uuid
@@ -41,11 +40,22 @@ from ..bd_structure import (
 from ..db import readonly_library
 from ..release_titles import same_film
 from ..storage import json_dict
-from .core import VIDEO_SUFFIXES, classify_in, episode_key, folded_path, source_keys, stamp, token
+from .core import (
+    VIDEO_SUFFIXES,
+    MediaError,
+    classify_in,
+    episode_key,
+    folded_path,
+    rename_new,
+    source_keys,
+    stamp,
+    token,
+)
 from .ledger import tier_rank
 from .publish import (
     _path_key,
     library_root,
+    matches_product,
     owns_file,
     same_content,
     staging_directory,
@@ -964,6 +974,7 @@ def begin_episode(
         "plan": {
             "groups": groups,
             "source": video["source"],
+            "source_stamp": video["stamp"],
             "video": video["destination"],
             "tier": str(tier or ""),
             "version_id": str(version_id or ""),
@@ -1003,23 +1014,26 @@ def begin_episode(
     return job
 
 
-def _installed_new(db, plan):
+def _installed_new(db, plan, *, full=False):
     """Whether the new episode file is in place (its write receipt or its bytes)."""
     video = Path(plan["video"])
     if not video.is_file() or video.is_symlink():
         return False
     writer = _writer(db, video)
     if writer and writer["phase"] == "done" and writer["source"] == plan["source"]:
+        if not owns_file(db, video) or not matches_product(db, plan["source"], video, full=full):
+            _conflict(video)
         return True
     try:
-        return same_content(Path(plan["source"]), video)
+        source = Path(plan["source"])
+        return (plan.get("source_stamp") == stamp(source) and matches_product(db, source, video, full=True))
     except OSError:
         return False
 
 
 def _matches(path, snap):
     try:
-        return Path(path).is_file() and _identity(path) == snap["identity"]
+        return not Path(path).is_symlink() and Path(path).is_file() and _identity(path) == snap["identity"]
     except OSError:
         return False
 
@@ -1096,17 +1110,25 @@ def _commit(db, job, now):
     db.execute("DELETE FROM replaced WHERE collection=? AND item=?", (cid, key))
 
 
+def _conflict(path):
+    raise MediaError("TARGET_CONFLICT", f"换版期间文件发生变化，已保留旧版，请核对：{path}")
+
+
 def _restore(db, snap):
     """Put a moved old file back; a half-published new file on its path goes first."""
     moved, original = Path(snap["moved"]), Path(snap["path"])
-    if not moved.is_file():
-        return
-    if original.exists():
-        writer = _writer(db, original)
-        if not (snap["incoming"] and writer and writer["source"] == snap["incoming"]):
-            return  # Something else owns the path now; keep the old file aside.
-        original.unlink()
-    os.replace(moved, original)
+    if not _matches(original, snap):
+        if not _matches(moved, snap):
+            _conflict(moved)
+        if original.exists() or original.is_symlink():
+            writer = _writer(db, original)
+            if not (snap["incoming"] and writer and writer["source"] == snap["incoming"]
+                    and owns_file(db, original) and matches_product(db, snap["incoming"], original, full=True)):
+                _conflict(original)
+            original.unlink()
+        rename_new(moved, original, strict=True)
+    if _matches(moved, snap) and moved.samefile(original):
+        moved.unlink()  # A fallback hard link, possibly created before a crash.
     # The old file keeps its own receipt, so it can still be cleared later; a file
     # this app never wrote gets none.
     if snap["writes_source"]:
@@ -1118,7 +1140,11 @@ def _restore(db, snap):
         db.execute("DELETE FROM writes WHERE dest=?", (_path_key(original),))
 
 
-def finish_job(data_dir, job_id, now=None):
+def _change_times(plan):
+    return [Path(plan[key]).stat().st_ctime_ns for key in ("source", "video")]
+
+
+def finish_job(data_dir, job_id, now=None, *, recovering=False):
     """Complete or roll back one replacement job. Returns (outcome, removed paths)."""
     now = _now(now)
     with database(data_dir) as db:
@@ -1128,10 +1154,26 @@ def finish_job(data_dir, job_id, now=None):
     job = _load(row)
     plan = job["plan"]
     snaps = [s for g in plan.get("groups", ()) for s in g.get("files", ())]
+    # Only an interrupted install needs another full comparison. Do it before
+    # taking a SQLite write lock and bind the result to both files.
+    checked = None
+    if recovering and plan.get("video") and Path(plan["video"]).is_file():
+        with database(data_dir) as db:
+            checked = _change_times(plan) if Path(plan["source"]).is_file() else None
+            if not _installed_new(db, plan, full=True):
+                checked = None
+
+    def installed(db):
+        if not _installed_new(db, plan):
+            return False
+        if recovering and (not checked or checked != _change_times(plan)):
+            _conflict(plan["video"])
+        return True
+
     if job["phase"] in {"moving", "staged"}:
         with database(data_dir) as db:
             db.execute("BEGIN IMMEDIATE")
-            if _installed_new(db, plan):
+            if installed(db):
                 _commit(db, job, now)
                 _store(db, job, "deleting", now)
             else:
@@ -1143,16 +1185,17 @@ def finish_job(data_dir, job_id, now=None):
     if job["phase"] == "deleting":
         with database(data_dir) as db:
             db.execute("BEGIN IMMEDIATE")
+            if plan.get("video") and not installed(db):
+                _conflict(plan["video"])
             for snap in snaps:
                 if _remove(db, snap):
                     removed.append(snap["path"])
             _store(db, job, "done", now)
     if plan.get("jobdir"):
-        leftovers = [
-            s for s in snaps if s.get("moved") and Path(s["moved"]).exists()
-        ]
-        if not leftovers:
-            shutil.rmtree(plan["jobdir"], ignore_errors=True)
+        try:
+            Path(plan["jobdir"]).rmdir()
+        except OSError:
+            pass  # Never delete unknown files left in staging.
     return job["phase"], removed
 
 
@@ -1169,7 +1212,7 @@ def recover_jobs(data_dir, cid, now=None):
                 (str(cid),),
             )
         ]
-    return [finish_job(data_dir, job_id, now) for job_id in ids]
+    return [finish_job(data_dir, job_id, now, recovering=True) for job_id in ids]
 
 
 # --- Extras of replaced releases --------------------------------------------------

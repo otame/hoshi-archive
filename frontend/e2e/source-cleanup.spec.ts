@@ -307,6 +307,49 @@ test("还在下载的片单不提供清理源文件", async ({ page }) => {
   await expect(bar.getByRole("button", { name: "清理源文件" })).toBeEnabled();
 });
 
+test("多选清理期间另一个下载完成，不扩大清理范围也不清空勾选的唯一副本", async ({ page }) => {
+  await libraryAsList(page);
+  let finished = false;
+  const complete = { completed_bytes: 100, fraction: 1, finished: 1, statuses: ["ready"] };
+  await page.route("**/api/collections", (route) => route.fulfill({ json: { items: [
+    order("a", "虚构剧集甲", true, complete),
+    order("b", "虚构剧集乙", finished, finished ? complete : {
+      fraction: 0.4, finished: 0, statuses: ["downloading"],
+    }),
+  ] } }));
+  await page.route("**/api/source-cleanup/preview", (route) => {
+    const ids: string[] = route.request().postDataJSON().ids;
+    return route.fulfill({ json: {
+      token: ids.join("-"), transfers: ids.length, files: 3, bytes: 100, free_bytes: 100,
+      items: ids.map(id => ({ id, title: id, ready: 1, protected: id === "a" ? [
+        { id: "only", name: "特典.mkv", bytes: 50, only: true, reason: "没有入库记录" },
+      ] : [] })),
+    } });
+  });
+  await page.route("**/api/source-cleanup", (route) => route.fulfill({ json: {
+    transfers: 0, failed: 1, files: 1, bytes: 24, free_bytes: 24,
+    items: [{ errors: [{ reason: "目录暂时不可写" }] }],
+  } }));
+  await page.clock.install();
+  await page.goto("/#/collections");
+  await page.getByRole("button", { name: "多选", exact: true }).click();
+  const bar = page.getByRole("region", { name: "多选" });
+  await bar.getByRole("button", { name: "全选" }).click();
+  await bar.getByRole("button", { name: "清理源文件" }).click();
+  await bar.locator("summary").click();
+  const keep = bar.getByLabel("保留 特典.mkv");
+  await keep.check();
+  finished = true;
+  await page.clock.fastForward(3500);
+  await expect(card(page, "b")).toContainText("已就绪");
+  await expect(keep).toBeChecked();
+  await expect(bar).toContainText("不在本次清理范围");
+  const sent = page.waitForRequest("**/api/source-cleanup");
+  await bar.getByRole("button", { name: "确认清理" }).click();
+  expect((await sent).postDataJSON()).toEqual({ ids: ["a"], token: "a", keep: ["only"] });
+  await expect(page.getByText(/已清理 1 个下载源文件.*1 个下载任务未能清理：目录暂时不可写/)).toBeVisible();
+});
+
 test("连上 OpenList 后，多选可以把还在下载的片单一起交给 115 加速", async ({ page }) => {
   await libraryAsList(page);
   let openlistReads = 0;

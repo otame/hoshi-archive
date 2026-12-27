@@ -12,6 +12,7 @@ import {
   driveKeys,
   type Drive,
   PLEX_RESYNC_KEYS,
+  sameValue,
   testFields,
 } from "./settingsModel";
 import type { Form } from "./fields";
@@ -27,6 +28,7 @@ export type Failure = { message: string; spot: ErrorSpot | null };
 
 export function useSettingsSave({
   saved,
+  savedValue,
   setSaved,
   draft,
   draftRef,
@@ -36,6 +38,7 @@ export function useSettingsSave({
   reveal,
 }: {
   saved: SettingsView;
+  savedValue: (key: string) => unknown;
   setSaved: Dispatch<SetStateAction<SettingsView>>;
   draft: Data;
   draftRef: RefObject<Data>;
@@ -46,7 +49,8 @@ export function useSettingsSave({
 }) {
   const { setPlexTick, setPlexRevision, setBangumiTick, catalog, drives } = modules;
   const { invalidate, setResults } = tests;
-  const [saving, setSaving] = useState(false);
+  const [submitting, setSubmitting] = useState<Data | null>(null);
+  const saving = submitting !== null;
   const [result, setResult] = useState("");
   const [failure, setFailure] = useState<Failure | null>(null);
   const [invalid, setInvalid] = useState<Form["invalid"]>(null);
@@ -140,7 +144,7 @@ export function useSettingsSave({
       const keys = driveKeys(id).filter(k => k in submitted);
       if (keys.length) parts.push({ keys, label: DRIVES[id].name, run: () => saveOpenlist(id, submitted) });
     }
-    setSaving(true);
+    setSubmitting(submitted);
     setFailure(null);
     setInvalid(null);
     setResult("");
@@ -166,15 +170,16 @@ export function useSettingsSave({
       }
     }
     // 只清掉已保存的部分；提交途中又改过的字段留在草稿里，不被旧响应覆盖。
-    const remaining: Data = {};
-    for (const [k, v] of Object.entries(draftRef.current))
-      if (!done.has(k) || !Object.is(v, submitted[k])) remaining[k] = v;
-    setDraft((prev) => {
-      const out: Data = {};
-      for (const [k, v] of Object.entries(prev))
-        if (!done.has(k) || !Object.is(v, submitted[k])) out[k] = v;
-      return out;
-    });
+    const remainingDraft = (current: Data) => Object.fromEntries(
+      Object.entries(current).filter(([key, value]) => {
+        if (!(key in submitted)) return true;
+        if (done.has(key)) return !Object.is(value, submitted[key]);
+        // 失败时仍用提交前的值作基准。清除密钥用 null，不能当作未改动。
+        return value === null || !sameValue(value, savedValue(key));
+      }),
+    );
+    const remaining = remainingDraft(draftRef.current);
+    setDraft(remainingDraft);
     // 测试时用的草稿已经保存：结果不再标「基于未保存更改」。
     setResults((old) =>
       Object.fromEntries(
@@ -184,7 +189,7 @@ export function useSettingsSave({
         ]),
       ),
     );
-    setSaving(false);
+    setSubmitting(null);
     if (!failures.length) {
       setResult(warning ? "设置已保存。" + warning : "设置已保存");
       return;
@@ -230,6 +235,7 @@ export function useSettingsSave({
 
   return {
     saving,
+    submitting,
     result,
     setResult,
     failure,

@@ -1,6 +1,7 @@
 """Source retirement through the real worker, with a deterministic qBittorrent endpoint."""
 
 import json
+import os
 import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -145,6 +146,38 @@ def setup(tmp_path, monkeypatch):
     lib.close()
 
 
+def skip_second_episode(lib, qb, cid, tid, progress=0.2):
+    unwanted = {"name": "Show/Show S01E02.mkv", "size": 1000, "priority": 0, "index": 4}
+    qb.members.append({**unwanted, "progress": progress})
+    scope = {"targets": [{"key": "S01E01", "season": 1, "episode": 1}],
+             "selected": {"keys": ["S01E01"], "offset": 0, "files": {"Show S01E02.mkv": ""}}}
+    manifest = review._manifest(qb.members, ready=True, skipped={unwanted["name"]})
+    with db(lib.folder, "live") as conn:
+        conn.execute("INSERT INTO season_pack_links VALUES(?,?,?,0)", (cid, tid, json.dumps(scope)))
+        conn.execute("INSERT OR REPLACE INTO transfer_observations(transfer_id,manifest) VALUES(?,?)",
+                     (tid, json.dumps(manifest)))
+
+
+@pytest.mark.parametrize("change", ["late", "same_size", "different_size"])
+def test_deselected_member_cannot_claim_a_new_file(setup, change):
+    lib, root, qb, add, refresh = setup
+    cid, tid = add()
+    skip_second_episode(lib, qb, cid, tid, progress=0 if change == "late" else 0.2)
+    path = root / "Show S01E02.mkv"
+    if change != "late":
+        path = path.with_name(path.name + ".!qB")
+        path.write_bytes(b"partial")
+    assert refresh(cid, cleanup=False)["complete"]
+    replacement = root / "replacement"
+    contents = b"private" if change == "same_size" else b"unrelated" * 200
+    replacement.write_bytes(contents)
+    replacement.replace(path)
+    report = refresh(cid)
+    assert path.read_bytes() == contents
+    assert report["source_cleanup"]["status"] == "protected"
+    assert not qb.commands
+
+
 def test_worker_copies_and_retires_only_owned_manifest_and_preserves_library_on_refresh(
     setup, tmp_path, monkeypatch
 ):
@@ -154,15 +187,7 @@ def test_worker_copies_and_retires_only_owned_manifest_and_preserves_library_on_
     # 定为不入库、由星轨在 qB 里设成不下载的一集，设置之前写进来的残片随下载源一起清掉。
     leftover = root / "Show S01E02.mkv.!qB"
     leftover.write_bytes(b"partial")
-    unwanted = {"name": "Show/Show S01E02.mkv", "size": 1000, "priority": 0, "index": 4}
-    qb.members.append({**unwanted, "progress": 0.2})
-    scope = {"targets": [{"key": "S01E01", "season": 1, "episode": 1}],
-             "selected": {"keys": ["S01E01"], "offset": 0, "files": {"Show S01E02.mkv": ""}}}
-    manifest = review._manifest(qb.members, ready=True, skipped={unwanted["name"]})
-    with db(lib.folder, "live") as conn:
-        conn.execute("INSERT INTO season_pack_links VALUES(?,?,?,0)", (cid, tid, json.dumps(scope)))
-        conn.execute("INSERT OR REPLACE INTO transfer_observations(transfer_id,manifest) VALUES(?,?)",
-                     (tid, json.dumps(manifest)))
+    skip_second_episode(lib, qb, cid, tid)
     assert refresh(cid, cleanup=False)["complete"]
     assert not qb.commands and (root / "Show S01E01.mkv").exists()
     assert retirement._stored(lib.folder, cid, "source-proof:" + tid)
@@ -638,6 +663,58 @@ def test_archived_subtitles_need_library_receipts(setup, kind):
             "繁體字幕測試" in p.read_text("utf8")
             for p in (pack.parents[1] / "tv").rglob("*.srt")
         )
+
+
+def corrupt_copy(path):
+    st = path.stat()
+    path.write_bytes(b"x" * st.st_size)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+def test_same_stamp_output_change_stops_retirement(setup, monkeypatch):
+    _, pack, qb, add, refresh = setup
+    cid, _ = add()
+    send = qb.control
+
+    def command(action, torrent):
+        send(action, torrent)
+        if action == "delete":
+            corrupt_copy(next((pack.parents[1] / "tv").rglob("S01E01*.mkv")))
+
+    monkeypatch.setattr(qb, "control", command)
+    assert refresh(cid)["source_cleanup"]["status"] == "protected"
+    assert (pack / "Show S01E01.mkv").read_bytes() == SAMPLE.read_bytes()
+
+
+def large_video(root, qb):
+    video = root / "Show S01E01.mkv"
+    video.write_bytes(SAMPLE.read_bytes() + b" " * 65536)
+    qb.members[0]["size"] = video.stat().st_size
+    return video
+
+
+def edit_middle(path):
+    st = path.stat()
+    with path.open("r+b") as out:
+        out.seek(8192)
+        out.write(b"edit")
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+def test_unsampled_output_change_after_download_removal_stops_cleanup(setup, monkeypatch):
+    _, root, qb, add, refresh = setup
+    video = large_video(root, qb)
+    cid, _ = add()
+    send = qb.control
+
+    def command(action, torrent):
+        send(action, torrent)
+        if action == "delete":
+            edit_middle(next((root.parents[1] / "tv").rglob("S01E01*.mkv")))
+
+    monkeypatch.setattr(qb, "control", command)
+    assert refresh(cid)["source_cleanup"]["status"] == "protected"
+    assert video.is_file() and qb.commands == ["delete"]
 
 
 def test_output_disappears_while_downloader_acknowledges_removal(setup, monkeypatch):

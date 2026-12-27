@@ -357,7 +357,7 @@ def submit(root, config, c, body, search_scope=None, prepared=None, *, episode_b
         signature=_request_signature(body),
         context=context,
         confirmed=body.get("confirm_season_pack") is True,
-        movie_files=_movie_files(c, body),
+        movie_files=movie_files(c, body),
     )
     with (nullcontext(episode_batch) if episode_batch else db(root, mode)) as conn:
         known = _find_intent(conn, request.cid, request.key)
@@ -476,7 +476,7 @@ def _require_unclaimed(library, cid, context, hashes, body, hold):
     return hold or partial(library.hold_for_preview, cid)
 
 
-def _movie_files(collection, body):
+def movie_files(collection, body):
     """电影下载提交时逐个定过的文件：``{路径: "movie" 或 ""}``。"""
     files = body.get("files")
     if not files or (collection.get("work") or {}).get("kind") != "movie":

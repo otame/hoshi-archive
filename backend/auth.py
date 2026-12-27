@@ -325,9 +325,13 @@ def install_auth(app, store, password, published_bind):
     async def limited(_, exc):
         return exc.response()
 
+    def check_token(request, secret):
+        # 备份与确认期间仍然校验令牌，但不写最近使用时间。
+        return tokens.check(secret, touch=not getattr(request.state, "update_read_only", False))
+
     async def token_refused(request, secret):
         """带了访问令牌就只按令牌判断，不再看 Cookie：令牌的权限可能更小。"""
-        token = await run_in_threadpool(tokens.check, secret)
+        token = await run_in_threadpool(check_token, request, secret)
         if token is None:
             return _json({"detail": "访问令牌无效、已过期或已撤销", "code": "TOKEN_INVALID"}, 401)
         request.state.access_token = token
@@ -393,7 +397,7 @@ def install_auth(app, store, password, published_bind):
     @app.get("/api/auth/session")
     def session(request: Request):
         if required and (secret := presented(request)):
-            token = tokens.check(secret)
+            token = check_token(request, secret)
             return _json(
                 {"required": True, "authenticated": token is not None}
                 | ({"scope": token["scope"]} if token else {})

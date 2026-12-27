@@ -104,6 +104,7 @@ function SettingsForm({
   useLeaveGuard(count);
   const {
     saving,
+    submitting,
     result,
     setResult,
     failure,
@@ -113,7 +114,7 @@ function SettingsForm({
     touched,
     save,
     undo,
-  } = useSettingsSave({ saved, setSaved, draft, draftRef, setDraft, modules, tests, reveal });
+  } = useSettingsSave({ saved, savedValue, setSaved, draft, draftRef, setDraft, modules, tests, reveal });
 
   // ---- 读写草稿
   function savedValue(key: string): unknown {
@@ -135,7 +136,8 @@ function SettingsForm({
     setDraft((prev) => {
       const out = { ...prev };
       const unchanged = secrets.has(key) ? next === "" : sameValue(next, savedValue(key));
-      if (unchanged) delete out[key];
+      // 请求完成前，改回旧值也是一次编辑。等知道提交是否成功后再与基准比较。
+      if (unchanged && !(submitting && key in submitting)) delete out[key];
       else out[key] = next;
       if (key === "plex_url" && normalizeUrl(next) !== normalizeUrl(saved.plex_url))
         delete out.plex_section_tiers;

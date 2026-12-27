@@ -306,6 +306,23 @@ def test_failed_backup_removes_what_it_wrote(state, tmp_path, monkeypatch, exist
 
 
 @pytest.mark.integration
+def test_failed_backup_preserves_concurrent_writes_to_the_destination(state, tmp_path, monkeypatch):
+    dest = tmp_path / "out"
+    dest.mkdir()
+    unrelated = dest / "family.txt"
+
+    def fail(source, target):
+        unrelated.write_text("keep")
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(backup, "copy_database", fail)
+    with pytest.raises(sqlite3.OperationalError):
+        backup.backup(state, dest)
+    assert unrelated.read_text() == "keep"
+    assert list(dest.iterdir()) == [unrelated]
+
+
+@pytest.mark.integration
 def test_failed_integrity_check_exits_with_code_3(state, tmp_path, monkeypatch, capsys):
     real = backup.copy_database
 

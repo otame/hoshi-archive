@@ -64,7 +64,7 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
     clear_wake_before_step = False
     wake_interrupts_backoff = False
 
-    def __init__(self, folder, mode, clock=None):
+    def __init__(self, folder, mode, clock=None, *, defer_recovery=False):
         from ..media.cleanup_worker import Cleanup
         from ..transfers.commands import CommandLocks
         from ..transfers.scheduler import Downloads
@@ -78,12 +78,6 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         self.clock = clock or SystemClock()
         self.store = Storage(self.folder)
         self.default = defaults(self.folder, mode)
-        if mode == "live":
-            from ..transfers.controls import mark_paused, recover_removals
-
-            recover_removals(self.folder)
-            mark_paused(self.folder, [r["id"] for r in self.store.all(
-                "SELECT id FROM collections WHERE state='paused' OR cancelled=1")])
         if mode == "demo":
             for k in ("download_root", "tv_root", "movie_root"):
                 Path(self.default[k]).mkdir(parents=True, exist_ok=True)
@@ -131,6 +125,27 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         self._swept = False  # 见 _sweep_staging()。
         # 见 _pace()：片单 id → 上一次没有变化的处理之后等了几秒。
         self._quiet = {}
+
+        if not defer_recovery:
+            self.recover_startup()
+
+    def recover_startup(self):
+        """试运行获准后，开放请求和后台写入之前，恢复下载状态和库存名称。"""
+        from ..media.inventory_reorg import recover
+
+        if self.default["mode"] == "live":
+            from ..transfers.controls import mark_paused, recover_removals
+
+            recover_removals(self.folder)
+            mark_paused(self.folder, [r["id"] for r in self.store.all(
+                "SELECT id FROM collections WHERE state='paused' OR cancelled=1")])
+        restored, left = recover(self.folder, library=self)
+        if restored:
+            self.record_activity("startup", f"已恢复上次中断的 {restored} 组库存改名")
+        if left:
+            message = "库存重排未完成，请核对：" + "；".join(left[:5])
+            self.logger.warning(message)
+            self.record_activity("inventory_conflict", message)
 
     def start(self):
         self.staging.start()  # 先于入库线程：没有暂存线程时，入库线程会就地写文件。

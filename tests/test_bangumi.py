@@ -373,3 +373,92 @@ def test_a_failing_write_is_logged_once_and_waits_before_retrying(tmp_path, monk
         assert asked == [3304, 3304]
         errors = [i for i in client.get("/api/activity").json()["items"] if i["label"] == "Bangumi 同步失败"]
         assert len(errors) == 1
+
+
+def test_account_change_requires_a_successful_collection_read_before_pushing(linked, monkeypatch):
+    from backend.catalog import plex_matches
+
+    client, _ = linked
+    worker = client.app.state.bangumi
+    library = client.app.state.library
+    client.put("/api/settings", json={"bangumi_token": TOKEN}).raise_for_status()
+    worker.run_once()
+    assert bangumi.collection_map(library.folder, library.config())[3304] == "watching"
+
+    writes = []
+    unavailable = True
+
+    def remote(config, method, path, **kwargs):
+        assert config["bangumi_token"] == "new-account"
+        if path == "/v0/me":
+            return {"id": 43, "username": "second"}
+        if path == "/v0/users/second/collections":
+            if unavailable:
+                raise bangumi.BangumiError("暂时无法读取收藏")
+            return {"data": [{"subject_id": 3303, "type": 3}], "total": 1}
+        if method == "GET":
+            return {"data": [ep(901, 1), ep(902, 2)], "total": 2}
+        writes.append((method, path))
+        return {}
+
+    def annotate(root, config, cards):
+        return {"state": "ready", "message": ""}, [
+            {**c, "_plex_watched_slots": [(1, 1)], "_plex_starts": {1: 1}} for c in cards
+        ]
+
+    monkeypatch.setattr(bangumi, "_call", remote)
+    monkeypatch.setattr(plex_matches, "annotate", annotate)
+    config = {**library.config(), "bangumi_token": "new-account", "bangumi_sync_watched": True,
+              "plex_url": "https://plex.invalid"}
+    monkeypatch.setattr(library, "config", lambda: config)
+    worker.request()
+    worker.run_once()
+    worker.run_once()
+    assert not writes
+    status = client.get("/api/bangumi/status").json()
+    assert status["account"] is None and status["error"] == "暂时无法读取收藏"
+    assert bangumi.collection_map(library.folder, config) == {}
+    assert bangumi.collected_cards(library.folder, config) == []
+
+    unavailable = False
+    worker.request()
+    worker.run_once()
+    assert writes == [("PATCH", "/v0/users/-/collections/3303/episodes")]
+    assert client.get("/api/bangumi/status").json()["account"]["username"] == "second"
+
+
+def test_final_collection_mark_retries_without_replaying_episode_updates(linked, monkeypatch):
+    from backend.catalog import plex_matches
+
+    client, state = linked
+    library = client.app.state.library
+    for row in state["episodes"][3304][1:]:
+        row["type"] = 2
+    config = {**library.config(), "bangumi_token": TOKEN, "bangumi_sync_watched": True,
+              "plex_url": "https://plex.invalid"}
+    monkeypatch.setattr(library, "config", lambda: config)
+    monkeypatch.setattr(plex_matches, "annotate", lambda root, config, cards: (
+        {"state": "ready", "message": ""}, [{**card([(1, 7)], {1: 7}), "subject_id": 3304}],
+    ))
+    real = bangumi._call
+    attempts = []
+
+    def flaky(config, method, path, **kwargs):
+        if method == "POST" and path.endswith("/3304"):
+            attempts.append(kwargs["data"]["type"])
+            if len(attempts) == 1:
+                raise bangumi.BangumiError("暂时写入失败")
+        return real(config, method, path, **kwargs)
+
+    monkeypatch.setattr(bangumi, "_call", flaky)
+    client.app.state.bangumi.run_once()
+    assert client.get("/api/bangumi/status").json()["error"]
+    # 重启后仍能完成最后一步，之后再次读取不重复发送。
+    worker = bangumi.BangumiWorker(library)
+    worker.run_once()
+    worker.request()
+    worker.run_once()
+    assert attempts == [2, 2]
+    assert state["collections"][0]["type"] == 2
+    assert sum(method == "PATCH" for method, *_ in state["calls"]) == 1
+    assert not client.get("/api/bangumi/status").json()["error"]

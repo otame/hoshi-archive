@@ -44,14 +44,14 @@ class AccessTokens:
     def __init__(self, store):
         self.store = store
 
-    def check(self, token):
+    def check(self, token, *, touch=True):
         """有效令牌的记录；无效、过期或已撤销时为 None。"""
         now = time.time()
         row = self.store.one(
             f"SELECT {_COLUMNS} FROM access_tokens WHERE token_key=? AND (expires IS NULL OR expires>?)",
             (_key(token), now),
         )
-        if row and (row["last_used"] or 0) < now - _TOUCH_SECONDS:
+        if touch and row and (row["last_used"] or 0) < now - _TOUCH_SECONDS:
             try:
                 with self.store.tx() as run:
                     run("UPDATE access_tokens SET last_used=? WHERE id=?", (now, row["id"]))

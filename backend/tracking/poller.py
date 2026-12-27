@@ -4,6 +4,7 @@ import base64
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -60,6 +61,10 @@ def next_poll_interval(air_weekday: int | None, now_epoch: float) -> float:
 def backoff_seconds(consecutive_errors: int) -> float:
     n = max(0, int(consecutive_errors) - 1)
     return float(min(3600, 120 * (2 ** min(n, 6))))
+
+
+class _Superseded(Exception):
+    """抓取期间订阅已改动或取消。"""
 
 
 class _PollRound(NamedTuple):
@@ -191,12 +196,12 @@ def _note_submission(inputs: _RuleInputs, item: dict, decision: dict, transfer: 
 
 
 def _refetch_deferred(collected: list[tuple[dict, dict]], decisions: list[dict]) -> None:
-    """主字幕组的发布在等备用版入库：清掉它所在源的缓存标记，下一轮完整重读再判定。
+    """等待备用版入库或提交失败：清掉该源的缓存标记，下一轮完整重读再判定。
 
     不清的话源没更新时只会拿到 304，这一集要等到下周出新集才会再看一眼。
     """
     for (feed_copy, _), decision in zip(collected, decisions, strict=False):
-        if decision["verdict"] == "deferred_primary":
+        if decision["verdict"] in {"deferred_primary", "submit_error"}:
             feed_copy["etag"] = ""
             feed_copy["last_modified"] = ""
 
@@ -225,6 +230,21 @@ class RssPoller(BackgroundService):
                 lock = threading.Lock()
                 self._sub_locks[collection_id] = lock
             return lock
+
+    @contextmanager
+    def _commit(self, sub):
+        """网络抓取在锁外，按订阅的配置版本检查后才可提交副作用。"""
+        cid = sub["collection_id"]
+        with tracking_service.subscription_lock(self.library, cid):
+            current = self.library.store.one(
+                "SELECT id, config_revision, status FROM subscriptions WHERE collection_id=?",
+                (cid,),
+            )
+            if not current or (current["id"], current["config_revision"]) != (
+                sub["id"], sub["config_revision"]
+            ):
+                raise _Superseded(current["status"] if current else "deleted")
+            yield
 
     def _submit_episode(
         self,
@@ -273,11 +293,18 @@ class RssPoller(BackgroundService):
             body["torrent_base64"] = base64.b64encode(raw_torrent).decode("ascii")
 
         # Never acquire library.work; briefly hold library.guard only for transfer intent creation.
-        with self.library.guard:
-            fresh = self.library.collection(collection["id"])
-            if fresh.get("cancelled") or fresh.get("state") != "active":
-                raise TransferError("INACTIVE", "片单已停止或暂停", 409)
-            return transfer_service.submit(self.library.folder, config, fresh, body)
+        with self._commit(sub):
+            with self.library.guard:
+                fresh = self.library.collection(collection["id"])
+                if fresh.get("cancelled") or fresh.get("state") != "active":
+                    raise TransferError("INACTIVE", "片单已停止或暂停", 409)
+                transfer = transfer_service.submit(self.library.folder, config, fresh, body)
+            # 先记住命中及其主备来源，避免下一次提交中断或规则变化后丢失关联。
+            self._record_feed_items_batch(
+                sub["id"], self.library.clock.now(),
+                [(item, decision, decision["verdict"], decision["reason"], transfer["id"])],
+            )
+            return transfer
 
     def _record_sub_error(
         self,
@@ -289,7 +316,6 @@ class RssPoller(BackgroundService):
         stamp: str,
     ) -> tuple[str, float]:
         err_count = self._error_counts.get(sub["id"], 0) + 1
-        self._error_counts[sub["id"]] = err_count
         delay = backoff_seconds(err_count)
         # Preserve paused/completed status if manually force-polled while disabled.
         next_status = (
@@ -297,7 +323,8 @@ class RssPoller(BackgroundService):
             if sub.get("enabled")
             else (sub.get("status") if sub.get("status") in {"paused", "completed"} else "paused")
         )
-        with self.library.store.tx() as run:
+        with self._commit(sub), self.library.store.tx() as run:
+            self._error_counts[sub["id"]] = err_count
             run(
                 """UPDATE subscriptions
                    SET feeds=?, status=?, last_polled_at=?, next_poll_at=?,
@@ -324,12 +351,24 @@ class RssPoller(BackgroundService):
     ) -> dict:
         """Poll all feeds for one subscription safely under a per-subscription mutex."""
         with self._lock_for(collection_id):
-            return self._poll_subscription_locked(
-                collection_id, force=force, use_feed_cache=use_feed_cache
-            )
+            tally = _SubmitTally(last_item_at=0.0)
+            try:
+                return self._poll_subscription_locked(
+                    collection_id, tally, force=force, use_feed_cache=use_feed_cache
+                )
+            except _Superseded as exc:
+                return {
+                    "collection_id": collection_id,
+                    "polled": True,
+                    "submitted": tally.submitted,
+                    "submitted_v2": tally.submitted_v2,
+                    "submitted_primary": tally.submitted_primary,
+                    "skipped": tally.skipped,
+                    "status": str(exc),
+                }
 
     def _poll_subscription_locked(
-        self, collection_id: str, *, force: bool = False, use_feed_cache: bool | None = None
+        self, collection_id: str, tally: _SubmitTally, *, force: bool, use_feed_cache: bool | None
     ) -> dict:
         sub = tracking_service.get_subscription(
             self.library, collection_id, include_items=False, include_secrets=True
@@ -353,6 +392,7 @@ class RssPoller(BackgroundService):
             poll = _PollRound(collection_id, sub, collection, config, now, stamp)
             fetched = self._fetch_feeds(poll, updated_feeds, cache_ttl=cache_ttl)
             inputs = None
+            tally.last_item_at = float(sub.get("last_item_at") or 0.0)
             if fetched.collected:
                 inputs = self._load_rule_inputs(poll)
                 # Evaluate all fetched items together so each target_key picks at most ONE winner.
@@ -366,17 +406,16 @@ class RssPoller(BackgroundService):
                     global_exclude=inputs.global_exclude,
                     allow_global_v2=inputs.allow_global_v2,
                 )
-                tally = self._act_on_decisions(poll, fetched.collected, decisions, inputs)
-                # 所有源的条目一起判定。处理完成前若中断，必须用旧标记重读本轮内容。
-                for feed, validators in fetched.pending_validators:
-                    feed.update(validators)
+                self._act_on_decisions(poll, fetched.collected, decisions, inputs, tally)
+            # 所有源的条目一起判定。处理完成前若中断，必须用旧标记重读本轮内容。
+            for feed, validators in fetched.pending_validators:
+                feed.update(validators)
+            if fetched.collected:
                 _refetch_deferred(fetched.collected, decisions)
-            else:
-                tally = _SubmitTally(last_item_at=float(sub.get("last_item_at") or 0.0))
-                for feed, validators in fetched.pending_validators:
-                    feed.update(validators)
             try:
                 self._drop_replaced_downloads(poll, inputs)
+            except _Superseded:
+                raise
             except Exception:
                 # 只是清理：出错不影响这一轮的结果，下一轮再试。
                 log.exception("清理订阅 %s 被主字幕组取代的下载时出错", collection_id)
@@ -395,7 +434,10 @@ class RssPoller(BackgroundService):
                     skipped=tally.skipped,
                     not_modified=fetched.not_modified,
                 )
-            return self._finish_round(poll, updated_feeds, fetched, tally, errors)
+            with self._commit(sub):
+                return self._finish_round(poll, updated_feeds, fetched, tally, errors)
+        except _Superseded:
+            raise
         except Exception as exc:
             log.exception("轮询订阅 %s 发生未预期异常", collection_id)
             err_msg = mask_feed_url(f"轮询异常：{exc}")[:300]
@@ -483,16 +525,17 @@ class RssPoller(BackgroundService):
         collected: list[tuple[dict, dict]],
         decisions: list[dict],
         inputs: _RuleInputs,
-    ) -> _SubmitTally:
+        tally: _SubmitTally,
+    ) -> None:
         """按判定逐条提交命中的条目，并把每个条目连同最终判定写入 feed_items。"""
-        tally = _SubmitTally(last_item_at=float(poll.sub.get("last_item_at") or 0.0))
         # 自动移出的占位集真的有了发布：先加回目标集，下载完才入得了库。
         aired = uncounted.entries(poll.collection).keys() & {
             (d.get("parsed") or {}).get("target_key")
             for d in decisions if d["verdict"] in rule_mod.SUBMIT_VERDICTS
         }
         if aired:
-            uncounted.restore(self.library, poll.collection_id, aired, "订阅源里有了这一集的发布")
+            with self._commit(poll.sub):
+                uncounted.restore(self.library, poll.collection_id, aired, "订阅源里有了这一集的发布")
             poll = poll._replace(collection=self.library.collection(poll.collection_id))
         pending_items = []
         wake_status = None
@@ -511,22 +554,20 @@ class RssPoller(BackgroundService):
                 except TransferError as exc:
                     reason = mask_feed_url(exc.message)
                     tally.errors.append(reason)
+                    decision["verdict"] = "submit_error"
                     pending_items.append((item, decision, "submit_error", reason, None))
                     continue
-                # 下载意图已在独立的传输库提交。下一集若中断，重试时它会被判为在途，
-                # 必须在继续之前记住这次命中及其主备来源。
                 tally.count_submit(verdict, poll.now)
                 if wake_status not in {"ready", "waiting_files"}:
                     wake_status = transfer.get("status")
-                self._record_feed_item(poll, item, decision, verdict, reason, transfer["id"])
                 _note_submission(inputs, item, decision, transfer)
                 self._announce_hit(poll.collection_id, verdict, decision, item)
             if pending_items:
-                self._record_feed_items_batch(poll, pending_items)
+                with self._commit(poll.sub):
+                    self._record_feed_items_batch(poll.sub["id"], poll.now, pending_items)
         finally:
             if tally.total_submitted > 0 and self.mode != "demo":
                 self.library.wake_transfer(poll.collection_id, wake_status)
-        return tally
 
     def _drop_replaced_downloads(self, poll: _PollRound, inputs: _RuleInputs | None) -> None:
         """同一集主字幕组的版本已在下载或已入库时，删掉其他字幕组还没入库的下载。
@@ -562,9 +603,10 @@ class RssPoller(BackgroundService):
             ):
                 continue
             try:
-                title, note = transfer_controls.remove(
-                    self.library, poll.collection_id, tid
-                )
+                with self._commit(poll.sub):
+                    title, note = transfer_controls.remove(
+                        self.library, poll.collection_id, tid
+                    )
             except TransferError as exc:
                 log.info("删除被主字幕组取代的下载 %s 暂未成功：%s", tid, exc.message)
                 continue
@@ -597,9 +639,8 @@ class RssPoller(BackgroundService):
         if self.mode == "demo":
             self.library.wake(collection_id)
 
-    def _record_feed_items_batch(self, poll: _PollRound, entries: list) -> None:
+    def _record_feed_items_batch(self, sub_id: str, now: float, entries: list) -> None:
         """单事务批量写入或更新 feed_items；已成功提交或未变化的跳过条目避免无谓重写。"""
-        sub_id = poll.sub["id"]
         guids = [item["guid"] for item, *_ in entries]
         existing = {}
         if guids:
@@ -640,7 +681,7 @@ class RssPoller(BackgroundService):
                     verdict,
                     reason,
                     transfer_id,
-                    poll.now,
+                    now,
                 )
             )
         if not params:
@@ -681,17 +722,6 @@ class RssPoller(BackgroundService):
         with self.library.store.tx() as run:
             for row_params in params:
                 run(sql, row_params)
-
-    def _record_feed_item(
-        self,
-        poll: _PollRound,
-        item: dict,
-        decision: dict,
-        verdict: str,
-        reason: str,
-        transfer_id: str | None,
-    ) -> None:
-        self._record_feed_items_batch(poll, [(item, decision, verdict, reason, transfer_id)])
 
     def _finish_round(
         self,
