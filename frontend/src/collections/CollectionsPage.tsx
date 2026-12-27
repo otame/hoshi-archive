@@ -101,10 +101,9 @@ export function Collections({ search }: { search: string }) {
   const works = useMemo(() => countWorks(all), [all]);
   // 海报墙按作品排：同一部作品的几季是一张海报（筛选之后只算筛出来的那几季）。
   const groups = useWorkGroups(view === "posters" ? items : none);
-  // 未就绪的排在前面单独一栏：要留意、要处理的就是这几部。有一季没就绪，或者还挂着要人
-  // 处理的事（换 BD 时旧版还在、照样能看），这部作品就算未就绪。
+  // 每季都能看、也没有待处理的问题（比如换 BD 时需要核对新版），才算整部作品已就绪。
   const ready = (g: WorkGroup) => g.members.every((c) => isSettled(c) && !settledFault(c));
-  // 点名要的集都到了、或者只剩没播出和等字幕组发布的，不用人处理，不和未就绪的混在一起。
+  // 补齐或只需等更新的作品单独分栏。只要有一季仍需处理，整部作品就留在未就绪。
   const shelfOf = (g: WorkGroup) => {
     if (ready(g)) return "已就绪";
     const open = g.members.filter((c) => !isSettled(c) || settledFault(c)).map(restingAs);

@@ -463,6 +463,27 @@ test("已经能看、但还有问题要处理的作品放在未就绪", async ({
   await expect(page.getByRole("region", { name: "等待更新" }).getByRole("link", { name: /没播完的作品|等字幕组的作品/ })).toHaveCount(2);
 });
 
+test("当前集数已追平时，只有正常追更的作品列在等待更新", async ({ page }) => {
+  // 停订前即使每一集都能看，后端也会保留 done=false。
+  const caughtUp = (id: string, title: string, subscription: object | null) => order(id, title, {
+    kind: "tracking", lifecycle: "tracking", subscription,
+    readiness: { ...readiness(true, "unwatched"), done: false },
+  });
+  const active = { enabled: true, status: "active", last_error: "" };
+  const items = [
+    caughtUp("following", "正常追更", active),
+    caughtUp("paused", "订阅暂停", { enabled: false, status: "paused" }),
+    caughtUp("broken", "订阅异常", { ...active, last_error: "部分源异常" }),
+    caughtUp("missing", "没有订阅", null),
+  ];
+  await page.route("**/api/collections", (route) => route.fulfill({ json: { items } }));
+  await page.goto("/#/collections");
+  const waiting = page.getByRole("region", { name: "等待更新" });
+  await expect(waiting.getByRole("link", { name: /正常追更/ }).locator(".poster-flag")).toHaveText("追更中 12/12");
+  const pending = page.getByRole("region", { name: "未就绪" });
+  await expect(pending.getByRole("link", { name: /订阅暂停|订阅异常|没有订阅/ })).toHaveCount(3);
+});
+
 test("同一季后面单独播出的一段还没开始收，不拦着已经收齐的算就绪", async ({ page }) => {
   // 乱马½：元数据站把三季并成 36 集，收齐前 24 集、第三季还在播。
   const targets = Array.from({ length: 36 }, (_, i) => ({
