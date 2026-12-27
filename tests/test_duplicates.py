@@ -323,7 +323,7 @@ def test_same_size_different_content_and_plex_reported_path(lib):
             "rating_key": "101",
         }
     ]
-    with plex_store._db(lib.folder) as conn:
+    with plex_store.database(lib.folder) as conn:
         conn.execute(
             """INSERT OR REPLACE INTO library(
                    server, updated, attempted, error, counts, works, sections, schema_version, config_hash

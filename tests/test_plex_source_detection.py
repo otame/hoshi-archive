@@ -182,18 +182,15 @@ def test_enhanced_group_and_encode_signature_classification():
     for sample, expected in cases:
         assert ledger.classify_source_text(sample) == expected, sample
 
-
-def test_known_media_roots_uses_tracking_root():
-    roots = known_media_roots(
-        {
-            "download_root": "/dl",
-            "tv_root": "/tv",
-            "movie_root": "/movies",
-            "tracking_root": "/bangumi",
-            "tracking_tv_root": "/wrong",
-        }
-    )
-    assert roots == ["/dl", "/tv", "/movies", "/bangumi"]
+    # Strip the tracking root before using folder names to identify releases.
+    roots = known_media_roots({
+        "download_root": "/dl", "tv_root": "/tv", "movie_root": "/movies",
+        "tracking_root": "/shows/WEB-DL", "tracking_tv_root": "/wrong",
+    })
+    assert roots == ["/dl", "/tv", "/movies", "/shows/WEB-DL"]
+    path = "/shows/WEB-DL/01.mkv"
+    assert ledger.classify_source_text(path) == "web"
+    assert ledger.classify_source_text(path, roots=roots) == "unknown"
 
 
 @pytest.mark.integration

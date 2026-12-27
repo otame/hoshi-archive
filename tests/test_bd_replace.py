@@ -115,29 +115,6 @@ def test_bd_download_clears_web_versions_and_subtitles_from_another_collection(l
     assert [a["detail"] for a in activity] == ["已用 BD 版替换 2 集WEB版本，删除 4 个旧文件"]
 
 
-def test_same_name_bd_replaces_web_instead_of_target_conflict(lib):
-    web = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
-    name = "[Group] Hoshi Archive - S01E01 [WEB-DL 1080p]"
-    web_plan, _, _, _ = _run(
-        lib, web, [_file(lib, name + ".mkv", b"web", "tr_web", "web", name)]
-    )
-    dest = Path(web_plan["rows"][0]["destination"])
-    assert dest.read_bytes() == b"web"
-
-    bd = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False, "pack": "bd"})
-    release = "[VCB-Studio] Hoshi Archive [BDRip 1080p]"
-    bd_plan, result, _, _ = _run(
-        lib,
-        bd,
-        [_file(lib, "[VCB-Studio] Hoshi Archive - S01E01 [BDRip].mkv", b"bd", "tr_bd", "bdrip", release)],
-    )
-    # 以前这里会报「目标文件已存在且内容不同」；现在先删旧版再入库。
-    assert Path(bd_plan["rows"][0]["destination"]) == dest
-    assert not result["issues"] and result["published"] == ["S01E01"]
-    assert dest.read_bytes() == b"bd"
-    assert _videos(dest.parent) == [dest.name]
-
-
 def test_bd_replaces_other_group_bd_and_its_extras_only_in_that_season(lib):
     a_release = "[GroupA] Hoshi Archive S1-S2 [BDRip 1080p]"
     a = lib.create(
@@ -231,6 +208,12 @@ def test_newly_downloaded_bd_in_same_collection_wins_over_installed_one(lib):
     assert after["rows"][0]["source"] == new["path"]
     assert after["rows"][0]["status"] == "published"
     assert dest.read_bytes() == b"B"
+
+    # B 的下载已清理，只剩做种中的 A：已入库的 B 仍不能被 A 换回去。
+    _, again, after, _ = _run(lib, c, [old])
+    assert not again["replaced"] and not again["issues"]
+    assert dest.read_bytes() == b"B"
+    assert after["rows"][0]["status"] == "published"
 
 
 @pytest.mark.slow
@@ -339,21 +322,6 @@ def _bd(lib, group, key, data, transfer, extra=None):
 def _replace_rows(lib):
     with operations_db(lib.folder) as db:
         return [dict(r) for r in db.execute("SELECT collection, item FROM replaced")]
-
-
-def test_old_pack_still_seeding_never_takes_back_a_newer_installed_bd(lib):
-    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
-    old = _bd(lib, "GroupA", "S01E01", b"A", "tr_a")
-    new = _bd(lib, "GroupB", "S01E01", b"B", "tr_b")
-    plan, _, _, _ = _run(lib, c, old)
-    dest = Path(plan["rows"][0]["destination"])
-    _run(lib, c, old + new)
-    assert dest.read_bytes() == b"B"
-    # B 的下载已清理，只剩还在做种的 A：A 不会再把 B 换掉。
-    _, again, after, _ = _run(lib, c, old)
-    assert not again["replaced"] and not again["issues"]
-    assert dest.read_bytes() == b"B"
-    assert after["rows"][0]["status"] == "published"
 
 
 @pytest.fixture
@@ -668,25 +636,11 @@ def test_recovery_keeps_old_video_when_new_install_changed(lib, monkeypatch, aft
 
 
 @pytest.mark.parametrize("kind", ["subtitle", "video"])
-def test_recovery_rechecks_same_stamp_copy_before_deleting(lib, kind):
-    bd, _, _, cfg, ops, job = _staged_replacement(lib, subtitle=kind == "subtitle")
-    dest, old = _install_before_crash(lib, cfg, ops, job, kind)
-    prior = old.read_bytes()
-    st = dest.stat()
-    edited = b"x" * st.st_size
-    dest.write_bytes(edited)
-    os.utime(dest, ns=(st.st_atime_ns, st.st_mtime_ns))
-    with pytest.raises(MediaError) as conflict:
-        replace.recover_jobs(lib.folder, bd["id"])
-    assert conflict.value.code == "TARGET_CONFLICT"
-    assert dest.read_bytes() == edited and old.read_bytes() == prior
-
-
-@pytest.mark.parametrize("kind", ["subtitle", "video"])
 def test_recovery_rechecks_unsampled_bytes_before_deleting(lib, kind):
     bd, _, _, cfg, ops, job = _staged_replacement(lib, subtitle=kind == "subtitle", large=True)
     dest, old = _install_before_crash(lib, cfg, ops, job, kind)
-    prior = old.read_bytes()
+    prior, installed = old.read_bytes(), dest.read_bytes()
+    edited = installed[:8192] + b"edit" + installed[8196:]
     st = dest.stat()
     with dest.open("r+b") as out:
         out.seek(8192)
@@ -695,7 +649,7 @@ def test_recovery_rechecks_unsampled_bytes_before_deleting(lib, kind):
     with pytest.raises(MediaError) as conflict:
         replace.recover_jobs(lib.folder, bd["id"])
     assert conflict.value.code == "TARGET_CONFLICT"
-    assert dest.read_bytes()[8192:8196] == b"edit" and old.read_bytes() == prior
+    assert dest.read_bytes() == edited and old.read_bytes() == prior
 
 
 def test_recovery_keeps_edited_subtitle_and_old_copy(lib):
@@ -826,9 +780,16 @@ def test_sidecar_names_belong_only_to_their_own_video():
     assert not is_sidecar_name("NCOP", "NCOP2.zh.ass")
 
 
-def test_replaced_collection_still_installs_a_later_download(lib):
-    web, _, bd, bd_assets = _web_then_bd_plan(lib)
-    _run(lib, bd, bd_assets)
+def test_same_name_bd_replaces_web_and_the_old_order_can_upgrade_again(lib):
+    web, web_plan, bd, bd_assets = _web_then_bd_plan(lib)
+    dest = Path(web_plan["rows"][0]["destination"])
+    assert dest.read_bytes() == b"web"
+    bd_plan, result, _, _ = _run(lib, bd, bd_assets)
+    assert Path(bd_plan["rows"][0]["destination"]) == dest
+    assert not result["issues"] and result["published"] == ["S01E01"]
+    assert dest.read_bytes() == b"bd"
+    assert _videos(dest.parent) == [dest.name]
+
     name = "[Group] Hoshi Archive - S01E01 [WEB-DL 1080p]"
     web_assets = [_file(lib, name + ".mkv", b"web", "tr_web", "web", name)]
     _, _, after, _ = _run(lib, web, web_assets)

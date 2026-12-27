@@ -66,8 +66,8 @@ def services():
         service.close(timeout=2)
 
 
-def test_start_is_idempotent_and_runs_one_named_daemon_thread(services):
-    service = Scripted()
+def test_repeated_start_keeps_one_daemon_and_close_wakes_it_permanently(services):
+    service = Scripted([0, 0], idle=600)
     services.append(service)
     assert service.health() == "disabled" and service.thread is None
     before = set(threading.enumerate())
@@ -80,21 +80,14 @@ def test_start_is_idempotent_and_runs_one_named_daemon_thread(services):
     assert eventually(lambda: service.steps >= 3)
     assert [t for t in threading.enumerate() if t not in before] == [first]
     assert service.health() == "running"
-
-
-def test_close_wakes_the_idle_wait_and_start_after_close_does_nothing(services):
-    service = Scripted(idle=600)
-    services.append(service)
-    service.start()
-    assert service.stepped.wait(WAIT)
+    # 同一线程已进入长时间空闲等待。close 要能叫醒它，之后也不能再开第二条。
     began = time.monotonic()
     assert service.close() is True
     assert time.monotonic() - began < WAIT
     assert service.stopped.is_set() and not service.thread.is_alive()
     assert service.health() == "stopped"
-    thread = service.thread
     service.start()
-    assert service.thread is thread and service.started == 1
+    assert service.thread is first and service.started == 1
 
 
 def test_close_reports_a_thread_that_did_not_stop_in_time(services):

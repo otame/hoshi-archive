@@ -998,7 +998,6 @@ def test_late_list_cannot_restore_a_stopped_episode(scheduled, tmp_path, monkeyp
         return qb.rows
 
     monkeypatch.setattr(qb, "torrents", late_list)
-    monkeypatch.setattr(qb, "files", lambda _: [{"name": "Show - 02.mkv"}])
     with ThreadPoolExecutor(max_workers=1) as pool:
         sync = pool.submit(lib.downloads.sync._step)
         try:
@@ -1007,6 +1006,9 @@ def test_late_list_cannot_restore_a_stopped_episode(scheduled, tmp_path, monkeyp
         finally:
             release.set()
         sync.result(timeout=10)
+    # 已经排队的核对晚于暂停或删除执行时，也不能再向 qB 请求文件清单。
+    monkeypatch.setattr(qb, "files", lambda _: pytest.fail("已停止的任务仍在读取文件清单"))
+    review.review(lib.downloads.review, tid)
     lib.clock.advance(60)
     lib.downloads.step()
     if action == "pause":

@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import pytest
+from api_shapes import documented_get
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
@@ -13,6 +14,7 @@ from backend.app import create_app
 from backend.clock import ManualClock
 from backend.media import ledger, publish, workflow
 from backend.media.subtitles import database as operations_db
+from backend.schemas import responses as rs
 from backend.settings import defaults, validated
 from backend.transfers import demo, service
 from backend.transfers.sources import make_item
@@ -227,15 +229,6 @@ def test_a_namesake_needs_the_year_in_the_title():
     assert rules.reject_reason(plain, season, require_year=True) == "有同名作品，标题里没写年份"
     dated = _item("[VCB-Studio] Hoshikuzu no Ryodan (2023) [Ma10p_1080p]")
     assert rules.reject_reason(dated, season, require_year=True) is None
-
-
-def test_dead_torrents_tried_ones_and_other_groups_are_skipped():
-    season = _season(CARAVAN, 1, 28)
-    vcb = _item("[VCB-Studio] Hoshikuzu no Ryodan [Ma10p_1080p]")
-    assert rules.reject_reason(_item(vcb["title"], seeders=0), season) == "没有做种"
-    assert rules.reject_reason(vcb, season, skip={vcb["id"]}) == "已经试过"
-    assert rules.reject_reason(vcb, season, accept=["Moozzi2"]) == "不是指定压制组"
-    assert rules.reject_reason(vcb, season, accept=["vcb studio"]) is None
 
 
 def test_a_number_in_the_work_title_is_not_a_year_and_slash_titles_match():
@@ -457,7 +450,7 @@ def test_publish_dates_allow_for_time_zones_and_missing_data():
     )
 
 
-def test_pick_puts_the_preferred_group_first():
+def test_pick_prefers_the_requested_group_only_among_eligible_packs():
     season = _season(CARAVAN, 1, 28)
     items = [
         _item("[Moozzi2] Hoshikuzu no Ryodan [BDRip 1080p x265-10Bit Ver.] - TV + SP", seeders=90),
@@ -471,6 +464,15 @@ def test_pick_puts_the_preferred_group_first():
     assert [i["groups"][0] for i in best] == ["VCB-Studio", "Moozzi2", "YURASUKA", "73ACG"]
     # 没有偏好时看做种数。
     assert rules.pick(items, season)[0]["groups"] == ["Moozzi2"]
+    # 组名偏好不能越过无种、已尝试和仅限某组的过滤条件。
+    vcb = best[0]
+    dead = {**vcb, "seeders": 0}
+    assert rules.reject_reason(dead, season) == "没有做种"
+    assert rules.reject_reason(vcb, season, skip={vcb["id"]}) == "已经试过"
+    assert rules.reject_reason(vcb, season, accept=["Moozzi2"]) == "不是指定压制组"
+    assert rules.reject_reason(vcb, season, accept=["vcb studio"]) is None
+    assert rules.pick(items, season, skip={vcb["id"]}, prefer=["VCB-Studio"]) == best[1:]
+    assert rules.pick([dead, *best[1:]], season, accept=["vcb studio"]) == []
 
 
 def _ranked(*items, **kwargs):
@@ -790,7 +792,8 @@ def test_upgrade_overview_tracks_opt_out_queue_and_removal(tmp_path, monkeypatch
     _with_group_pack(monkeypatch, "VCB-Studio", year=2023)
     assert client.post("/api/upgrade/scan").status_code == 409
     client.put("/api/settings", json={"upgrade_bd": True, "upgrade_groups": "VCB-Studio"})
-    overview = client.get("/api/upgrade").json()
+    overview = documented_get(client, "/api/upgrade", rs.UpgradeOverview)
+    assert overview["items"] and overview["groups"]
     assert overview["enabled"] and overview["waiting"] == 1 and overview["downloading"] == 0
 
     off = client.put(f"/api/collections/{cid}/upgrade", json={"disabled": True})

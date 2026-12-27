@@ -40,22 +40,15 @@ def config(**extra):
     }
 
 
-def test_a_folder_plex_sees_under_the_same_path_is_scanned_alone():
-    targets = plex.scan_targets(
-        config(),
-        ["/data/TV Shows/星轨档案", "/data/TV Shows/星轨档案", "/data/Movies/剧场版"],
-        [TV, MOVIES],
-    )
-    assert targets == [("1", "/data/TV Shows/星轨档案"), ("2", "/data/Movies/剧场版")]
-
-
-def test_the_tracking_folder_is_translated_to_the_path_plex_sees():
-    targets = plex.scan_targets(
-        config(tracking_root="/data/追番", plex_tracking_root="D:\\Anime\\追番"),
-        ["/data/追番/星轨档案"],
-        [TV, TRACKING],
-    )
-    assert targets == [("3", "D:\\Anime\\追番\\星轨档案")]
+def test_scan_targets_apply_folder_limit_per_section_after_translation_and_deduplication(monkeypatch):
+    monkeypatch.setattr(plex.scan, "_scan_max_paths", 2)
+    settings = config(tracking_root="/data/追番", plex_tracking_root="D:\\Anime\\追番")
+    sections = [TV, MOVIES, TRACKING]
+    one, two, three = ("/data/TV Shows/" + name for name in ("星轨档案", "作品2", "作品3"))
+    folders = [one, one, two, "/data/Movies/剧场版", "/data/追番/星轨档案"]
+    others = [("2", "/data/Movies/剧场版"), ("3", "D:\\Anime\\追番\\星轨档案")]
+    assert plex.scan_targets(settings, folders, sections) == [("1", one), ("1", two), *others]
+    assert plex.scan_targets(settings, [*folders, three], sections) == [("1", None), *others]
 
 
 def test_tracked_shows_in_the_tv_library_use_the_plex_tracking_folder_too():
@@ -79,34 +72,7 @@ def test_a_path_plex_cannot_see_scans_every_section_of_that_kind():
     assert targets == [("1", None), ("4", None)]
 
 
-def test_plex_on_another_machine_scans_the_folder_under_its_own_path():
-    # Plex 在 Mac 上经 SMB 读 NAS：本机 /volume1/video/...，Plex 看到 /Volumes/video/...
-    nas = {
-        "tv_root": "/volume1/video/Anime",
-        "movie_root": "/volume1/video/AnimeMovie",
-        "tracking_root": "/volume1/video/Bangumi",
-    }
-    sections = [
-        {**TV, "locations": ["/Volumes/video/Anime"]},
-        {**TRACKING, "locations": ["/Volumes/video/Bangumi"]},
-        {**MOVIES, "locations": ["/Volumes/video/AnimeMovie"]},
-    ]
-    folders = [
-        "/volume1/video/Anime/星轨档案",
-        "/volume1/video/Bangumi/海岬电台",
-        "/volume1/video/AnimeMovie/剧场版",
-    ]
-    mounts = [("/Volumes/video", "/volume1/video")]
-    assert plex.scan_targets(config(**nas), folders, sections, mounts) == [
-        ("1", "/Volumes/video/Anime/星轨档案"),
-        ("3", "/Volumes/video/Bangumi/海岬电台"),
-        ("2", "/Volumes/video/AnimeMovie/剧场版"),
-    ]
-    # 对不出路径时照旧扫这一类的整个媒体库。
-    assert plex.scan_targets(config(**nas), folders[:1], sections) == [("1", None), ("3", None)]
-
-
-def test_mounts_come_from_files_both_sides_can_see(tmp_path):
+def test_shared_files_map_new_scan_targets_to_the_remote_plex_mount(tmp_path):
     share = tmp_path / "video"
     anime, bangumi = share / "Anime", share / "Bangumi"
     episode = anime / "星轨档案 (2023)" / "S01" / "Hoshi - S01E01.mkv"
@@ -142,16 +108,28 @@ def test_mounts_come_from_files_both_sides_can_see(tmp_path):
     ]
     # 挂载点以下，目录和文件都要用磁盘上的实际写法。
     assert plex.local_file(unicodedata.normalize("NFD", str(kana))) == kana
-    assert plex.library_mounts(settings, works) == [("/Volumes/video", str(share))]
+    mounts = plex.library_mounts(settings, works)
+    assert mounts == [("/Volumes/video", str(share))]
     # Plex 和本应用看到的路径一样时不需要对照。
     assert plex.library_mounts(settings, [show("31", str(episode))]) == []
 
-
-def test_many_folders_in_one_section_become_one_full_scan(monkeypatch):
-    monkeypatch.setattr(plex.scan, "_scan_max_paths", 2)
-    folders = [f"/data/TV Shows/作品{n}" for n in range(3)]
-    assert plex.scan_targets(config(), folders, [TV]) == [("1", None)]
-    assert len(plex.scan_targets(config(), folders[:2], [TV])) == 2
+    sections = [
+        {**TV, "locations": ["/Volumes/video/Anime"]},
+        {**TRACKING, "locations": ["/Volumes/video/Bangumi"]},
+        {**MOVIES, "locations": ["/Volumes/video/AnimeMovie"]},
+    ]
+    folders = [
+        str(anime / "星轨档案"),
+        str(bangumi / "海岬电台"),
+        str(share / "AnimeMovie" / "剧场版"),
+    ]
+    assert plex.scan_targets(settings, folders, sections, mounts) == [
+        ("1", "/Volumes/video/Anime/星轨档案"),
+        ("3", "/Volumes/video/Bangumi/海岬电台"),
+        ("2", "/Volumes/video/AnimeMovie/剧场版"),
+    ]
+    # 对不出路径时照旧扫这一类的整个媒体库。
+    assert plex.scan_targets(settings, folders[:1], sections) == [("1", None), ("3", None)]
 
 
 @contextmanager

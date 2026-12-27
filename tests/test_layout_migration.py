@@ -76,11 +76,16 @@ def test_move_and_restore_only_owned_paths_across_seasons(saved):
     _, op1 = register("Season 01/Other/NCOP.mkv")
     _, op2 = register("Season 02/Other/NCOP.mkv")
     _, sc = register("Season 02/Other/NCOP.zh.srt")
+    # 两季的片尾同名、容器不同，字幕仍须跟随各季自己的文件。
+    _, ed1 = register("Season 01/Other/NCED.mkv")
+    _, ed2 = register("Season 02/Other/NCED.mp4")
+    _, sub1 = register("Season 01/Other/NCED.zh.srt")
+    _, sub2 = register("Season 02/Other/NCED.zh.srt")
     unknown = first.parent / "Dr. Show (2024) - S01E01.user.srt"
     unknown.write_text("mine")
     source.unlink()  # Retired torrent. The original hardlink inode verifies the legacy file.
     preview = layout.migrate_layout(*args)
-    assert preview["count"] == 6 and all(
+    assert preview["count"] == 10 and all(
         Path(f["old"]).exists() and not Path(f["new"]).exists()
         for f in preview["files"]
     )
@@ -92,6 +97,10 @@ def test_move_and_restore_only_owned_paths_across_seasons(saved):
     assert dest[op1] == show / "S01/Other/NCOP.mkv"
     assert dest[op2] == show / "S02/Other/NCOP.mkv"
     assert dest[sc] == dest[op2].with_suffix(".zh.srt")
+    assert dest[ed1] == show / "S01/Other/NCED.mkv"
+    assert dest[ed2] == show / "S02/Other/NCED.mp4"
+    assert dest[sub1] == dest[ed1].with_suffix(".zh.srt")
+    assert dest[sub2] == dest[ed2].with_suffix(".zh.srt")
     assert all(not old.exists() and new.is_file() for old, new in dest.items())
     assert unknown.exists() and not merged.parent.exists()
     with database(args[0]) as db:
@@ -103,7 +112,7 @@ def test_move_and_restore_only_owned_paths_across_seasons(saved):
             _path_key(p) for p in dest.values()
         }
     assert layout.migrate_layout(*args, apply=True)["count"] == 0
-    assert layout.rollback_layout(*args, apply=True)["count"] == 6
+    assert layout.rollback_layout(*args, apply=True)["count"] == 10
     assert all(old.is_file() and not new.exists() for old, new in dest.items())
     assert layout.rollback_layout(*args, apply=True)["count"] == 0
 
@@ -141,23 +150,6 @@ def test_volume_without_hardlinks_uses_no_replace_rename(saved, monkeypatch):
     assert stamp(show / "S01/S01E01 - Dr. Show (2024).mkv") == original
     layout.rollback_layout(*args, apply=True)
     assert stamp(old) == original
-
-
-def test_same_stem_different_extension_keeps_the_season_subtitles_together(saved):
-    args, _, register = saved
-    _, op1 = register("Season 01/Other/NCOP.mkv")
-    _, op2 = register("Season 02/Other/NCOP.mp4")
-    _, sub1 = register("Season 01/Other/NCOP.zh.srt")
-    _, sub2 = register("Season 02/Other/NCOP.zh.srt")
-    moved = {
-        Path(r["old"]): Path(r["new"])
-        for r in layout.migrate_layout(*args, apply=True)["files"]
-    }
-    assert moved[op1].stem == moved[op2].stem
-    assert moved[op1].parent.parent.name == "S01"
-    assert moved[op2].parent.parent.name == "S02"
-    assert moved[sub1] == moved[op1].with_suffix(".zh.srt")
-    assert moved[sub2] == moved[op2].with_suffix(".zh.srt")
 
 
 def test_overlapping_orders_only_move_episodes_and_extras_owned_by_this_one(saved):

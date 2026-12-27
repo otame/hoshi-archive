@@ -56,12 +56,14 @@ def test_groups_are_listed_for_tmdb_series_only(client):
         assert client.get(path).json()["items"] == []
 
 
-def test_group_order_numbers_episodes_the_way_plex_does(client):
+def test_group_orders_remap_episodes_and_the_verified_cour_by_provider_id(client):
     original = client.get(EPISODES).json()
     assert original["episode_group"] is None
     assert "aired_key" not in original["items"][0]
     aired = {e["provider_episode_id"]: e for e in original["items"]}
-    data = client.get(EPISODES, params={"order": SPLIT}).json()
+    data = client.get(EPISODES, params={"order": SPLIT, "subject_id": 3304}).json()
+    assert data["mapped_season_keys"] == keys(2, 1, 6)
+    assert data["suggested_season"] is None
     assert data["episode_group"]["name"] == "分段放送"
     assert data["season_names"] == {"0": "特别篇", "1": "第一部分", "2": "第二部分", "3": "续篇"}
     rows = {e["key"]: e for e in data["items"]}
@@ -73,12 +75,17 @@ def test_group_order_numbers_episodes_the_way_plex_does(client):
         aired["900001-1-7"]["title"],
         aired["900001-1-7"]["date"],
     )
-    whole = client.get(EPISODES, params={"order": WHOLE}).json()["items"]
-    assert [e["key"] for e in whole] == keys(1, 1, 14)
-    assert whole[-1]["provider_episode_id"] == "900001-2-2"
+    whole = client.get(EPISODES, params={"order": WHOLE, "subject_id": 3304}).json()
+    assert [e["key"] for e in whole["items"]] == keys(1, 1, 14)
+    assert whole["items"][-1]["provider_episode_id"] == "900001-2-2"
+    assert whole["mapped_season_keys"] == keys(1, 7, 12)
     assert [rows[k]["aired_key"] for k in ("S00E01", "S01E06", "S02E01", "S03E02")] == [
         "S00E01", "S01E06", "S01E07", "S02E02"
     ]
+    # 没有核实范围时按首播日选剧集组里的季。
+    first = client.get(EPISODES, params={"order": SPLIT, "subject_id": 3301}).json()
+    assert first["mapped_season_keys"] == []
+    assert first["suggested_season"] == {"season": 1, "reason": "date"}
 
 
 def test_group_orders_are_checked(client):
@@ -92,21 +99,10 @@ def test_group_orders_are_checked(client):
         assert client.get(f"/api/works/{work}/episodes", params={"order": SPLIT}).status_code == 422
 
 
-def test_verified_cour_carries_over_to_the_group_by_episode_id(client):
-    split = client.get(EPISODES, params={"order": SPLIT, "subject_id": 3304}).json()
-    assert split["mapped_season_keys"] == keys(2, 1, 6)
-    assert split["suggested_season"] is None
-    # 连续编排把两季排成一季：这六集是其中一段，照样带过去。
-    whole = client.get(EPISODES, params={"order": WHOLE, "subject_id": 3304}).json()
-    assert whole["mapped_season_keys"] == keys(1, 7, 12)
-    # 没有核实范围时按首播日选剧集组里的季。
-    first = client.get(EPISODES, params={"order": SPLIT, "subject_id": 3301}).json()
-    assert first["mapped_season_keys"] == []
-    assert first["suggested_season"] == {"season": 1, "reason": "date"}
-
-
-def test_collections_keep_the_group_order(tmp_path):
+def test_new_collection_keeps_its_group_order_and_sets_the_work_preference(tmp_path):
     client = TestClient(create_app(tmp_path, "demo", start_worker=False))
+    path = "/api/works/tmdb/tv/900001/episode-groups"
+    assert client.get(path).json()["preferred_order"] == "aired"
     ref = {"provider": "tmdb", "kind": "tv", "source_id": "900001"}
     body = {"work_ref": ref, "order": SPLIT, "keys": keys(2, 1, 6)}
     created = client.post("/api/collections", json=body)
@@ -115,6 +111,11 @@ def test_collections_keep_the_group_order(tmp_path):
     assert collection["order"] == SPLIT
     assert [t["key"] for t in collection["targets"]] == keys(2, 1, 6)
     assert collection["targets"][0]["provider_episode_id"] == "900001-1-7"
+    assert client.get(path).json()["preferred_order"] == SPLIT
+    # 从搜索进来（没有海报条目）也认得出对应的条目：范围换成剧集组的集号。
+    linked = client.get(EPISODES, params={"order": SPLIT}).json()["linked_subjects"]
+    found = {item["subject_id"]: item["keys"] for item in linked}
+    assert (found[3303], found[3304]) == (keys(1, 1, 6), keys(2, 1, 6))
     # 剧集组的一季也要整季选；播出集序的集号在剧集组里不算数。
     for wrong in (keys(2, 1, 3), ["S01E07"]):
         response = client.post("/api/collections", json={**body, "keys": wrong})
@@ -404,8 +405,9 @@ def test_only_groups_keeping_broadcast_order_read_episode_numbers():
     assert follows_broadcast(
         grouped(("S01E01", "S01E01"), ("S01E02", "S01E02"), ("S02E01", "S01E07"), ("S02E02", "S01E08"))
     )
+    swapped = grouped(("S01E01", "S01E02"), ("S01E02", "S01E01"))
     for odd in (
-        grouped(("S01E01", "S01E02"), ("S01E02", "S01E01")),  # 调换了先后
+        swapped,
         grouped(("S01E01", "S01E12"), ("S01E02", "S02E01")),  # 跨了播出集序的两季
         grouped(("S01E01", "S01E01"), ("S01E02", "S01E03")),  # 中间缺一集
         grouped(("S01E01", None)),  # 不知道播出集号
@@ -414,13 +416,9 @@ def test_only_groups_keeping_broadcast_order_read_episode_numbers():
 
     tv = {"work": {"kind": "tv"}}
     assert subtitle_autofill.unsupported({**cour, **tv}) is None
-    swapped = grouped(("S01E01", "S01E02"), ("S01E02", "S01E01"))
     assert subtitle_autofill.unsupported({**swapped, **tv}) == "不是按播出顺序整理的片单，不自动找整季字幕包"
 
-
-def test_file_numbers_need_review_when_the_group_reorders_episodes():
     ordered = grouped(("S01E01", "S01E01"), ("S01E02", "S01E02"))
-    swapped = grouped(("S01E01", "S01E02"), ("S01E02", "S01E01"))
     for name in ("星轨档案 - S01E02.mkv", "[Group] 星轨档案 - 02 [1080p].mkv"):
         assert _inferred_keys({"release": ""}, name, ordered, (), False)[0] == ["S01E02"]
         # 调换了先后的剧集组：和 DVD 集序一样，文件名里的集号要核对后才算。
@@ -441,20 +439,6 @@ def test_poster_cards_count_group_episodes_by_their_aired_numbers():
     summary = {"episode_tiers": {"S02E01": "bd", "S02E02": "bd"}, "episode_dests": {}, "published_count": 2}
     view = discovery._scoped_collection_view(meta, True, scope, summary)
     assert view.episode_tiers == {"S01E07": "bd"} and view.published == 1
-
-
-def test_work_page_follows_the_order_the_work_already_uses(tmp_path):
-    client = TestClient(create_app(tmp_path, "demo", start_worker=False))
-    path = "/api/works/tmdb/tv/900001/episode-groups"
-    assert client.get(path).json()["preferred_order"] == "aired"
-    ref = {"provider": "tmdb", "kind": "tv", "source_id": "900001"}
-    created = client.post("/api/collections", json={"work_ref": ref, "order": SPLIT, "keys": keys(2, 1, 6)})
-    assert created.status_code == 200, created.text
-    assert client.get(path).json()["preferred_order"] == SPLIT
-    # 从搜索进来（没有海报条目）也认得出对应的条目：范围换成剧集组的集号。
-    linked = client.get(EPISODES, params={"order": SPLIT}).json()["linked_subjects"]
-    found = {item["subject_id"]: item["keys"] for item in linked}
-    assert (found[3303], found[3304]) == (keys(1, 1, 6), keys(2, 1, 6))
 
 
 def test_specials_under_group_without_s00_adopt_and_verify_without_switching_order(tmp_path, monkeypatch):

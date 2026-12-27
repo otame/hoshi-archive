@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from api_shapes import documented_get
 from fastapi.testclient import TestClient
 from tracking_fixtures import (
     FEED,
@@ -24,6 +25,7 @@ from backend.library import Library
 from backend.media import relocation, retirement
 from backend.media.publish import _path_key
 from backend.media.subtitles import database
+from backend.schemas import responses as rs
 from backend.tracking import season_end, service
 
 # The demo clock starts on 2026-10-03, the day 潮汐电台 premieres: an autumn show.
@@ -162,7 +164,7 @@ def test_a_finished_show_moves_to_the_tv_library_when_the_new_season_starts(tmp_
 
     clock.set(_local(2026, 12, 31, 23))
     assert library._season_end() is False
-    overview = client.get("/api/tracking/season-end").json()
+    overview = documented_get(client, "/api/tracking/season-end", rs.SeasonEndOverview)
     assert overview["enabled"] is True and overview["moves"] is True
     assert overview["items"][0]["state"] == "waiting"
     assert overview["items"][0]["due"] == _local(2027, 1, 1)

@@ -97,6 +97,18 @@ def _operation(app, method, path):
     return min(found, key=lambda match: match[0])[1:] if found else (None, None)
 
 
+def documented_get(client, route, model, *, cid=None, params=None):
+    """在业务请求中固定文档声明的响应模型，实际字段由 TestClient 统一核对。"""
+    response = client.get(route.format(cid=cid), params=params)
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("application/json")
+    assert documented_model(client.app, "GET", response.request.url.path) is model
+    documented = client.app.openapi()["paths"][route]["get"]["responses"]["200"]
+    schema = documented["content"]["application/json"]["schema"]
+    assert schema == {"$ref": f"#/components/schemas/{model.__name__}"}
+    return response.json()
+
+
 def documented_model(app, method, path):
     """这个请求落到的路由在文档里写的 200 响应模型；没写的返回 None。"""
     return _operation(app, method.upper(), path)[0]

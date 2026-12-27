@@ -134,7 +134,7 @@ DMHY_LIST = f"""<table class="tablesorter" id="topic_list"><thead><tr><th>張貼
 </tbody></table><a href="/topics/list/page/2?keyword=x">下一頁</a>""".encode()
 
 
-def test_dmhy_search_returns_sizes_seed_counts_and_next_page(monkeypatch):
+def test_dmhy_search_normalizes_keywords_and_returns_release_details_and_next_page(monkeypatch):
     asked = []
     monkeypatch.setattr(sources, "source_http", lambda source, config: None)
 
@@ -152,26 +152,18 @@ def test_dmhy_search_returns_sizes_seed_counts_and_next_page(monkeypatch):
     # dmhy lists Beijing time; its RSS gives +0800 for the same post.
     assert urusei["published"] == "2016-08-02T21:12:00+08:00"
     assert orbit["published"] == "2026-12-16T11:07:00+08:00"
-    assert [u for u, _ in asked] == [
-        "https://share.dmhy.org/topics/list/page/1",
-        "https://share.dmhy.org/topics/list/page/2",
-    ]
-    assert asked[0][1] == {"keyword": "福星小子"}
-
-
-def test_dmhy_keywords_drop_the_hyphen_that_ends_a_word(monkeypatch):
-    # dmhy answered HTTP 400 to every search for the title 「物理魔法使-马修-」 (2026-12-16).
+    # dmhy rejects trailing hyphens. Preserve internal hyphens and a leading minus.
     assert sources.dmhy_keyword("物理魔法使-马修- S01") == "物理魔法使-马修 S01"
     assert sources.dmhy_keyword("物理魔法使-马修-") == "物理魔法使-马修"
     assert sources.dmhy_keyword("Re-Zero S01- -WEB") == "Re-Zero S01 -WEB"
-    asked = []
-    monkeypatch.setattr(sources, "source_http", lambda source, config: None)
-    monkeypatch.setattr(
-        sources, "public_page", lambda *a: asked.append(a[4]) or DMHY_LIST
-    )
     sources.query_source("dmhy", "物理魔法使-马修- BDRip", {}, 0)
-    assert asked == [{"keyword": "物理魔法使-马修 BDRip"}]
-    assert sources.query_source("dmhy", " - ", {}, 0) == ([], False) and len(asked) == 1
+    assert sources.query_source("dmhy", " - ", {}, 0) == ([], False)
+    base = "https://share.dmhy.org/topics/list/page/"
+    assert asked == [
+        (base + "1", {"keyword": "福星小子"}),
+        (base + "2", {"keyword": "福星小子"}),
+        (base + "1", {"keyword": "物理魔法使-马修 BDRip"}),
+    ]
 
 
 @pytest.mark.integration

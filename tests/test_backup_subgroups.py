@@ -88,7 +88,15 @@ def test_primary_wins_over_a_backup_released_in_the_same_round():
         [(BACKUP, _item("喵萌奶茶屋", 1, backup=True)), (BACKUP, {**joint, "backup": True}), (PRIMARY, joint)]
     )
     assert [feed for feed, _ in kept] == [BACKUP, PRIMARY]
-    backup, primary = _decide([item for _, item in kept])
+    # 同一轮的限定组只约束主来源。备用发布照常补齐主来源没有的集。
+    sub = {**SUB, "rules": {"release_group": "LoliHouse"}}
+    releases = [item for _, item in kept] + [
+        _item("喵萌奶茶屋", 2, backup=True),
+        _item("喵萌奶茶屋", 3),
+    ]
+    backup, primary, fill, other = rules.evaluate_batch(releases, sub, COLLECTION)
+    assert fill["verdict"] == "submit"
+    assert other["verdict"] == "skipped_regex"
     assert primary["verdict"] == "submit"
     assert "backup" not in primary["parsed"]
     assert backup["verdict"] == "skipped_backup"
@@ -105,27 +113,35 @@ def test_primary_release_replaces_an_installed_backup_episode_only_once():
     )
     assert d["verdict"] == "submit_primary"
     # 主字幕组的版本在途后，下一轮不能重复提交。
-    flight = {"S01E01": {**_web("LoliHouse", backup=False, tid="T2"), "status": "downloading"}}
-    [d] = _decide([_item("LoliHouse", 1)], installed_versions=installed, in_flight=flight)
-    assert d["verdict"] == "skipped_in_flight"
+    # 同组的备选下载即使卡住也不能重复提交。
+    flight = {
+        "S01E01": {**_web("LoliHouse", backup=False, tid="T2"), "status": "downloading"},
+        "S01E02": {**_web("LoliHouse", backup=True), "status": "downloading", "stuck": True},
+    }
+    primary, same_group = _decide(
+        [_item("LoliHouse", 1), _item("LoliHouse", 2)], installed_versions=installed, in_flight=flight
+    )
+    assert primary["verdict"] == same_group["verdict"] == "skipped_in_flight"
 
 
-def test_primary_skips_joint_and_unknown_groups_in_the_existing_season():
-    # 合作发布里有同一个组，或读不出组名：都不算换组，按修订版的规则走。
+def test_a_feed_batch_only_upgrades_installed_backups_from_a_different_group():
     installed = {
         "S01E01": _web("喵萌奶茶屋&LoliHouse", backup=True),
         "S01E02": _web("", backup=True),
+        "S01E03": _web("SomeGroup", backup=False),
+        "S01E04": {**_web("喵萌奶茶屋", backup=True), "tier": "bdrip"},
+        "S01E05": _web("ANi", backup=True),
+        "S01E06": _web("喵萌奶茶屋", backup=True),
     }
-    joint, unknown = _decide([_item("LoliHouse", 1), _item("LoliHouse", 2)], installed_versions=installed)
-    assert joint["verdict"] == unknown["verdict"] == "skipped_lower_rev"
-
-
-def test_a_release_of_the_running_group_waits_for_that_download():
-    flight = {
-        "S01E01": {**_web("LoliHouse", backup=True), "status": "downloading", "stuck": True}
-    }
-    [d] = _decide([_item("LoliHouse", 1)], in_flight=flight)
-    assert d["verdict"] == "skipped_in_flight"
+    releases = [_item("LoliHouse", n) for n in range(1, 5)]
+    releases.extend([_item("喵萌奶茶屋", 5, backup=True), _item("LoliHouse", 6)])
+    joint, unknown, manual, bd, backup, primary = _decide(releases, installed_versions=installed)
+    # 合作发布、未知组名以及手动入库的版本都不触发换组。
+    assert joint["verdict"] == unknown["verdict"] == manual["verdict"] == "skipped_lower_rev"
+    assert bd["verdict"] == "skipped_already_bd"
+    # 只有主组能替换别的备用组。
+    assert backup["verdict"] == "skipped_backup"
+    assert primary["verdict"] == "submit_primary"
 
 
 def test_which_downloads_the_current_primary_subgroup_replaces():
@@ -153,33 +169,6 @@ def test_which_downloads_the_current_primary_subgroup_replaces():
     limited = tracking_service._Roles([keyword], {"release_group": "LoliHouse"})
     assert limited.replaceable({"feed_key": "anibt:旧关键词", "group": "ANi"})
     assert not limited.replaceable({"feed_key": "anibt:旧关键词", "group": "LoliHouse"})
-
-
-def test_backup_release_never_replaces_an_installed_episode():
-    # 即使已入库的是另一个备用组，也不应发起替换。
-    [d] = _decide(
-        [_item("喵萌奶茶屋", 1, backup=True)],
-        installed_versions={"S01E01": _web("ANi", backup=True)},
-    )
-    assert d["verdict"] == "skipped_backup"
-
-
-def test_primary_never_replaces_versions_the_subscription_did_not_get_from_a_backup():
-    # Plex 里认领的、以前手动下的：主字幕组的发布不去洗它们。
-    installed = {"S01E01": _web("SomeGroup", backup=False)}
-    [d] = _decide([_item("LoliHouse", 1)], installed_versions=installed)
-    assert d["verdict"] == "skipped_lower_rev"
-    installed = {"S01E01": {**_web("喵萌奶茶屋", backup=True), "tier": "bdrip"}}
-    [d] = _decide([_item("LoliHouse", 1)], installed_versions=installed)
-    assert d["verdict"] == "skipped_already_bd"
-
-
-def test_release_group_filter_applies_to_the_primary_feed_only():
-    sub = {**SUB, "rules": {"release_group": "LoliHouse"}}
-    [backup] = rules.evaluate_batch([_item("喵萌奶茶屋", 2, backup=True)], sub, COLLECTION)
-    assert backup["verdict"] == "submit"
-    [other] = rules.evaluate_batch([_item("喵萌奶茶屋", 2)], sub, COLLECTION)
-    assert other["verdict"] == "skipped_regex"
 
 
 # ---------------------------------------------------------------------------

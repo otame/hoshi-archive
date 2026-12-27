@@ -9,6 +9,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from api_shapes import documented_get
 from fastapi.testclient import TestClient
 from tracking_fixtures import (
     FEED,
@@ -25,6 +26,7 @@ from backend.library import Library
 from backend.media import ledger, retirement
 from backend.media.publish import library_root
 from backend.media.subtitles import database as operations_db
+from backend.schemas import responses as rs
 from backend.settings import library_root_for
 from backend.tracking import feeds, poller
 from backend.tracking import service as tracking_service
@@ -247,7 +249,7 @@ def test_tracking_dashboard_exclusive_badges_and_discovery_badge(tmp_path, monke
     library._work_once()
 
     # Dashboard includes our tracked work & recent arrivals.
-    dash = client.get("/api/tracking/dashboard").json()
+    dash = documented_get(client, "/api/tracking/dashboard", rs.TrackingDashboard)
     assert len(dash["schedule"]) == 7
     assert any(a["collection_id"] == sub_cid for a in dash["recent_arrivals"])
     assert "bd_radar" not in dash
@@ -296,7 +298,7 @@ def test_tracking_dashboard_exclusive_badges_and_discovery_badge(tmp_path, monke
     #    - Inject a subscription error ONLY on sub_cid -> tracking_decisions == 1, collections_issues == 0!
     with closing(sqlite3.connect(data_dir / "library.sqlite3")) as conn, conn:
         conn.execute("UPDATE subscriptions SET last_error='RSS 503' WHERE collection_id=?", (sub_cid,))
-    badges_a = client.get("/api/tracking/badges").json()
+    badges_a = documented_get(client, "/api/tracking/badges", rs.NavBadges)
     assert badges_a["tracking_decisions"] == 1
     assert badges_a["collections_issues"] == 0
 

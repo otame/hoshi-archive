@@ -1,7 +1,7 @@
 """Removing download sources on request, for one or several orders."""
 
 import io
-import shutil
+import os
 import zipfile
 from pathlib import Path
 
@@ -13,7 +13,7 @@ from backend.app import create_app
 from backend.media import fonts, manual_cleanup, retirement
 from backend.media.core import MediaError
 from backend.transfers import service
-from tests.test_bd_cleanup import SAMPLE, clutter, corrupt_copy, edit_middle, large_video, setup  # noqa: F401  (fixture)
+from tests.test_bd_cleanup import SAMPLE, clutter, edit_middle, large_video, member, setup  # noqa: F401  (fixture)
 
 pytestmark = pytest.mark.integration
 
@@ -24,25 +24,6 @@ def cleaning(setup, monkeypatch):  # noqa: F811
     monkeypatch.setattr(manual_cleanup, "QBittorrent", lambda cfg: qb)
     monkeypatch.setattr(manual_cleanup.time, "sleep", lambda seconds: None)
     return setup
-
-
-def member(qb, root, name, data=b"x"):
-    path = root / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if isinstance(data, Path):
-        shutil.copyfile(data, path)
-    else:
-        path.write_bytes(data)
-    qb.members.append(
-        {
-            "name": "Show/" + name,
-            "size": path.stat().st_size,
-            "priority": 1,
-            "index": len(qb.members),
-            "progress": 1,
-        }
-    )
-    return path
 
 
 def cleanup_log(lib, cid):
@@ -223,9 +204,10 @@ def test_unverified_torrent_member_is_kept(cleaning, change):
     assert path.read_text() == "user file"
 
 
-def test_lost_downloader_reply_is_finished_by_the_next_request(cleaning):
+def test_retry_after_lost_reply_waits_for_external_task_with_same_hash_to_leave(cleaning):
     lib, root, qb, add, _refresh = cleaning
     cid, tid = add(preview=True)
+    external = {**qb.jobs[0], "tags": "external"}
     preview = manual_cleanup.preview(lib, [cid])
     qb.lost = True
     result = manual_cleanup.run(lib, [cid], preview["token"])
@@ -234,6 +216,11 @@ def test_lost_downloader_reply_is_finished_by_the_next_request(cleaning):
     assert "未能清理" in cleanup_log(lib, cid)[0]
 
     qb.lost = False
+    qb.jobs.append(external)
+    blocked = manual_cleanup.preview(lib, [cid])
+    assert blocked["files"] == 0 and "不是由片库添加" in blocked["items"][0]["skipped"][0]["reason"]
+    assert (root / "Show S01E01.mkv").is_file() and qb.commands == ["delete"]
+    qb.jobs.clear()
     retry = manual_cleanup.preview(lib, [cid])
     assert retry["files"] == 4 and not retry["items"][0]["skipped"]
     result = manual_cleanup.run(lib, [cid], retry["token"])
@@ -260,19 +247,6 @@ def test_other_torrent_takes_over_directory_during_delete(cleaning, monkeypatch)
     assert manual_cleanup.preview(lib, [cid])["files"] == 0
 
 
-def test_external_task_with_same_hash_blocks_cleanup_recovery(cleaning):
-    lib, root, qb, add, _ = cleaning
-    cid, _ = add(preview=True)
-    external = {**qb.jobs[0], "tags": "external"}
-    qb.lost = True
-    preview = manual_cleanup.preview(lib, [cid])
-    assert manual_cleanup.run(lib, [cid], preview["token"])["failed"] == 1
-    qb.jobs.append(external)
-    retry = manual_cleanup.preview(lib, [cid])
-    assert retry["files"] == 0 and "不是由片库添加" in retry["items"][0]["skipped"][0]["reason"]
-    assert (root / "Show S01E01.mkv").is_file() and qb.commands == ["delete"]
-
-
 def test_missing_output_requires_a_new_confirmation_and_offers_keep(cleaning):
     lib, root, qb, add, refresh = cleaning
     cid, _ = add()
@@ -292,32 +266,34 @@ def test_missing_output_requires_a_new_confirmation_and_offers_keep(cleaning):
     assert (root / "Show S01E01.mkv").is_file()
 
 
-def test_same_stamp_output_change_invalidates_confirmation(cleaning):
+def test_same_stamp_edits_to_video_then_extra_each_invalidate_confirmation(cleaning):
     lib, root, qb, add, refresh = cleaning
+    video = large_video(root, qb)
     cid, _ = add()
     report = refresh(cid, cleanup=False)
     before = manual_cleanup.preview(lib, [cid])
-    corrupt_copy(Path(report["rows"][0]["destination"]))
+    # 正片改在抽样区以外，短特典整个被改写，两者的大小和 mtime 均保持不变。
+    original = video.read_bytes()
+    edit_middle(Path(report["rows"][0]["destination"]))
     with pytest.raises(HTTPException) as stale:
         manual_cleanup.run(lib, [cid], before["token"])
     assert stale.value.status_code == 409 and not qb.commands
     retry = manual_cleanup.preview(lib, [cid])
     assert retry["items"][0]["unlinked"] == ["Show S01E01.mkv"]
     assert retry["items"][0]["published"]["done"] == 0
-    assert (root / "Show S01E01.mkv").read_bytes() == SAMPLE.read_bytes()
+    assert video.read_bytes() == original
 
-
-def test_manual_cleanup_rechecks_unsampled_content_before_confirming(cleaning):
-    lib, root, qb, add, refresh = cleaning
-    video = large_video(root, qb)
-    cid, _ = add()
-    report = refresh(cid, cleanup=False)
-    before = manual_cleanup.preview(lib, [cid])
-    edit_middle(Path(report["rows"][0]["destination"]))
+    [extra] = Path(lib.config()["tv_root"]).rglob("NCOP.mkv")
+    info = extra.stat()
+    extra.write_bytes(b"x" * info.st_size)
+    os.utime(extra, ns=(info.st_atime_ns, info.st_mtime_ns))
     with pytest.raises(HTTPException) as stale:
-        manual_cleanup.run(lib, [cid], before["token"])
+        manual_cleanup.run(lib, [cid], retry["token"])
     assert stale.value.status_code == 409 and not qb.commands
-    assert video.is_file()
+    retry = manual_cleanup.preview(lib, [cid])["items"][0]
+    assert sorted(retry["unlinked"]) == ["NCOP.mkv", "Show S01E01.mkv"]
+    assert retry["published"]["done"] == 0
+    assert video.read_bytes() == original and (root / "SPs/NCOP.mkv").read_bytes() == SAMPLE.read_bytes()
 
 
 def test_output_disappears_during_remote_removal(cleaning, monkeypatch):

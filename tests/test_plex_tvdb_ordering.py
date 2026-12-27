@@ -85,9 +85,9 @@ def live(tmp_path, monkeypatch):
                     ),
                 )
 
-    def run(card):
+    def run(*cards):
         warmed.clear()
-        return plex_matches.annotate(tmp_path, cfg, [card])[1][0]
+        return plex_matches.annotate(tmp_path, cfg, list(cards))[1]
 
     return setup, run, warmed
 
@@ -108,12 +108,12 @@ def test_tvdb_matches_by_guid_as_the_episode_cache_warms_and_expires(live):
     work = _work({(1, e): 1000 + e for e in range(1, 14)})
     links = [{"type": "tv", "id": TMDB_ID, "season": 1}]
     setup(work, links)
-    assert run(_card())["plex_downloaded"] is False
+    assert run(_card())[0]["plex_downloaded"] is False
     assert warmed == [{str(TMDB_ID)}]
 
     rows = _tmdb_rows({1: 13})
     setup(work, links, rows=rows)
-    card = run(_card())
+    [card] = run(_card())
     assert card["plex_downloaded"] is True
     assert card["plex_count"] == 13
     assert card["plex_source_tier"] == "web"
@@ -121,7 +121,7 @@ def test_tvdb_matches_by_guid_as_the_episode_cache_warms_and_expires(live):
     assert warmed == [set()]
 
     setup(work, links, rows=rows, updated=time.time() - 2 * 86400)
-    assert run(_card())["plex_count"] == 13
+    assert run(_card())[0]["plex_count"] == 13
     assert warmed == [{str(TMDB_ID)}]
 
 
@@ -139,7 +139,7 @@ def test_tvdb_merged_season_maps_tmdb_second_season_by_guid(live):
         watch={"77": watched_at_plex},
     )
 
-    card = run(_card(subject=500002, date="2026-01-01"))
+    [card] = run(_card(subject=500002, date="2026-01-01"))
 
     assert card["plex_count"] == 13
     assert set(card["_plex_slot_tiers"]) == {(2, e) for e in range(1, 14)}
@@ -151,15 +151,17 @@ def test_tvdb_merged_season_maps_tmdb_second_season_by_guid(live):
     assert card["_plex_starts"] == {2: 1}
 
 
-def test_tvdb_ordered_episodes_without_tmdb_guid_are_not_guessed_by_number(live):
-    setup, run, _ = live
-    setup(
-        _work({(1, e): None for e in range(1, 14)}),
-        [{"type": "tv", "id": TMDB_ID, "season": 1}],
-        rows=_tmdb_rows({1: 13}),
-    )
+def test_only_tmdb_ordering_uses_episode_numbers_without_guids(live):
+    setup, run, warmed = live
+    positions = {(1, e): None for e in range(1, 14)}
+    links = [{"type": "tv", "id": TMDB_ID, "season": 1}]
+    setup(_work(positions, ordering=""), links)
+    assert run(_card())[0]["plex_count"] == 13
+    assert warmed == [set()]
 
-    assert run(_card())["plex_downloaded"] is False
+    # With TVDB numbering even a complete TMDB cache cannot resolve missing GUIDs.
+    setup(_work(positions), links, rows=_tmdb_rows({1: 13}))
+    assert run(_card())[0]["plex_downloaded"] is False
 
 
 def test_tvdb_ordered_partial_guids_count_only_bridged_episodes(live):
@@ -167,46 +169,23 @@ def test_tvdb_ordered_partial_guids_count_only_bridged_episodes(live):
     positions = {(1, e): (1000 + e if e <= 10 else None) for e in range(1, 14)}
     setup(_work(positions), [{"type": "tv", "id": TMDB_ID, "season": 1}], rows=_tmdb_rows({1: 13}))
 
-    assert run(_card())["plex_count"] == 10
+    assert run(_card())[0]["plex_count"] == 10
 
 
-def test_tvdb_ordered_explicit_episode_range(live):
+def test_tvdb_split_cours_take_disjoint_ranges_of_one_season(live):
     setup, run, _ = live
-    setup(
-        _work({(1, e): 1000 + e for e in range(1, 25)}),
-        [{"type": "tv", "id": TMDB_ID, "season": 1, "episode": 13, "episodeEnd": 24}],
-        subject=500013,
-        rows=_tmdb_rows({1: 24}),
-    )
+    work = _work({(1, e): 1000 + e for e in range(1, 25)})
+    season = {"type": "tv", "id": TMDB_ID, "season": 1}
+    setup(work, [season], rows=_tmdb_rows({1: 24}))
+    setup(work, [{**season, "episode": 13, "episodeEnd": 24}], subject=500013)
 
-    card = run(_card(subject=500013, date="2025-04-01", count=12))
+    first, second = run(_card(count=12), _card(subject=500013, date="2025-04-01", count=12))
 
-    assert set(card["_plex_slot_tiers"]) == {(1, e) for e in range(13, 25)}
-    assert card["_plex_starts"] == {1: 13}
-
-
-def test_tvdb_ordered_whole_season_keeps_split_cour_guard(live):
-    """TMDB's season holds 24 episodes but the entry has 12: the first cour takes 1-12 only."""
-    setup, run, _ = live
-    setup(
-        _work({(1, e): 1000 + e for e in range(1, 25)}),
-        [{"type": "tv", "id": TMDB_ID, "season": 1}],
-        rows=_tmdb_rows({1: 24}),
-    )
-
-    card = run(_card(count=12))
-
-    assert set(card["_plex_slot_tiers"]) == {(1, e) for e in range(1, 13)}
-
-
-def test_tmdb_ordered_show_still_matches_by_number(live):
-    setup, run, warmed = live
-    setup(_work({(1, e): None for e in range(1, 14)}, ordering=""), [{"type": "tv", "id": TMDB_ID, "season": 1}])
-
-    card = run(_card())
-
-    assert card["plex_count"] == 13
-    assert warmed == [set()]
+    # The whole-season mapping is capped at the first entry's own episode count.
+    assert set(first["_plex_slot_tiers"]) == {(1, e) for e in range(1, 13)}
+    assert first["_plex_starts"] == {1: 1}
+    assert set(second["_plex_slot_tiers"]) == {(1, e) for e in range(13, 25)}
+    assert second["_plex_starts"] == {1: 13}
 
 
 def test_prefetch_fetches_once_and_backs_off_after_failure(tmp_path, monkeypatch):

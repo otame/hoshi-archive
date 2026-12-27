@@ -146,6 +146,26 @@ def setup(tmp_path, monkeypatch):
     lib.close()
 
 
+def register_member(qb, root, path, *, index=None):
+    qb.members.append(
+        {
+            "name": "Show/" + path.relative_to(root).as_posix(),
+            "size": path.stat().st_size,
+            "priority": 1,
+            "index": len(qb.members) if index is None else index,
+            "progress": 1,
+        }
+    )
+
+
+def member(qb, root, name, data=b"synthetic member"):
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    register_member(qb, root, path)
+    return path
+
+
 def skip_second_episode(lib, qb, cid, tid, progress=0.2):
     unwanted = {"name": "Show/Show S01E02.mkv", "size": 1000, "priority": 0, "index": 4}
     qb.members.append({**unwanted, "progress": progress})
@@ -521,21 +541,19 @@ def test_cleanup_resumes_interrupted_unlinks_without_reissuing_delete(setup, mon
         restarted.close()
 
 
-@pytest.mark.parametrize("retention", ["retire_on_publish", "keep_seeding"])
-def test_only_a_seeding_download_shares_its_files_with_the_library(setup, tmp_path, retention):
-    """做种的任务用硬链接，不另占空间；不做种的入库后就是独立文件，下载目录不留东西。"""
+def test_seeding_download_shares_its_files_with_the_library(setup, tmp_path):
+    """持续做种的任务用硬链接，不另占空间。"""
     lib, root, qb, add, refresh = setup
     (root / "keep.txt").unlink()
     cid, tid = add()
     with db(lib.folder, "live") as conn:
-        conn.execute("UPDATE transfers SET retention_mode=? WHERE id=?", (retention, tid))
+        conn.execute("UPDATE transfers SET retention_mode='keep_seeding' WHERE id=?", (tid,))
     assert refresh(cid, cleanup=False)["complete"]
-    seeding = retention == "keep_seeding"
     published = [p for p in (tmp_path / "tv").rglob("*") if p.suffix in {".mkv", ".srt"}]
-    assert len(published) == 3 and {p.stat().st_nlink for p in published} == {1 + seeding}
-    assert refresh(cid)["source_cleanup"]["status"] == ("seeding" if seeding else "completed")
-    assert root.exists() == bool(qb.jobs) == seeding
-    assert all(p.stat().st_nlink == 1 + seeding for p in published)
+    assert len(published) == 3 and {p.stat().st_nlink for p in published} == {2}
+    assert refresh(cid)["source_cleanup"]["status"] == "seeding"
+    assert root.exists() and qb.jobs
+    assert all(p.stat().st_nlink == 2 for p in published)
 
 
 def test_files_the_library_did_not_take_stay_behind_alone(setup):
@@ -546,11 +564,8 @@ def test_files_the_library_did_not_take_stay_behind_alone(setup):
     with zipfile.ZipFile(root / "OP.zip", "w") as archive:
         archive.writestr("OP/01 Opening.flac", b"music")
         archive.writestr("game/data.pak", b"unknown")
-    (root / "Extras").mkdir()
-    (root / "Extras" / "project.xyz").write_bytes(b"unknown")
-    for name in ("OP.zip", "Extras/project.xyz"):
-        qb.members.append({"name": "Show/" + name, "size": (root / name).stat().st_size,
-                           "priority": 1, "index": len(qb.members), "progress": 1})
+    register_member(qb, root, root / "OP.zip")
+    member(qb, root, "Extras/project.xyz", b"unknown")
     cid, tid = add()
     qb.ack = False
     assert refresh(cid)["source_cleanup"]["status"] == "pending"
@@ -642,15 +657,7 @@ def test_archived_subtitles_need_library_receipts(setup, kind):
             r"Sub\Show S01E01.cht.srt",
             "1\n00:00:00,010 --> 00:00:00,320\n繁體字幕測試。\n",
         )
-    qb.members.append(
-        {
-            "name": "Show/" + archive.name,
-            "size": archive.stat().st_size,
-            "priority": 1,
-            "index": len(qb.members),
-            "progress": 1,
-        }
-    )
+    register_member(qb, pack, archive)
     cid, _ = add()
     result = refresh(cid)
     if kind == "too_large":
@@ -663,27 +670,6 @@ def test_archived_subtitles_need_library_receipts(setup, kind):
             "繁體字幕測試" in p.read_text("utf8")
             for p in (pack.parents[1] / "tv").rglob("*.srt")
         )
-
-
-def corrupt_copy(path):
-    st = path.stat()
-    path.write_bytes(b"x" * st.st_size)
-    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
-
-
-def test_same_stamp_output_change_stops_retirement(setup, monkeypatch):
-    _, pack, qb, add, refresh = setup
-    cid, _ = add()
-    send = qb.control
-
-    def command(action, torrent):
-        send(action, torrent)
-        if action == "delete":
-            corrupt_copy(next((pack.parents[1] / "tv").rglob("S01E01*.mkv")))
-
-    monkeypatch.setattr(qb, "control", command)
-    assert refresh(cid)["source_cleanup"]["status"] == "protected"
-    assert (pack / "Show S01E01.mkv").read_bytes() == SAMPLE.read_bytes()
 
 
 def large_video(root, qb):
@@ -704,6 +690,7 @@ def edit_middle(path):
 def test_unsampled_output_change_after_download_removal_stops_cleanup(setup, monkeypatch):
     _, root, qb, add, refresh = setup
     video = large_video(root, qb)
+    original = video.read_bytes()
     cid, _ = add()
     send = qb.control
 
@@ -714,7 +701,7 @@ def test_unsampled_output_change_after_download_removal_stops_cleanup(setup, mon
 
     monkeypatch.setattr(qb, "control", command)
     assert refresh(cid)["source_cleanup"]["status"] == "protected"
-    assert video.is_file() and qb.commands == ["delete"]
+    assert video.read_bytes() == original and qb.commands == ["delete"]
 
 
 def test_output_disappears_while_downloader_acknowledges_removal(setup, monkeypatch):

@@ -105,16 +105,25 @@ def test_unchanged_collections_are_not_parsed_again(tmp_path, monkeypatch):
 
         # 三个轮询接口都复用缓存，不能改掉下一次读到的片单。
         snapshot = deepcopy(again)
-        for path in ("/collections", "/tracking/dashboard", "/tracking/badges"):
-            get(client, path)
+        etag = get(client, "/collections").headers["etag"]
+        assert etag
+        conditional = {"If-None-Match": etag}
+        unchanged = client.get("/api/collections", headers=conditional)
+        assert unchanged.status_code == 304 and not unchanged.content
+        assert unchanged.headers["etag"] == etag and "read;dur=" in unchanged.headers["server-timing"]
+        get(client, "/tracking/dashboard")
+        get(client, "/tracking/badges")
         assert library.listed() == snapshot
         assert len(parsed) == 2
 
         # 只要这一行有任何变化（这里的写法并不更新 updated），就重新解析这一张。
         with library.store.tx() as run:
             run("UPDATE collections SET failure='磁盘已满' WHERE id=?", (first,))
-        failures = {c["id"]: c["failure"] for c in library.listed()}
+        changed = get(client, "/collections", headers=conditional)
+        assert changed.headers["etag"] != etag
+        failures = {c["id"]: c["failure"] for c in changed.json()["items"]}
         assert failures == {first: "磁盘已满", second: None}
+        assert {c["id"]: c["failure"] for c in library.listed()} == failures
         assert parsed[2:] == [first]
 
         # 首页会独立加载片单，读完后列表缓存仍应原样保留。
@@ -215,24 +224,3 @@ def test_the_library_is_read_again_only_after_a_commit(tmp_path, monkeypatch):
         old = {c["id"]: c["source_tier"] for c in before.json()["items"]}
         assert tiers[first] != old[first]
         assert reads == ["_read_listing", "_read_ledger_evidence"]
-
-
-def test_collections_list_etag_304_and_invalidation(tmp_path):
-    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
-        library = client.app.state.library
-        cid = order(library)
-        first = client.get("/api/collections")
-        assert first.status_code == 200
-        etag = first.headers.get("etag")
-        assert etag
-        not_modified = client.get("/api/collections", headers={"If-None-Match": etag})
-        assert not_modified.status_code == 304
-        assert not_modified.headers.get("etag") == etag
-        assert "read;dur=" in not_modified.headers["server-timing"]
-
-        with library.store.tx() as run:
-            run("UPDATE collections SET failure='空间不足' WHERE id=?", (cid,))
-        changed = client.get("/api/collections", headers={"If-None-Match": etag})
-        assert changed.status_code == 200
-        assert changed.headers.get("etag") != etag
-        assert changed.json()["items"][0]["failure"] == "空间不足"

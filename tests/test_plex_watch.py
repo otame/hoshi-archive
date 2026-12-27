@@ -109,7 +109,7 @@ def hook(client, event, rating_key=None, **metadata):
 
 
 @pytest.mark.integration
-def test_a_sync_keeps_what_was_watched_and_where_it_stopped(connected):
+def test_webhook_refreshes_synced_progress_from_plex_and_updates_the_wall(connected):
     client, state, library = connected
     watch = seen(library)
     assert watch[(1, 7)] == {"key": "107", "watched": True, "progress": 0, "viewed": 1_700_000_000}
@@ -118,17 +118,16 @@ def test_a_sync_keeps_what_was_watched_and_where_it_stopped(connected):
     assert plex.machine(library.folder, library.config()) == MACHINE
 
     # The wall card for this season's second half (episodes 7 to 12) knows one was watched.
-    cards = client.get("/api/discovery", params={"year": 2023, "sort": "date_asc"}).json()["items"]
-    card = next(c for c in cards if c["subject_id"] == 3304)
+    def wall_card():
+        cards = client.get("/api/discovery", params={"year": 2023, "sort": "date_asc"}).json()["items"]
+        return next(c for c in cards if c["subject_id"] == 3304)
+
+    card = wall_card()
     assert (card["plex_count"], card["plex_watched"]) == (3, 1)
     assert card["plex_open"] == (
         f"https://app.plex.tv/desktop/#!/server/{MACHINE}/details?key=%2Flibrary%2Fmetadata%2F1"
     )
 
-
-@pytest.mark.integration
-def test_a_webhook_only_prompts_a_fresh_read_from_plex(connected):
-    client, state, library = connected
     state["episodes"][1] = episode(8, viewCount=1, lastViewedAt=1_700_009_000)
     before = len(state["reads"])
     # What the notice claims is ignored; the item is read again with our own token.
@@ -142,6 +141,7 @@ def test_a_webhook_only_prompts_a_fresh_read_from_plex(connected):
     }
     last = client.get("/api/plex/webhook").json()["last"]
     assert last["event"] == "media.scrobble" and last["at"] > 0
+    assert wall_card()["plex_watched"] == 2
 
     # Stopping part-way through is reflected the same way.
     state["episodes"][2] = episode(9, viewOffset=720_000)
@@ -276,6 +276,8 @@ def test_each_episode_names_the_one_thing_it_waits_for():
     ]
     assert (state["ready"], state["total"], state["done"], state["plex"]) == (2, 5, False, "off")
     assert state["watch"] is None and state["open_url"] == ""
+    pending = readiness.describe(collection(rows, report={}))
+    assert pending["stages"] == {"organizing": len(rows)}
     # Matched but not written to the library yet, or held back by a file already there.
     unwritten = {**DONE, "subtitle_published": False}
     blocked = {**unwritten, "issues": [{"code": "TARGET_CONFLICT"}]}
@@ -392,7 +394,11 @@ def test_a_connected_plex_must_list_an_episode_before_it_counts_as_ready():
             (1, 2): {"key": "102", "watched": False, "progress": 0.4, "viewed": 60},
         }
     }
-    state = readiness.describe(collection(rows), by_id=PLEX, watch=watch, machine=MACHINE)
+    # Two libraries list the same show. The first has only season two.
+    key = ("tv", "tmdb:900001")
+    other = {"kind": "tv", "rating_key": "40", "seasons": {"2": [1, 2, 3]}}
+    copies = {key: [other, *PLEX[key]]}
+    state = readiness.describe(collection(rows), by_id=copies, watch=watch, machine=MACHINE)
     assert [e["stage"] for e in state["episodes"]] == ["ready", "ready", "plex"]
     # Waiting for Plex to scan is Plex's work, not ours: the collection is done.
     assert (state["ready"], state["settled"], state["done"], state["plex"]) == (2, 3, True, "listed")
@@ -414,22 +420,21 @@ def test_a_connected_plex_must_list_an_episode_before_it_counts_as_ready():
 
 
 def test_watch_state_tells_caught_up_from_finished():
-    plex_index = {("tv", "tmdb:900001"): [{"kind": "tv", "rating_key": "1", "seasons": {"1": [1, 2]}}]}
     both = {
         "1": {
             (1, n): {"key": str(100 + n), "watched": True, "progress": 0, "viewed": n} for n in (1, 2)
         }
     }
-    finished = readiness.describe(collection({1: DONE, 2: DONE}), by_id=plex_index, watch=both)
+    finished = readiness.describe(collection({1: DONE, 2: DONE}), by_id=PLEX, watch=both)
     assert finished["watch"]["state"] == "watched" and finished["watch"]["next"] is None
     # Two of three watched, the third not downloaded yet: caught up, and waiting on us.
     following = readiness.describe(
-        collection({1: DONE, 2: DONE, 3: {}}, lifecycle="tracking"), by_id=plex_index, watch=both
+        collection({1: DONE, 2: DONE, 3: {}}, lifecycle="tracking"), by_id=PLEX, watch=both
     )
     assert following["watch"]["state"] == "watching"
     assert following["watch"]["next"]["key"] == "S01E03"
     assert following["watch"]["next"]["stage"] == "waiting"
-    fresh = readiness.describe(collection({1: DONE, 2: DONE}), by_id=plex_index, watch={})
+    fresh = readiness.describe(collection({1: DONE, 2: DONE}), by_id=PLEX, watch={})
     assert fresh["watch"]["state"] == "unwatched" and fresh["watch"]["next"] is None
 
 
@@ -454,43 +459,20 @@ def test_collections_carry_their_readiness(tmp_path):
         assert client.get(f"/api/collections/{cid}").json()["readiness"] == listed
 
 
-def test_the_link_opens_the_library_copy_that_holds_these_episodes():
-    # The same show sits in two Plex libraries; only the second has this season's files.
-    twice = {
-        ("tv", "tmdb:900001"): [
-            {"kind": "tv", "rating_key": "40", "seasons": {"2": [1, 2, 3]}},
-            {"kind": "tv", "rating_key": "41", "seasons": {"1": [1, 2]}},
-        ]
-    }
-    state = readiness.describe(
-        collection({1: DONE, 2: DONE}), by_id=twice, watch={}, machine=MACHINE
-    )
-    assert state["ready"] == 2
-    assert state["open_url"].endswith("%2Flibrary%2Fmetadata%2F41")
-
-
 @pytest.mark.integration
-def test_links_can_point_at_the_servers_own_web_app(tmp_path):
-    # app.plex.tv only reaches a server through the account it is claimed by.
-    assert plex.open_url(MACHINE, "7") == (
-        f"https://app.plex.tv/desktop/#!/server/{MACHINE}/details?key=%2Flibrary%2Fmetadata%2F7"
-    )
-    own = plex.web_base({"plex_web_url": "http://nas.lan:32400/"})
-    assert plex.open_url(MACHINE, "7", own) == (
-        f"http://nas.lan:32400/web/index.html#!/server/{MACHINE}/details?key=%2Flibrary%2Fmetadata%2F7"
-    )
-    assert plex.open_url("", "7", own) == "" and plex.open_url(MACHINE, "x/../7", own) == ""
-    state = readiness.describe(
-        collection({1: DONE}), by_id=PLEX, watch={}, machine=MACHINE, web=own
-    )
-    assert state["open_url"].startswith("http://nas.lan:32400/web/index.html#!/server/")
-
+def test_links_use_the_saved_plex_web_app(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
         assert client.get("/api/settings").json()["plex_web_url"] == ""
         for bad in ("nas:32400", "http://user:pw@nas:32400", "http://nas:32400/?x=1"):
             assert client.put("/api/settings", json={"plex_web_url": bad}).status_code == 422
         saved = client.put("/api/settings", json={"plex_web_url": " http://nas.lan:32400 "})
         assert saved.status_code == 200 and saved.json()["plex_web_url"] == "http://nas.lan:32400"
+        own = plex.web_base(client.app.state.library.config())
+    assert plex.open_url("", "7", own) == "" and plex.open_url(MACHINE, "x/../7", own) == ""
+    state = readiness.describe(collection({1: DONE}), by_id=PLEX, watch={}, machine=MACHINE, web=own)
+    assert state["open_url"] == (
+        f"http://nas.lan:32400/web/index.html#!/server/{MACHINE}/details?key=%2Flibrary%2Fmetadata%2F1"
+    )
 
 
 @pytest.mark.integration

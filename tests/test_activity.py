@@ -1,10 +1,12 @@
 import json
 
 import pytest
+from api_shapes import documented_get
 from fastapi.testclient import TestClient
 
 from backend.activity import log_changes
 from backend.app import create_app
+from backend.schemas import responses as rs
 
 pytestmark = pytest.mark.integration
 
@@ -295,7 +297,7 @@ def test_attention_shows_remaining_issue_after_partial_recovery(tmp_path):
         report(space)
         page = api.get("/api/activity?category=attention").json()
         assert page["attention_count"] == 1 and page["items"][0]["detail"] == "磁盘空间不足"
-        history = api.get("/api/activity").json()["items"]
+        history = documented_get(api, "/api/activity", rs.ActivityPage)["items"]
         assert any("入库目标已有其他文件" in row["detail"] and not row["attention"] for row in history)
         report(conflict)
         report({**conflict, "key": "S01E02"})

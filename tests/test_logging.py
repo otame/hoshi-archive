@@ -427,17 +427,6 @@ def test_level_applies_to_app_and_uvicorn_but_not_third_party(monkeypatch):
     assert logging.getLogger().level == logging.WARNING
 
 
-def test_default_level_and_format_show_app_info():
-    stream = configured()
-    logging.getLogger("backend.tracking.poller").info("visible info")
-    logging.getLogger("backend.tracking.poller").debug("hidden debug")
-    out = stream.getvalue()
-    assert re.fullmatch(
-        r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} INFO backend\.tracking\.poller: visible info",
-        out.strip(),
-    )
-
-
 def test_error_level_quiets_warnings_everywhere(monkeypatch):
     monkeypatch.setenv(logging_setup.LEVEL_ENV, "ERROR")
     stream = configured()
@@ -477,11 +466,18 @@ def test_configure_logging_is_idempotent():
     assert ours() == handlers
 
 
-def test_uvicorn_loggers_share_the_handler():
+def test_default_logging_shares_format_and_info_level_with_uvicorn():
     stray = logging.StreamHandler(io.StringIO())
     logging.getLogger("uvicorn").addHandler(stray)
     logging.getLogger("uvicorn").propagate = False
     stream = configured()
+    logging.getLogger("backend.tracking.poller").info("visible info")
+    logging.getLogger("backend.tracking.poller").debug("hidden debug")
+    out = stream.getvalue()
+    assert re.fullmatch(
+        r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} INFO backend\.tracking\.poller: visible info",
+        out.strip(),
+    )
     uvicorn.Config(lambda: None, factory=True, access_log=False, log_config=None)
     logging.getLogger("uvicorn.error").info("Started server process [1]")
     logging.getLogger("uvicorn.access").info('%s - "%s" %d', "1.2.3.4", "GET /?token=a", 200)

@@ -627,15 +627,23 @@ def test_ambiguous_add_never_resubmits_or_sends_tracker(setup, monkeypatch):
     assert cloud_jobs.job_for(lib.folder, tid) is None
 
 
-def test_bad_hash_never_reaches_media(setup, monkeypatch):
-    lib, c, _, _ = setup
+def test_bad_hash_blocks_media_and_retry_reuses_the_completed_task(setup, monkeypatch):
+    lib, c, _, calls = setup
     tid = direct(lib, c)
-    step(lib, tid)
+    assert step(lib, tid)["phase"] == "review"
     poll(lib, c)
-    monkeypatch.setattr(openlist, "stream", lambda url, offset, size, **kw: [b"x" * size])
+    with monkeypatch.context() as corrupt:
+        corrupt.setattr(openlist, "stream", lambda url, offset, size, **kw: [b"x" * size])
+        assert step(lib, tid)["phase"] == "failed"
+    blocked = poll(lib, c)
+    assert blocked["issues"][0]["code"] == "CLOUD115"
+    assert not blocked["assets"] and not poll(lib, c)["assets"]
+    cloud_jobs.action(lib, c["id"], tid, "retry")
+    assert step(lib, tid)["phase"] == "review"
+    assert len([url for url, _ in calls if url.endswith("add_offline_download")]) == 1
+    openlist.disconnect(lib.folder)
+    poll(lib, c)
     assert step(lib, tid)["phase"] == "failed"
-    assert poll(lib, c)["issues"][0]["code"] == "CLOUD115"
-    assert not poll(lib, c)["assets"]
 
 
 @pytest.mark.parametrize("valid", [True, False])
@@ -1337,19 +1345,6 @@ def test_directory_pagination_and_missing_integrity(monkeypatch):
         )
         with pytest.raises(TransferError):
             client.manifest("/115/x", {})
-
-
-def test_retry_reuses_completed_task_and_does_not_resubmit(setup):
-    lib, c, task, calls = setup
-    tid = direct(lib, c)
-    assert step(lib, tid)["phase"] == "review"
-    cloud_jobs.update(lib.folder, tid, phase="failed")
-    cloud_jobs.action(lib, c["id"], tid, "retry")
-    assert step(lib, tid)["phase"] == "review"
-    assert len([u for u, _ in calls if u.endswith("add_offline_download")]) == 1
-    openlist.disconnect(lib.folder)
-    poll(lib, c)
-    assert step(lib, tid)["phase"] == "failed"
 
 
 def test_http_openlist_subpath_and_proxy_only_authenticate_api():

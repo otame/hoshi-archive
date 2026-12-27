@@ -5,7 +5,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from test_bd_cleanup import SAMPLE, clutter, setup  # noqa: F401
+from test_bd_cleanup import SAMPLE, clutter, member, register_member, setup  # noqa: F401
 
 from backend.media import (
     core,
@@ -18,22 +18,6 @@ from backend.media.core import MediaError, classify
 from backend.transfers import service
 
 pytestmark = pytest.mark.integration
-
-
-def member(qb, root, name, data=b"synthetic member"):
-    path = root / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-    qb.members.append(
-        {
-            "name": "Show/" + name,
-            "size": len(data),
-            "priority": 1,
-            "index": len(qb.members),
-            "progress": 1,
-        }
-    )
-    return path
 
 
 UNIDENTIFIED = ["Show S01E01.mks", "SPs/PV.vob", "Extra.bin", "Setup.exe", "SPs/disc.mdf"]
@@ -81,12 +65,17 @@ def test_extras_are_published_and_collectibles_removed_from_the_same_download(se
     scan = member(qb, root, "Scans/booklet.pdf")
     album = member(qb, root, "CDs/OST Vol.1/01.flac")
     cid, _ = add()
+    # 默认入库后清理下载。删除前就须是独立文件，事后看链接数无法区分硬链接。
+    assert refresh(cid, cleanup=False)["complete"]
+    copies = [p for p in (tmp_path / "tv").rglob("*") if p.suffix in {".mkv", ".srt"}]
+    assert len(copies) == 3 and {p.stat().st_nlink for p in copies} == {1}
     report = refresh(cid)
     assert report["source_cleanup"]["status"] == "completed", report
     published = list((tmp_path / "tv").rglob("Other/*" + path.suffix))
     assert len(published) == 1 and published[0].read_bytes() == b"synthetic member"
     assert not path.exists() and not scan.exists() and not album.exists()
-    assert not root.exists() and root.parent.is_dir()
+    assert not qb.jobs and not root.exists() and root.parent.is_dir()
+    assert all(p.stat().st_nlink == 1 for p in copies)
 
 
 def test_an_archive_with_uncollected_fonts_still_keeps_the_download(setup):  # noqa: F811
@@ -96,15 +85,7 @@ def test_an_archive_with_uncollected_fonts_still_keeps_the_download(setup):  # n
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("game/data.pak", b"unknown")
         archive.writestr("Title.ttf", b"")  # 空字体收集不了。
-    qb.members.append(
-        {
-            "name": "Show/Bonus.zip",
-            "size": path.stat().st_size,
-            "priority": 1,
-            "index": 9,
-            "progress": 1,
-        }
-    )
+    register_member(qb, root, path, index=9)
     cid, _ = add()
     cleanup = refresh(cid)["source_cleanup"]
     assert cleanup["status"] == "protected" and "字体尚未全部收集" in cleanup["message"]
@@ -125,15 +106,7 @@ def test_fonts_are_collected_once_before_the_source_is_removed(setup):  # noqa: 
         archive.writestr("a/方正准圆.ttf", b"font one")
         archive.writestr("a/华康.otf", b"font three")
         archive.writestr("说明.txt", b"about")
-    qb.members.append(
-        {
-            "name": "Show/[Fonts].zip",
-            "size": pack.stat().st_size,
-            "priority": 1,
-            "index": 20,
-            "progress": 1,
-        }
-    )
+    register_member(qb, root, pack, index=20)
     cid, _ = add()
     report = refresh(cid)
     assert report["source_cleanup"]["status"] == "completed", report

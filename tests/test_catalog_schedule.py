@@ -4,12 +4,14 @@ import time
 from datetime import date
 
 import pytest
+from api_shapes import documented_get
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.catalog import discovery
 from backend.catalog.common import CatalogError, db_at
 from backend.catalog.scheduler import DAY
+from backend.schemas import responses as rs
 
 pytestmark = pytest.mark.integration
 
@@ -29,7 +31,7 @@ def test_manual_sync_writes_snapshots_and_joined_requests(tmp_path, monkeypatch)
     monkeypatch.setattr(discovery, "year_page", fetch)
     app = create_app(tmp_path, "demo", start_worker=False)
     with TestClient(app) as client:
-        assert client.get("/api/catalog-refresh").json()["interval_days"] == 7
+        assert documented_get(client, "/api/catalog-refresh", rs.CatalogRefreshStatus)["interval_days"] == 7
         assert client.put("/api/catalog-refresh", json={"days": 0}).status_code == 422
         assert (
             client.put("/api/catalog-refresh", json={"days": 2}).json()["interval_days"]

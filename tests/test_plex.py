@@ -4,12 +4,14 @@ from contextlib import contextmanager
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from api_shapes import documented_get
 from fastapi.testclient import TestClient
 
 from backend import plex
 from backend.app import create_app
 from backend.catalog.common import db_at
 from backend.catalog.plex_matches import annotate
+from backend.schemas import responses as rs
 from tests.http_fixtures import serve_http
 from tests.plex_fixtures import PlexHandler, settled
 
@@ -185,7 +187,7 @@ def test_server_index_matches_series_ids_season_ranges_movies_and_filters_before
         assert client.post(
             "/api/settings/test", json={"service": "plex", "draft": patch}
         ).json()["ok"]
-        assert client.get("/api/plex/status").json()["state"] == "unconfigured"
+        assert documented_get(client, "/api/plex/status", rs.PlexStatus)["state"] == "unconfigured"
         saved = client.put("/api/settings", json=patch)
         assert (
             saved.json()["configured"]["plex_token"] and state["auth"] not in saved.text
