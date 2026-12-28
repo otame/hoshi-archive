@@ -1419,6 +1419,26 @@ def _rearrange(library, root, moves):
     )
 
 
+def test_inventory_undo_refuses_an_occupied_original_path(tmp_path):
+    app, _, _ = _app(tmp_path)
+    library = app.state.library
+    root = Path(library.config()["tv_root"])
+    one, two = root / "Video1.mkv", root / "Video2.mkv"
+    one.write_bytes(b"one")
+    two.write_bytes(b"two")
+    batch = _rearrange(library, root, [(one, root / "Video3.mkv"), (two, root / "Video4.mkv")])
+    one.write_bytes(b"foreign")
+    before = _tree(root)
+    with pytest.raises(MediaError) as exc:
+        inventory_reorg.undo_batch(library, batch["batch_id"])
+    assert exc.value.code == "UNDO_CONFLICT"
+    # 整组都不动：没被占用的 Video2.mkv 也不能先还原。
+    assert _tree(root) == before and one.read_bytes() == b"foreign" and not two.exists()
+    one.unlink()
+    assert inventory_reorg.undo_batch(library, batch["batch_id"])["restored"] == 2
+    assert one.read_bytes() == b"one" and two.read_bytes() == b"two"
+
+
 def test_inventory_undo_refuses_occupied_case_variant(tmp_path):
     app, _, _ = _app(tmp_path)
     library = app.state.library
@@ -1427,7 +1447,17 @@ def test_inventory_undo_refuses_occupied_case_variant(tmp_path):
     one.write_bytes(b"one")
     two.write_bytes(b"two")
     dest = root / "VIDEO1.mkv"
-    batch = _rearrange(library, root, [(one, root / "Video3.mkv"), (two, dest)])
+    moves = [(one, root / "Video3.mkv"), (two, dest)]
+    if dest.exists():
+        # 不分大小写的磁盘（macOS 默认）上这两个名字是同一个文件，改名在动手前就要拒绝。
+        before = _tree(root)
+        with pytest.raises(MediaError) as exc:
+            _rearrange(library, root, moves)
+        assert exc.value.code == "REORG_CONFLICT"
+        assert _tree(root) == before
+        assert one.read_bytes() == b"one" and two.read_bytes() == b"two"
+        return
+    batch = _rearrange(library, root, moves)
     one.write_bytes(b"foreign")
     before = _tree(root)
     with pytest.raises(MediaError) as exc:
