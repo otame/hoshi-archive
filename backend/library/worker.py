@@ -323,6 +323,7 @@ class Worker:
             action="organize",
             title=title,
             pending_files=total_targets,
+            archive_review=c.get("lifecycle") == "archived",
             timeout=None,
         ):
             lease.check()

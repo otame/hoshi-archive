@@ -232,14 +232,53 @@ def test_archive_changes_wake_media_without_editing_the_report(lib, archived, ch
         assert lib.collection(cid)["report"]["issues"][0]["code"] == "LIBRARY_UNMOUNTED"
 
 
-def test_deep_inspection_waits_behind_an_explicit_media_request(lib, archived):
+def test_unchanged_archive_stays_asleep_past_old_weekly_deadline(lib, archived):
+    from backend.storage import dump, json_dict
+
     cid, _ = archived
-    lib.clock.advance(7 * 86400)
+    first = _row(lib, cid)
+    # 升级前的快照即使已经过期，也能继续用原文件指纹。
+    with lib.store.tx() as run:
+        snapshot = json_dict(run("SELECT inspect_snapshot FROM collections WHERE id=?", (cid,)).first()[0])
+        snapshot["deep"] = lib.now()
+        run("UPDATE collections SET inspect_snapshot=? WHERE id=?", (dump(snapshot), cid))
+    lib.clock.advance(30 * 86400)
+    lib.inspection._step()
+    assert _row(lib, cid) == first
+    assert not lib._work_once()
+    lib.clock.advance(SETTLED_REFRESH)
+    lib.inspection._step()
+    assert not lib._work_once()
+
+
+def test_display_and_update_settings_leave_stable_archives_asleep(lib, archived):
+    cid, _ = archived
+    first = _row(lib, cid)
+    lib.configure({"poster_language": "ja", "update_channel": "prerelease"})
+    assert _row(lib, cid) == first
+    assert not lib._work_once()
+    lib.configure({"plex_scan": not lib.config()["plex_scan"]})
+    assert _row(lib, cid)["next_run"] == 0
+
+
+def test_changed_archive_waits_behind_an_explicit_media_request(lib, archived):
+    from backend.library.diagnostics import queues
+
+    cid, video = archived
+    video.with_suffix(".cht.ass").write_text(ASS, encoding="utf8")
+    lib.clock.advance(SETTLED_REFRESH)
+    pending = queues(lib)
+    assert pending["archive_inspection"]["due"] == 1
+    assert pending["worker"]["due"] == 0
     lib.inspection._step()
     assert _row(lib, cid)["next_run"] == lib.now()
     other = lib.create({**WORK, "title": "Other", "year": 2026}, "aired", [], {})["id"]
     assert lib._work_once()
     assert lib.collection(other)["report"]
+    pending = queues(lib)
+    assert pending["archive_review"]["due"] == 1
+    assert pending["archive_inspection"]["due"] == 0
+    assert pending["worker"]["due"] == pending["waiting"]["publication"] == 0
     assert _row(lib, cid)["next_run"] == lib.now()
     assert lib._work_once()
     assert _row(lib, cid)["next_run"] == UNTIL_WOKEN
@@ -627,7 +666,7 @@ def test_new_mapping_survives_an_inflight_manifest_commit(setup, monkeypatch):  
 def _due_archives(lib):
     from backend.storage import dump
 
-    # 旧片已在库中，所有巡检同时到达完整复核时间。
+    # 旧片已在库中，同时到期且缺少有效文件指纹，需要重新核验。
     for number in range(56):
         work = {**WORK, "source_id": str(100 + number), "title": f"Old {number}", "year": 2020}
         c = lib.create(work, "aired", _targets("S01E01"), {}, lifecycle="archived")
@@ -642,7 +681,7 @@ def _due_archives(lib):
         updated = run(
             """UPDATE collections SET next_run=?,inspect_at=?,inspect_snapshot=?
                WHERE lifecycle='archived'""",
-            (UNTIL_WOKEN, lib.now(), dump({"deep": lib.now()})),
+            (UNTIL_WOKEN, lib.now(), dump({})),
         )
         assert updated.rowcount == 56
 

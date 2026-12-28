@@ -5715,6 +5715,17 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** MediaQueue */
+        MediaQueue: {
+            /** Inspection */
+            inspection: number;
+            /** Publication */
+            publication: number;
+            /** Review */
+            review: number;
+        } & {
+            [key: string]: unknown;
+        };
         /** MediaReviewOverview */
         MediaReviewOverview: {
             /** Occupied */
@@ -10786,6 +10797,8 @@ export interface components {
             job?: components["schemas"]["UpdateJob"] | null;
             /** @description 最近一次换版本的结果 */
             last?: components["schemas"]["UpdateResult"] | null;
+            /** @description 已到期且尚未领取的片单数，查询失败时为空 */
+            media_queue?: components["schemas"]["MediaQueue"] | null;
             /** Supported */
             supported: boolean;
             /** Unsupported Reason */

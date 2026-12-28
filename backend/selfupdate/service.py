@@ -52,6 +52,7 @@ _INSTALL_METHODS = {"docker", "spk"}
 # queues() 里算「正在处理」的积压。其余各项（在线字幕、完结检查等）重启后照常继续，不必等。
 _QUEUES = {
     "worker": "入库整理",
+    "archive_review": "归档复查",
     "media_staging": "写入媒体库",
     "cloud_worker": "云下载",
     "download_commands": "下载指令",
@@ -314,8 +315,10 @@ class Updater:
         """正在处理或排队的任务，给用户看的名称和数量。"""
         from ..library.diagnostics import queues
 
+        return self._busy(queues(self.library))
+
+    def _busy(self, snapshot):
         found = {}
-        snapshot = queues(self.library)
         if "error_code" in snapshot:
             found["database"] = {"key": "database", "label": "数据库正忙，任务队列暂时读不出来", "count": 0}
         for key, label in _QUEUES.items():
@@ -330,14 +333,28 @@ class Updater:
     def _working(self, over=1.0):
         """手头这一轮已经超过 over 秒的线程。平时每轮只是看一眼队列，几毫秒就结束。"""
         services = self.services()
-        return [
-            {"key": key, "label": label, "count": 1}
-            for key, label in _WORKERS.items()
-            if key in services and (services[key].busy_seconds() or 0) > over
-        ]
+        tasks = []
+        for key, label in _WORKERS.items():
+            if key not in services or (services[key].busy_seconds() or 0) <= over:
+                continue
+            if key == "worker" and (self.library.work_status()["holder"] or {}).get("archive_review"):
+                key = "archive_review"
+                label = _QUEUES[key]
+            tasks.append({"key": key, "label": label, "count": 1})
+        return tasks
 
     def status(self):
+        from ..library.diagnostics import queues
+
         self._check_if_due()
+        snapshot = queues(self.library)
+        media_queue = None
+        if "error_code" not in snapshot:
+            media_queue = {
+                "publication": snapshot["worker"]["due"],
+                "review": snapshot["archive_review"]["due"],
+                "inspection": snapshot["archive_inspection"]["due"],
+            }
         reason, cache, state = self.unsupported(), self._cache(), self.layout.state()
         config = self.library.config()
         with self.lock:
@@ -352,7 +369,8 @@ class Updater:
             "available": None if self.mode != "live" else self._available(cache, config["update_channel"]),
             "checked_at": cache.get("checked_at"),
             "check_error": cache.get("error", ""),
-            "busy": self.busy() if not reason else [],
+            "busy": self._busy(snapshot) if not reason else [],
+            "media_queue": media_queue,
             "job": job,
             "last": state.get("last"),
             "confirming": "trial" in state or (self.paused and not job),

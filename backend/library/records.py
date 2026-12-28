@@ -19,6 +19,8 @@ from ..storage import (
 )
 
 _SETTINGS = "SELECT value FROM settings WHERE id=1"
+# 默认让新设置触发复核，只跳过确定不影响媒体和下载清单的选项。
+_NON_MEDIA_SETTINGS = {"poster_language", "title_logo", "update_channel", "update_mirror", "plex_web_url"}
 
 
 def progress(total):
@@ -89,6 +91,9 @@ class Records:
         while True:
             current = self._merged_config(json.loads(saved) if saved else {})
             result = validated(current, patch)
+            refresh_media = any(
+                result[k] != current[k] for k in result.keys() - _NON_MEDIA_SETTINGS
+            )
             with self.store.tx() as run:
                 latest = run(_SETTINGS).scalar()
                 if latest != saved:
@@ -104,14 +109,16 @@ class Records:
                     "INSERT OR REPLACE INTO settings VALUES (1,?)",
                     (dump({k: result[k] for k in result if k not in READ_ONLY}),),
                 )
-                run("UPDATE collections SET media_revision=media_revision+1,next_run=0 WHERE cancelled=0")
+                if refresh_media:
+                    run("UPDATE collections SET media_revision=media_revision+1,next_run=0 WHERE cancelled=0")
                 self.log(run, None, "settings", "已保存片库配置")
                 break
         self.downloads.login.clear()  # 用户可能刚换好了下载器的 API Key。
         self.season_checked = 0.0  # 刚打开季度完结处理时马上看一次。
         self.season_end.wake_event.set()
-        self.changed.set()
-        self.invalidate_reviews()
+        if refresh_media:
+            self.changed.set()
+            self.invalidate_reviews()
         return result
 
     def collection(self, cid):

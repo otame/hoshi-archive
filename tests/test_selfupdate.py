@@ -576,6 +576,26 @@ def finished(release):
 
 
 @pytest.mark.integration
+def test_update_distinguishes_archive_work_without_blocking_on_read_only_inspections(release):
+    from backend.library import UNTIL_WOKEN
+
+    lib = release.updater.library
+    work = {"provider": "tmdb", "kind": "tv", "source_id": "101", "title": "Old"}
+    old = lib.create(work, "aired", [], {}, lifecycle="archived")
+    with lib.store.tx() as run:
+        run("UPDATE collections SET inspect_at=?,next_run=? WHERE id=?", (lib.now(), UNTIL_WOKEN, old["id"]))
+    status = release.client.get("/api/updates").json()
+    assert status["media_queue"] == {"publication": 0, "review": 0, "inspection": 1}
+    assert status["busy"] == []
+
+    lib.wake(old["id"])
+    lib.create({**work, "source_id": "102", "title": "New"}, "aired", [], {})
+    status = release.client.get("/api/updates").json()
+    assert status["media_queue"] == {"publication": 1, "review": 1, "inspection": 0}
+    assert {task["label"]: task["count"] for task in status["busy"]} == {"入库整理": 1, "归档复查": 1}
+
+
+@pytest.mark.integration
 def test_release_requires_a_launcher_that_can_resume_rollback(release, monkeypatch):
     monkeypatch.setenv("HOSHI_LAUNCHER", "1")
     available = release.client.post("/api/updates/check").json()["available"]

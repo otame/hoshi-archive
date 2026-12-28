@@ -172,7 +172,10 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         return self.clock.utcnow()
 
     @contextmanager
-    def working(self, *, cid=None, action="organize", title="", pending_files=0, timeout=_DEFAULT_TIMEOUT):
+    def working(
+        self, *, cid=None, action="organize", title="", pending_files=0, timeout=_DEFAULT_TIMEOUT,
+        archive_review=False,
+    ):
         wait = BUSY_TIMEOUT if timeout is _DEFAULT_TIMEOUT else timeout
         acquired = self.work.acquire() if wait is None else self.work.acquire(timeout=wait)
         if not acquired:
@@ -183,6 +186,7 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
             prev = self._work_holder
             self._work_holder = {
                 "cid": cid,
+                "archive_review": archive_review,
                 "title": str(title or ""),
                 "action": str(action or "organize"),
                 "started_at": now_iso,

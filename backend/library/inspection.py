@@ -9,8 +9,6 @@ from ..media.publish import source_roots
 from ..storage import dump, fingerprint, json_dict
 from .worker import SETTLED_REFRESH, UNTIL_WOKEN
 
-DEEP_REFRESH = 7 * 86400
-
 
 def _settled(library, c, report):
     from ..transfers.cloud_jobs import FINISHED
@@ -113,7 +111,7 @@ class Inspection(BackgroundService):
                 )
             return
         now = self.library.now()
-        snapshot = dump({"inventory": inventory, "deep": now + DEEP_REFRESH})
+        snapshot = dump({"inventory": inventory})
         with lease.write() as run:
             run(
                 """UPDATE collections SET inspect_at=?,inspect_snapshot=?,next_run=?
@@ -136,10 +134,8 @@ class Inspection(BackgroundService):
         c = lib.from_row(row)
         snapshot = json_dict(row["inspect_snapshot"])
         try:
-            changed = (
-                snapshot.get("deep", 0) <= now
-                or _inventory(lib, c, c["report"]) != snapshot.get("inventory")
-            )
+            # 旧快照中的 deep 截止时间不再触发重扫。没有可信基线时仍须完整核验。
+            changed = _inventory(lib, c, c["report"]) != snapshot.get("inventory")
         except (MediaError, OSError):
             changed = True
         # 文件系统检查在事务外。并发入库、暂停、修改或下载通知均优先。
