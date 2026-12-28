@@ -167,6 +167,7 @@ export const FIELDS: Record<string, FieldInfo> = {
   subtitle_pack_autofill: at("download", "autofill", "自动补全整季字幕包"),
 
   download_root: at("library", "roots", "下载目录"),
+  extra_tv_roots: at("library", "roots", "附加剧集库"),
   tv_root: at("library", "roots", "剧集库目录"),
   tracking_root: at("library", "roots", "追番目录"),
   movie_root: at("library", "roots", "电影库目录"),
@@ -222,6 +223,7 @@ export const PLEX_RESYNC_KEYS = [
   "plex_tracking_root",
   "download_root",
   "tv_root",
+  "extra_tv_roots",
   "movie_root",
   "tracking_root",
 ];

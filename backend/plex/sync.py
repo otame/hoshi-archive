@@ -54,6 +54,7 @@ def _config_hash(config) -> str:
             "plex_tracking_root",
         )
     ]
+    fields.extend(canonical_path(path) for path in config.get("extra_tv_roots", []))
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()[:16]
 
 

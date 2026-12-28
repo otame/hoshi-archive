@@ -11,7 +11,7 @@
 - 这几集在片库里已经有文件（包括另一个媒体库里的同一集），或者同一个目录下已经有这一季的片单；
 - 文件不在本应用的媒体库目录里，或者本机看不到 Plex 报告的文件；
 - 一个文件包含多集、特别篇（S00）、没有 TMDB / TVDB 编号的条目；
-- 文件还在旧版的「Season 01」目录里——入库前的命名整理会把登记过的文件搬进「S01」。
+- 主库文件还在旧版的「Season 01」目录里——入库前的命名整理会把登记过的文件搬进「S01」。
 
 分割放送的作品，TMDB 常常只有一季、集号一路往下数，媒体库里却把后半段放成「第 2 季」
 （``S02E13``，或者重新从 ``S02E01`` 数起）。这时和认发行包一样（``release_seasons``），
@@ -99,6 +99,7 @@ def _roots(config):
         found.append((tracking, "tv", "tracking"))
     if tv:
         found.append((tv, "tv", "archive"))
+    found.extend((root, "tv", "archive") for root in config.get("extra_tv_roots", []))
     if movie:
         found.append((movie, "movie", "archive"))
     return sorted(found, key=lambda r: len(str(Path(r[0]).resolve())), reverse=True)
@@ -397,14 +398,14 @@ def _assess(unit, config, roots, existing, mounts=()):
     if len(set(paths.values())) != len(paths):
         result["reason"] = "有的文件一个包含多集，暂不支持认领"
         return result
-    if unit["kind"] == "tv" and any(
+    root, collection_kind = homes.pop()
+    if unit["kind"] == "tv" and root not in config.get("extra_tv_roots", []) and any(
         _LEGACY_SEASON.fullmatch(part)
         for path in paths.values()
         for part in path.parts[-3:-1]
     ):
         result["reason"] = "文件在旧版的「Season 01」目录里，认领后会被命名整理改名"
         return result
-    root, collection_kind = homes.pop()
     # 对到另一段集号上认领的季，片单里的集号和 Plex 的不一样，要看文件本身是不是已经登记过。
     held = {name for other in existing.get(ref, ()) for name in other["files"]}
     if _taken(existing, ref, root).intersection(slots) or held.intersection(
@@ -736,7 +737,7 @@ def fill(library, collection, keys):
             problem("同一集在 Plex 里有多个版本，先在 Plex 里留下一个", key)
         elif local:
             [(path, tier)] = local.values()
-            if kind == "tv" and any(
+            if kind == "tv" and not collection.get("decisions", {}).get("keep_layout") and any(
                 _LEGACY_SEASON.fullmatch(part) for part in path.parts[-3:-1]
             ):
                 problem("文件在旧版的「Season 01」目录里，登记后会被命名整理改名", key)
@@ -862,6 +863,7 @@ class PlexImporter:
         return (
             str(config.get("plex_url") or ""),
             str(config.get("tv_root") or ""),
+            tuple(config.get("extra_tv_roots", [])),
             str(config.get("tracking_root") or ""),
             str(config.get("movie_root") or ""),
             str(config.get("plex_tracking_root") or ""),
@@ -1558,6 +1560,7 @@ class PlexImporter:
                 lifecycle="collecting",
                 target_mode="frozen",
                 root=root,
+                preserve_tv_layout=root in config.get("extra_tv_roots", []),
             )
             cid = collection["id"]
             try:
@@ -1565,6 +1568,7 @@ class PlexImporter:
             except Exception:
                 # 文件没登记上，空片单不留在片库里。
                 with library.store.tx() as run:
+                    run("DELETE FROM upgrade_watches WHERE collection_id=?", (cid,))
                     run("DELETE FROM audit WHERE collection_id=?", (cid,))
                     run("DELETE FROM collections WHERE id=?", (cid,))
                 raise

@@ -942,7 +942,7 @@ export default function PlexImport({
           {data.upgrade_enabled && (
             <>
               <Notice tone="warn">
-                自动洗版已开启：认领后几分钟内就会按你的规则搜索更好的版本，找到就下载并替换现有文件。
+                自动洗版已开启。附加剧集库认领后默认不洗版，其他库会按规则搜索新版本并替换现有文件。
                 改过名的文件认不出压制组，开着「BD 换成指定压制组」时会被当成别的组重新下载。
               </Notice>
               <label className="plex-import-hold">

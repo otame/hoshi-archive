@@ -7,6 +7,7 @@ from fastapi import HTTPException
 
 from ..activity import repeated_error
 from ..db import change_stamp, library_path
+from ..schemas.errors import SettingsError
 from ..settings import READ_ONLY, RETIRED, library_root_for, validated
 from ..storage import (
     compute_collection_identity,
@@ -86,12 +87,19 @@ class Records:
         row = self.store.one(_SETTINGS)
         saved = row["value"] if row else None
         while True:
-            result = validated(self._merged_config(json.loads(saved) if saved else {}), patch)
+            current = self._merged_config(json.loads(saved) if saved else {})
+            result = validated(current, patch)
             with self.store.tx() as run:
                 latest = run(_SETTINGS).scalar()
                 if latest != saved:
                     saved = latest
                     continue
+                for root in set(current["extra_tv_roots"]) - set(result["extra_tv_roots"]):
+                    if run(
+                        "SELECT 1 FROM collections WHERE library_root=? AND state<>'deleted' LIMIT 1",
+                        (root,),
+                    ).first():
+                        raise SettingsError(f"{root} 仍有片单在使用，不能移除", "extra_tv_roots")
                 run(
                     "INSERT OR REPLACE INTO settings VALUES (1,?)",
                     (dump({k: result[k] for k in result if k not in READ_ONLY}),),
@@ -226,6 +234,7 @@ class Records:
         target_mode="frozen",
         reuse_owner=False,
         root=None,
+        preserve_tv_layout=False,
     ):
         if root is None:
             root = library_root_for(self.config(), work["kind"], tracking=kind == "tracking")
@@ -278,6 +287,13 @@ class Records:
                     "SELECT id FROM collections WHERE identity=?", (identity,)
                 ).scalar_one()
             else:
+                # 与片单一起提交，避免扫描器在认领过程中抢先洗版。
+                if preserve_tv_layout:
+                    run("UPDATE collections SET decisions=? WHERE id=?", (dump({"keep_layout": True}), cid))
+                    run(
+                        "INSERT INTO upgrade_watches(collection_id,disabled,updated) VALUES(?,1,?)",
+                        (cid, stamp),
+                    )
                 self.log(run, cid, "created", "已保存目标和集序", now=stamp)
         self.changed.set()
         return self.collection(cid)

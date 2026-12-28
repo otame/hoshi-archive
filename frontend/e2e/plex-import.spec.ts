@@ -153,3 +153,16 @@ test("把 Plex 里已有的一季认领进片库，文件保持原样", async ({
     rmSync(show, { recursive: true, force: true });
   }
 });
+
+test("附加剧集库保存后仍保留主库目录", async ({ page, request }) => {
+  const initial = await (await request.get("/api/settings")).json();
+  const extra = path.join(path.dirname(initial.tv_root), "TV-Extra");
+  await page.goto("/#/settings?section=library&panel=roots");
+  const field = page.getByLabel("附加剧集库", { exact: true });
+  await field.fill(extra);
+  await page.getByRole("button", { name: "保存设置" }).click();
+  await expect.poll(async () => (await (await request.get("/api/settings")).json()).extra_tv_roots).toEqual([extra]);
+  await page.reload();
+  await expect(field).toHaveValue(extra);
+  await expect(page.getByLabel("剧集库目录", { exact: true })).toHaveValue(initial.tv_root);
+});

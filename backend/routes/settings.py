@@ -43,6 +43,7 @@ def configure(request: Request, payload: rq.SettingsPatch):
         "plex_token",
         "download_root",
         "tv_root",
+        "extra_tv_roots",
         "movie_root",
         "tracking_root",
         "plex_tracking_root",

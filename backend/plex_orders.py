@@ -59,6 +59,7 @@ def wanted(root, config):
             continue
         roots = [Path(row["library_root"])] if row["library_root"] else []
         roots += [Path(config[k]) for k in ("tv_root", "tracking_root") if config.get(k)]
+        roots.extend(Path(p) for p in config.get("extra_tv_roots", []))
         roots.sort(key=lambda r: len(r.parts), reverse=True)
         folders = set()
         for item in report.get("rows") or ():
