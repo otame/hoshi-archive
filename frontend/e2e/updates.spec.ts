@@ -66,7 +66,11 @@ async function mockUpdates(page: Page, initial: Status) {
 test("有新版本时在导航提示，忙碌时先问，更新分阶段推进，重启后刷新到新版本", async ({ page }) => {
   const server = await mockUpdates(page, {
     ...IDLE,
-    busy: [{ key: "worker", label: "入库整理", count: 2 }],
+    media_queue: { publication: 2, review: 415, inspection: 8 },
+    busy: [
+      { key: "worker", label: "入库整理", count: 2 },
+      { key: "archive_review", label: "归档复查", count: 415 },
+    ],
   });
   await page.goto("/#/wall");
   const settings = page.getByRole("navigation", { name: "主导航" }).getByRole("link", { name: "设置" });
@@ -78,6 +82,10 @@ test("有新版本时在导航提示，忙碌时先问，更新分阶段推进�
   await expect(settings).not.toHaveAttribute("aria-description", /.+/);
 
   const release = page.getByRole("region", { name: "新版本 9.1.0" });
+  const queue = page.getByRole("group", { name: "片单队列" });
+  await expect(queue).toContainText("待入库 2");
+  await expect(queue).toContainText("归档复查 415");
+  await expect(queue).toContainText("只读巡检 8");
   await expect(release).toContainText("需下载 3 MiB");
   await expect(release.getByRole("heading", { name: "新功能" })).toBeVisible();
   await expect(release.getByRole("link", { name: "说明" })).toHaveAttribute("href", "https://example.com/notes");
@@ -89,6 +97,7 @@ test("有新版本时在导航提示，忙碌时先问，更新分阶段推进�
   await release.getByRole("button", { name: "立即更新" }).click();
   const choice = release.getByRole("group", { name: "有任务正在处理" });
   await expect(choice).toContainText("入库整理 2 项");
+  await expect(choice).toContainText("归档复查 415 项");
   await expect(choice.getByRole("button", { name: "等 15 秒，超时取消更新" })).toBeVisible();
   await choice.getByRole("button", { name: "等手头的做完再更新" }).click();
   expect(server.installs).toEqual([

@@ -239,6 +239,15 @@ function VersionCard({ form, status }: { form: Form; status: UpdateStatus }) {
             )}
           </Info>
         )}
+        {status.media_queue && (
+          <Info label="等待处理">
+            <div role="group" aria-label="片单队列">
+              待入库 {status.media_queue.publication} · 归档复查 {status.media_queue.review} · 只读巡检{" "}
+              {status.media_queue.inspection}
+            </div>
+            <small className="muted">按片单计数。已归档的片单会定期核对文件，未变化时跳过重新整理。</small>
+          </Info>
+        )}
         {status.last && <LastResult last={status.last} />}
       </div>
       {!status.supported && !available && (

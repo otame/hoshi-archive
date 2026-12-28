@@ -104,7 +104,9 @@ def _snapshot(conn, library):
     mode = library.default["mode"]
     result = {
         "worker": _due(conn, now, """SELECT next_run AS due FROM collections
-            WHERE cancelled=0 AND state='active' AND lease_until<=:now"""),
+            WHERE cancelled=0 AND state='active' AND lease_until<=:now AND lifecycle<>'archived'"""),
+        "archive_review": _due(conn, now, """SELECT next_run AS due FROM collections
+            WHERE cancelled=0 AND state='active' AND lease_until<=:now AND lifecycle='archived'"""),
         "archive_inspection": _due(conn, now, """SELECT inspect_at AS due FROM collections
             WHERE cancelled=0 AND state='active' AND lease_until<=:now
               AND lifecycle='archived' AND next_run=:until"""),

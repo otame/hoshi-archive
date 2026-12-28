@@ -99,6 +99,12 @@ class UpdateResult(Shape):
     restore_error: str | None = Field(None, description="没能自动还原数据的原因")
 
 
+class MediaQueue(Shape):
+    publication: int
+    review: int
+    inspection: int
+
+
 class UpdateStatus(Shape):
     supported: bool
     unsupported_reason: str
@@ -110,6 +116,7 @@ class UpdateStatus(Shape):
     checked_at: float | None = None
     check_error: str
     busy: list[UpdateTask]
+    media_queue: MediaQueue | None = Field(None, description="已到期且尚未领取的片单数，查询失败时为空")
     job: UpdateJob | None = Field(None, description="本次进程里最近一次更新的进度")
     last: UpdateResult | None = Field(None, description="最近一次换版本的结果")
     confirming: bool = Field(description="刚换上新版本，引导器正在确认它能正常运行")
