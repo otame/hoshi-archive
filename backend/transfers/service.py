@@ -886,7 +886,6 @@ def _published_files_missing(root, config, collection, transfer_id=None):
         ensure_root(
             root,
             lib_root,
-            demo=config.get("mode") == "demo",
             register=False,
         )
     except MediaError:

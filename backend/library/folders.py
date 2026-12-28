@@ -36,7 +36,6 @@ class Folders:
                 c,
                 new_root,
                 siblings=self._shares_folder(c),
-                demo=config["mode"] == "demo",
             )
             self._repoint(cid, result["new_root"])
             relocation.clear(self.folder, cid)
@@ -49,7 +48,7 @@ class Folders:
         if relocation.pending(self.folder, c["id"]) is None:
             return False
         config = self.config()
-        result = relocation.resume(self.folder, config, c, demo=config["mode"] == "demo")
+        result = relocation.resume(self.folder, config, c)
         self._repoint(c["id"], result["new_root"])
         relocation.clear(self.folder, c["id"])
         return True
@@ -65,7 +64,7 @@ class Folders:
             return
         try:
             left = relocation.refolder(
-                self.folder, config, c, home, demo=config["mode"] == "demo"
+                self.folder, config, c, home
             )
         except MediaError as exc:
             # The film plays where it is; a half finished move is resumed on the next pass.
@@ -86,7 +85,6 @@ class Folders:
             self.folder,
             config,
             {**c, "plex_files": self._plex_files(c)},
-            demo=config["mode"] == "demo",
         )
         if home is not None:
             self.record_activity("relocated", f"文件已被移到「{home.name}」，片单跟着更新", c["id"])
@@ -101,7 +99,7 @@ class Folders:
             return
         try:
             film = relocation.rename_film(
-                self.folder, config, c, *found, demo=config["mode"] == "demo"
+                self.folder, config, c, *found
             )
         except MediaError as exc:
             log.warning("未能给电影换上新文件名：%s", exc.message)

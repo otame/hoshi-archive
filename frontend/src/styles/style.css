@@ -700,7 +700,6 @@ progress::-webkit-progress-value {
 .meter-track > i {
   flex: 1;
   min-width: 1px;
-  transition: transform 0.16s, filter 0.16s;
 }
 .meter-track .bar {
   overflow: hidden;
@@ -1035,6 +1034,7 @@ th {
 :is(.activity-filters, .settings-tabs) button:hover:not(:disabled) {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 10px;
   width: 100%;
   min-height: 40px;

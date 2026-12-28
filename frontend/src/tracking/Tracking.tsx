@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Cover, Empty, Frame, Notice, Pill, Tone } from "../components/ui";
+import { Empty, Frame, Notice, Pill, Tone } from "../components/ui";
 import { api } from "../api/client";
 import { useAction, useLoad } from "../api/load";
 import { go } from "../lib/navigation";
@@ -144,7 +144,6 @@ export default function Tracking() {
   const schedule = data?.schedule || [];
   const unscheduled = data?.unscheduled || [];
   const arrivals = data?.recent_arrivals || [];
-  const decisions = data?.decisions_needed || [];
 
   const visibleDays =
     selectedDay === "all"
@@ -153,7 +152,7 @@ export default function Tracking() {
   const totalActive =
     schedule.reduce((sum, d) => sum + (d.items?.length || 0), 0) +
     unscheduled.length;
-  const idle = data && !totalActive && !arrivals.length && !decisions.length;
+  const idle = data && !totalActive && !arrivals.length;
 
   return (
     <div className="tracking-page">
@@ -204,39 +203,6 @@ export default function Tracking() {
             </button>
           )}
         </Empty>
-      )}
-
-      {decisions.length > 0 && (
-        <section className="progress-section" aria-label="等你处理">
-          <div className="sectionline">
-            <div>
-              <h2>等你处理</h2>
-              <p className="muted">这些订阅需要检查追更规则。</p>
-            </div>
-            <Pill tone="warn">{decisions.length} 项</Pill>
-          </div>
-          <div className="tracking-decision-list">
-            {decisions.map((item) => (
-              <a
-                key={item.id}
-                className="tracking-decision-row"
-                href={"#/collections/" + item.collection_id}
-              >
-                <div className="cover">
-                  <Cover src={item.poster} alt="" />
-                </div>
-                <div className="tracking-decision-copy">
-                  <strong>{item.title}</strong>
-                  <p>{item.summary}</p>
-                </div>
-                <span className="tracking-decision-cta">
-                  {item.action_label || "前往处理"}
-                  <Icon name="right" size={14} />
-                </span>
-              </a>
-            ))}
-          </div>
-        </section>
       )}
 
       {(totalActive > 0 || arrivals.length > 0) && (

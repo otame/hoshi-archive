@@ -12,7 +12,6 @@
   flex: none;
   width: 26px;
   height: 26px;
-  background: var(--cat);
 }
 .settings-badge svg {
   stroke-width: 2;
@@ -1728,3 +1727,24 @@
 }
 
 } /* @layer pages */
+
+@layer starlight {
+
+.settings-badge {
+  color: var(--cat);
+  background: color-mix(in srgb, var(--cat) 15%, transparent);
+}
+.settings-badge {
+  border-radius: 8px;
+}
+.settings-tabs button.chosen,
+.settings-tabs button.chosen:hover:not(:disabled) {
+  box-shadow: var(--card-shadow);
+}
+.settings-tabs button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.settings-section-head h2 {
+  letter-spacing: 0;
+}
+}

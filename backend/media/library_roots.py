@@ -73,10 +73,10 @@ def _all_missing(paths):
     return bool(paths) and not any(path.is_file() for path in paths)
 
 
-def ensure_root(data_dir, root, *, demo=False, register=True):
+def ensure_root(data_dir, root, *, register=True):
     """Return quietly only when `root` is the same folder that earlier files went to."""
     root = Path(root).resolve()
-    if not demo and container_unmounted(root):
+    if container_unmounted(root):
         _unmounted(
             f"{root} 尚未挂载到片库容器，已暂停入库和清理。请在容器的卷设置中添加这个文件夹。"
         )

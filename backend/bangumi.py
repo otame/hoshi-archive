@@ -25,12 +25,12 @@ from fastapi import APIRouter, Request
 
 from .background import BackgroundService
 from .catalog.common import CatalogError, read_url
+from .db import migrate_schema
 from .db import transaction as db_transaction
 from .schemas import responses as rs
 from .schemas.base import returns
 from .schemas.errors import SettingsError
 from .settings_ui import settings_metadata, settings_path
-from .sqlite_schema import migrate_schema
 
 log = logging.getLogger(__name__)
 router = APIRouter()

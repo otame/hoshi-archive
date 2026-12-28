@@ -430,7 +430,8 @@ def test_discover_expand_and_reprocess_existing_download(tmp_path, monkeypatch):
         assert len(report["scope_candidates"]) == 2
         assert not report["complete"] and not _transfer_ready(c, task, report)
         assert not report["issues"]
-        assert api.get("/api/tracking/badges").json()["collections_issues"] == 1
+        todo, = api.get("/api/pending").json()["items"]
+        assert todo["collection_id"] == cid and "2 个视频" in todo["message"]
         summary = api.get("/api/collections").json()["items"][0]
         assert summary["readiness"]["ready"] == 12
         assert not summary["readiness"]["done"]
@@ -455,7 +456,7 @@ def test_discover_expand_and_reprocess_existing_download(tmp_path, monkeypatch):
         c = library.collection(cid)
         assert c["progress"]["published"] == 14, c["report"]["issues"]
         assert not c["report"].get("scope_candidates")
-        assert api.get("/api/tracking/badges").json()["collections_issues"] == 0
+        assert api.get("/api/pending").json() == {"items": [], "total": 0}
         assert api.get("/api/collections").json()["items"][0]["readiness"]["done"]
         history = api.get("/api/activity").json()["items"]
         assert not next(e for e in history if e["id"] == review["id"])["attention"]

@@ -4,6 +4,7 @@ import { Icon } from "../components/icons";
 import type { ActivityEvent, ActivityQuery } from "../api/types";
 import { IconName } from "../components/icons";
 import { ActivityPager, useActivityPage } from "./ActivityPager";
+import { PendingItems, usePending } from "./Pending";
 import "./activity.css";
 
 const formatTime = new Intl.DateTimeFormat("zh-CN", {
@@ -35,7 +36,6 @@ const KINDS: { key: Filter; name: string; icon: IconName }[] = [
   { key: "library", name: "入库", icon: "box" },
   { key: "system", name: "系统", icon: "settings" },
 ];
-const ATTENTION = { key: "attention" as Filter, name: "待处理", icon: "alert" as IconName };
 const ICONS: Record<string, IconName> = Object.fromEntries(
   KINDS.map((kind) => [kind.key, kind.icon]),
 );
@@ -56,21 +56,27 @@ function dayName(time: Date): [string, string] {
   return diffDays === 0 ? ["今天", label] : diffDays === 1 ? ["昨天", label] : [label, ""];
 }
 
-export default function Activity() {
+export default function Activity({ pending: opened }: { pending: boolean }) {
+  const [showPending, setShowPending] = useState(opened);
+  const todo = usePending();
   const [scope, setScope] = useState<Scope>("key");
   const [filter, setFilter] = useState<Filter>("all");
   const { data, error, before, refresh, pager } = useActivityPage({ scope, category: filter });
   const items = data?.items || [];
-  const chosen = [...KINDS, ATTENTION].find((kind) => kind.key === filter)!;
+  const chosen = KINDS.find((kind) => kind.key === filter)!;
   let day = "";
   return (
     <div className="activity-page">
       <aside className="activity-side">
         <Frame title="活动日志" />
         <p className="activity-summary">
-          {before ? "更早的记录" : "最新记录 · 自动更新"}
+          {showPending
+            ? "现在等你处理的事"
+            : before
+              ? "更早的记录"
+              : "最新记录 · 自动更新"}
         </p>
-        <div className="segments activity-scope" role="group" aria-label="日志范围">
+        <div className="segments activity-scope" role="group" aria-label="日志范围" hidden={showPending}>
           {(["key", "all"] as const).map((value) => (
             <button
               key={value}
@@ -86,14 +92,13 @@ export default function Activity() {
           ))}
         </div>
         <div className="activity-filters" role="group" aria-label="按类别筛选">
-          {[...KINDS, ATTENTION].map((kind) => (
+          {KINDS.map((kind) => (
             <button
               key={kind.key}
-              className={
-                "cat-" + kind.key + (kind.key === "attention" ? " activity-filter-attention" : "")
-              }
-              aria-pressed={filter === kind.key}
+              className={"cat-" + kind.key}
+              aria-pressed={!showPending && filter === kind.key}
               onClick={() => {
+                setShowPending(false);
                 setFilter(kind.key);
                 refresh();
               }}
@@ -102,78 +107,93 @@ export default function Activity() {
                 <Icon name={kind.icon} size={14} />
               </span>
               <span className="activity-filter-name">{kind.name}</span>
-              {kind.key === "attention" && data && (
-                <span className="activity-count">{data.attention_count}</span>
-              )}
             </button>
           ))}
+          <button
+            className="cat-attention activity-filter-attention"
+            aria-pressed={showPending}
+            onClick={() => {
+              setShowPending(true);
+              todo.refresh();
+            }}
+          >
+            <span className="activity-badge" aria-hidden="true">
+              <Icon name="alert" size={14} />
+            </span>
+            <span className="activity-filter-name">待处理</span>
+            {todo.data && <span className="activity-count">{todo.data.total}</span>}
+          </button>
         </div>
-        <button className="activity-refresh" onClick={refresh}>
+        <button className="activity-refresh" onClick={showPending ? todo.refresh : refresh}>
           <Icon name="refresh" size={15} />
-          刷新日志
+          {showPending ? "刷新" : "刷新日志"}
         </button>
       </aside>
-      <section className="activity-main" aria-label="日志内容">
-        <Notice tone={error ? "error" : "info"}>
-          {error || (!data && "正在读取日志…")}
-        </Notice>
-        {items.length > 0 && (
-          <ol className="activity-feed" aria-label="最近活动">
-            {items.map((entry) => {
-              const time = new Date(entry.time);
-              const [name, date] = dayName(time);
-              const first = name !== day;
-              day = name;
-              const kind = kindOf(entry);
-              return (
-                <li
-                  key={entry.id}
-                  className={
-                    "cat-" +
-                    kind +
-                    (entry.attention ? " needs-attention" : "") +
-                    (first ? " starts-day" : "")
-                  }
-                >
-                  {first && (
-                    <h2>
-                      {name}
-                      {date && <small>{date}</small>}
-                    </h2>
-                  )}
-                  <time dateTime={entry.time} title={formatFullTime.format(time)}>
-                    {formatTime.format(time)}
-                  </time>
-                  <span className="activity-badge" aria-hidden="true">
-                    <Icon name={entry.attention ? "alert" : ICONS[kind]} size={16} />
-                  </span>
-                  <div className="activity-entry">
-                    <strong>{entry.label}</strong>
-                    {entry.detail && <p>{entry.detail}</p>}
-                  </div>
-                  {entry.title &&
-                    (entry.collection_id ? (
-                      <a className="activity-work" href={"#/collections/" + entry.collection_id}>
-                        <span>{entry.title}</span>
-                        <Icon name="right" size={14} />
-                      </a>
-                    ) : (
-                      <span className="activity-work">
-                        <span>{entry.title}</span>
-                      </span>
-                    ))}
-                </li>
-              );
-            })}
-          </ol>
-        )}
-        {data && !items.length && (
-          <Empty>
-            {filter === "all" ? "暂无活动记录" : "暂无「" + chosen.name + "」记录"}
-          </Empty>
-        )}
-        <ActivityPager {...pager} />
-      </section>
+      {showPending ? (
+        <PendingItems {...todo} />
+      ) : (
+        <section className="activity-main" aria-label="日志内容">
+          <Notice tone={error ? "error" : "info"}>
+            {error || (!data && "正在读取日志…")}
+          </Notice>
+          {items.length > 0 && (
+            <ol className="activity-feed" aria-label="最近活动">
+              {items.map((entry) => {
+                const time = new Date(entry.time);
+                const [name, date] = dayName(time);
+                const first = name !== day;
+                day = name;
+                const kind = kindOf(entry);
+                return (
+                  <li
+                    key={entry.id}
+                    className={
+                      "cat-" +
+                      kind +
+                      (entry.attention ? " needs-attention" : "") +
+                      (first ? " starts-day" : "")
+                    }
+                  >
+                    {first && (
+                      <h2>
+                        {name}
+                        {date && <small>{date}</small>}
+                      </h2>
+                    )}
+                    <time dateTime={entry.time} title={formatFullTime.format(time)}>
+                      {formatTime.format(time)}
+                    </time>
+                    <span className="activity-badge" aria-hidden="true">
+                      <Icon name={entry.attention ? "alert" : ICONS[kind]} size={16} />
+                    </span>
+                    <div className="activity-entry">
+                      <strong>{entry.label}</strong>
+                      {entry.detail && <p>{entry.detail}</p>}
+                    </div>
+                    {entry.title &&
+                      (entry.collection_id ? (
+                        <a className="activity-work" href={"#/collections/" + entry.collection_id}>
+                          <span>{entry.title}</span>
+                          <Icon name="right" size={14} />
+                        </a>
+                      ) : (
+                        <span className="activity-work">
+                          <span>{entry.title}</span>
+                        </span>
+                      ))}
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+          {data && !items.length && (
+            <Empty>
+              {filter === "all" ? "暂无活动记录" : "暂无「" + chosen.name + "」记录"}
+            </Empty>
+          )}
+          <ActivityPager {...pager} />
+        </section>
+      )}
     </div>
   );
 }

@@ -6,7 +6,7 @@ import api_shapes
 import pytest
 from starlette.testclient import TestClient
 
-from backend import app, storage
+from backend import app, directory_probe, storage
 from backend.catalog import matching, plex_matches, posters
 from backend.media import publish
 
@@ -19,6 +19,8 @@ posters.BACKGROUND = False
 plex_matches.BACKGROUND = False
 # And the Bangumi-to-TMDB id table, which a real-mode match would start downloading from GitHub.
 matching.BACKGROUND = False
+# 临时目录不在挂载卷上；在容器里跑测试时，不按「目录没挂载」拦下来。
+directory_probe._in_container = lambda: False
 # 测试客户端默认自称 testclient、访问 http://testserver；改成本机浏览器的样子（127.0.0.1 打开
 # http://localhost），应用就不用专门认识测试。个别用例自己传 base_url 或 client 时以它们为准。
 TestClient.__init__ = partialmethod(

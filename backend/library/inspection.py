@@ -46,7 +46,7 @@ def _settled(library, c, report):
 def _inventory(library, c, report):
     """只取目录项和文件身份，不读视频内容，也不跟随库外链接或遍历整座媒体库。"""
     root = Path(c["library_root"]).resolve()
-    ensure_root(library.folder, root, demo=library.default["mode"] == "demo", register=False)
+    ensure_root(library.folder, root, register=False)
     destinations = {
         Path(item["destination"])
         for item in (*report["rows"], *report.get("extras", ()))

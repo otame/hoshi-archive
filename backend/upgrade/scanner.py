@@ -550,6 +550,24 @@ class UpgradeScanner(BackgroundService):
         config = config or self.config()
         return self._description(config, self.assess(collection, config))
 
+    def needing_attention(self):
+        """洗版做到一半、要人处理的片单和原因。导航每隔十几秒问一次，只核对可能需要处理的那几张。"""
+        config = self.config()
+        if not rules.enabled(config):
+            return []
+        rows = self.library.store.all(
+            "SELECT collection_id FROM upgrade_watches "
+            "WHERE disabled=0 AND state IN ('submitted','partial')"
+        )
+        collections = {c["id"]: c for c in self.library.listed()} if rows else {}
+        found = []
+        for cid in (r["collection_id"] for r in rows):
+            if cid in collections and not collections[cid]["cancelled"]:
+                state = self.assess(collections[cid], config)
+                if state["attention"]:
+                    found.append((cid, state["reason"]))
+        return found
+
     @staticmethod
     def _description(config, state):
         watch = state["watch"]

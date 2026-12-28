@@ -27,14 +27,23 @@ GROUP_NAMES = (
 )
 
 
-def _spelling(value):
+def spelling(value):
+    """A group name without case, spaces and separators, for comparing."""
     return re.sub(r"[\s_.-]+", "", unicodedata.normalize("NFKC", value).casefold())
 
 
-_names = {_spelling(name): name for name in GROUP_NAMES}
+_names = {spelling(name): name for name in GROUP_NAMES}
 _names.update({"mozzi2": "Moozzi2", "ozcanime": "OZC"})
 _tag = re.compile(r"\[([^\[\]]{1,120})\]|【([^【】]{1,120})】|\(([^()]{1,120})\)")
 _joint = re.compile(r"\s*(?:[&+/×、|]|\s[xX]\s)\s*")
+_revision = re.compile(r"[,，]\s*rev\d*$", re.IGNORECASE)
+# 「…1080p-VCB-Studio.mkv」这样写在末尾的组名。前面要紧跟技术标签，才不会把作品名里的连字符当成它；
+# 第 1 组是那个标签，第 2 组是组名。
+TRAILING_GROUP = re.compile(
+    r"((?:\]|\)|(?<![a-z\d])(?:BDRip|BluRay|HEVC|AV1|[xh]\.?26[45]|\d{3,4}p))[\s_]*)[-–][\s_]*([\w.-]+?)"
+    r"(?=(?:\.(?:mkv|mp4|m2ts|ts|avi|webm|mka|ass|ssa|srt|zip|rar|7z|torrent))?$)",
+    re.IGNORECASE,
+)
 _spec = re.compile(
     r"^(?:\d{1,4}(?:[-~]\d{1,4})?$|\d{3,4}[pi]\b|\d{3,4}x\d{3,4}\b|"
     r"S\d{1,2}(?:E\d+)?\b|E\d+\b|BD\b|BDRip\b|Blu[- ]?ray\b|HEVC\b|x26[45]\b|WEB[- ])",
@@ -42,9 +51,14 @@ _spec = re.compile(
 )
 
 
+def tag_members(tag):
+    """The names in one bracket: its "rev" suffix dropped, a joint credit split apart."""
+    return _joint.split(_revision.sub("", tag.strip()))
+
+
 def canonical_name(value):
     """A known group in its usual spelling; a custom group as the user wrote it."""
-    return _names.get(_spelling(value), value.strip())
+    return _names.get(spelling(value), value.strip())
 
 
 def preferred_name(value):
@@ -69,19 +83,12 @@ def credited_groups(title):
     names = []
     for match in _tag.finditer(title):
         tag = next(part for part in match.groups() if part)
-        tag = re.sub(r"[,，]\s*rev\d*$", "", tag, flags=re.IGNORECASE)
-        for part in _joint.split(tag):
-            name = _names.get(_spelling(part))
+        for part in tag_members(tag):
+            name = _names.get(spelling(part))
             if name and name not in names:
                 names.append(name)
-    # A technical tag before a scene-style suffix distinguishes it from a work title.
-    suffix = re.search(
-        r"(?:\]|\)|(?<![a-z\d])(?:BDRip|BluRay|HEVC|AV1|[xh]\.?26[45]|\d{3,4}p))[\s_]*[-–][\s_]*([\w.-]+?)(?:\.mkv|\.mp4)?$",
-        title,
-        re.IGNORECASE,
-    )
-    if suffix:
-        name = _names.get(_spelling(suffix[1]))
+    if suffix := TRAILING_GROUP.search(title):
+        name = _names.get(spelling(suffix[2]))
         if name and name not in names:
             names.append(name)
     if (

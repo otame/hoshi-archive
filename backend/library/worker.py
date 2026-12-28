@@ -418,7 +418,6 @@ class Worker:
         ensure_root(
             self.folder,
             c["library_root"],
-            demo=config["mode"] == "demo",
             register=False,
         )
         lease.check()

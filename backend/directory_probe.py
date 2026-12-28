@@ -51,10 +51,10 @@ def container_unmounted(path):
     return ephemeral_mount(Path(path).resolve(), mounts)
 
 
-def probe_directory(path, *, writable, create=True, demo=False):
+def probe_directory(path, *, writable, create=True):
     path = Path(path)
     try:
-        if not demo and container_unmounted(path):
+        if container_unmounted(path):
             return {
                 "ok": False,
                 "message": f"{path} 尚未挂载到片库容器。请在 Container Manager 的卷设置中添加这个文件夹。",

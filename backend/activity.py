@@ -329,9 +329,9 @@ def event(row, open_errors=frozenset()):
     text = description(row)
     if row.get("current_issues"):
         # 旧版的历史记录只保留一条新增问题。待处理页展示当前的摘要，历史页保持原文。
-        issues = _distinct_issues(json.loads(row["current_issues"]))
+        issues = distinct_issues(json.loads(row["current_issues"]))
         if issues:
-            text["message"] = _issue_message(list(issues.values()))
+            text["message"] = issue_message(list(issues.values()))
     return {
         "id": row["seq"],
         "time": row["time"],
@@ -344,16 +344,22 @@ def event(row, open_errors=frozenset()):
     }
 
 
-def _attention(store, collection_id):
+def _latest_errors(store, collection_id=None):
     # 先在全部历史中确定每个问题的最后一条，再分页，否则旧错误会在后页重新出现。
-    rows = store.all(
-        "SELECT MAX(seq) AS seq,action,collection_id,entity FROM audit "
+    return store.all(
+        "SELECT MAX(seq) AS seq,action,collection_id,entity,detail FROM audit "
         f"WHERE action IN ({_marks(ERRORS)}) "
         + ("AND collection_id=? " if collection_id is not None else "")
         + "GROUP BY action,collection_id,entity",
         tuple(ERRORS) + ((collection_id,) if collection_id is not None else ()),
     )
-    return unresolved(store, rows)
+
+
+def open_error_rows(store):
+    """每个还没恢复的问题各自的最后一条记录，新的在前。"""
+    rows = _latest_errors(store)
+    still = unresolved(store, rows)
+    return sorted((r for r in rows if r["seq"] in still), key=lambda r: -r["seq"])
 
 
 @router.get("/activity", responses=returns(ActivityPage))
@@ -368,7 +374,7 @@ def activity(
     collection_id: str | None = Query(None, description="只看指定片单的活动"),
 ):
     store = request.app.state.library.store
-    open_errors = _attention(store, collection_id)
+    open_errors = unresolved(store, _latest_errors(store, collection_id))
     conditions, args = [], []
     if collection_id is not None:
         conditions.append("a.collection_id=?")
@@ -448,7 +454,7 @@ REASONS = {
 }
 
 
-def _distinct_issues(issues):
+def distinct_issues(issues):
     found = {}
     for issue in issues or ():
         if isinstance(issue, dict):
@@ -457,7 +463,7 @@ def _distinct_issues(issues):
     return found
 
 
-def _issue_message(issues):
+def issue_message(issues):
     first = issues[0]
     reason = REASONS.get(str(first.get("code")))
     if not reason:
@@ -471,14 +477,14 @@ def _issue_message(issues):
 
 
 def log_issues(log, run, cid, old, new):
-    previous = _distinct_issues(old.get("issues"))
-    current = _distinct_issues(new["issues"])
+    previous = distinct_issues(old.get("issues"))
+    current = distinct_issues(new["issues"])
     added = [issue for key, issue in current.items() if key not in previous]
     if added:
-        log(run, cid, "issue", _issue_message(added))
+        log(run, cid, "issue", issue_message(added))
     elif current and previous.keys() != current.keys():
         # 部分问题恢复后，让最新的待处理记录对应留下来的问题。
-        log(run, cid, "issue", _issue_message(list(current.values())))
+        log(run, cid, "issue", issue_message(list(current.values())))
 
 
 def publication_message(keys, report):

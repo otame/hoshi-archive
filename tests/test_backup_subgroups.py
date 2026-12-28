@@ -13,9 +13,9 @@ from backend.clock import ManualClock
 from backend.library import Library
 from backend.media import publish, retirement, workflow
 from backend.media.subtitles import database as operations_db
+from backend.tracking import demo, rules
 from backend.tracking import feeds as feed_mod
 from backend.tracking import poller as poller_mod
-from backend.tracking import rules
 from backend.tracking import service as tracking_service
 from backend.transfers import service as transfer_service
 from backend.transfers.store import db as transfer_db
@@ -279,7 +279,7 @@ class _FeedScript:
             }
             for ep, variant in self.entries.get(sid, [])
         ]
-        xml = feed_mod._build_demo_rss_xml(rows, "https://mikanani.me", group)
+        xml = demo.build_rss_xml(rows, "https://mikanani.me", group)
         return {
             "status": 200,
             "items": feed_mod.parse_tracking_feed(xml, "mikan", "https://mikanani.me", config),

@@ -19,7 +19,7 @@ import { Back, Frame, Notice } from "./components/ui";
 import { prefetch, useLoad } from "./api/load";
 import { mayLeave } from "./lib/navigation";
 import { trackTouchInput } from "./lib/pointer";
-import type { NavBadges, Settings as SettingsView } from "./api/types";
+import type { PendingList, Settings as SettingsView } from "./api/types";
 import { usePolling } from "./lib/polling";
 import { useUpdates, versionSeen } from "./lib/updates";
 import { UpdateWatch } from "./components/UpdateWatch";
@@ -239,29 +239,26 @@ function TopBar({ children }: { children: React.ReactNode }) {
 }
 
 function Navigation({ active, badgeTick }: { active: string; badgeTick: number }) {
-  const { data: navBadges, refresh } = useLoad<NavBadges>("/tracking/badges", badgeTick);
+  const { data: pending, refresh } = useLoad<PendingList>("/pending", badgeTick);
   // 角标只是提醒：平时半分钟看一次。收藏、对照这类改动一发生，usePolling 会马上读一次，
   // 随后一小段时间照 12 秒读。
   usePolling(refresh, { fastMs: 12000, slowMs: 30000, active: false });
   const fresh = useUpdates().status?.available?.version;
-  const badgeCounts: Record<string, number> = {
-    tracking: navBadges?.tracking_decisions || 0,
-    collections: navBadges?.collections_issues || 0,
-  };
   return (
     <nav aria-label="主导航">
       {navItems.map(({ route: k, label, icon }) => {
-        const count = badgeCounts[k] || 0;
+        // 等人处理的事都列在日志页，数字也只标在这里；有数字时点进去直接看清单。
+        const count = k === "activity" ? pending?.total || 0 : 0;
         // 有新版本时在「设置」上点一个小圆点，打开过「系统更新」就不再提示这个版本。
         const news = k === "settings" && fresh && !versionSeen(fresh);
         return (
           <a
             key={k}
             className={active === k ? "selected" : ""}
-            href={"#/" + k}
+            href={"#/" + k + (count ? "?show=pending" : "")}
             aria-current={active === k ? "page" : undefined}
             aria-label={label}
-            aria-description={news ? "有新版本" : undefined}
+            aria-description={news ? "有新版本" : count ? `${count} 项待处理` : undefined}
             title={news ? `${label}（有新版本 ${fresh}）` : label}
             onPointerEnter={() => warmNav(k)}
             onPointerDown={() => warmNav(k)}
@@ -271,13 +268,7 @@ function Navigation({ active, badgeTick }: { active: string; badgeTick: number }
             <span>{label}</span>
             {news && <i className="nav-badge nav-dot" aria-hidden="true" />}
             {count > 0 && (
-              <i
-                className={
-                  "nav-badge " +
-                  (k === "tracking" ? "nav-badge-decision" : "nav-badge-issue")
-                }
-                aria-hidden="true"
-              >
+              <i className="nav-badge" aria-hidden="true">
                 {count > 99 ? "99+" : count}
               </i>
             )}
@@ -452,7 +443,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
                 <Collections search={search} />
               )
             ) : tab === "activity" ? (
-              <Activity />
+              <Activity key={search} pending={new URLSearchParams(search).get("show") === "pending"} />
             ) : tab === "settings" ? (
               <Settings accountEnabled={Boolean(onLogout)} search={search} />
             ) : (

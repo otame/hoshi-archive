@@ -309,7 +309,7 @@ def test_lost_ack_recovers_after_library_remount_without_reissuing_delete(setup)
     assert qb.commands == ["delete"] and not (root / "Show S01E01.mkv").exists()
 
 
-def test_manual_preview_must_be_applied_and_legacy_opt_in_is_explicit(setup):
+def test_manual_preview_must_be_applied_and_retained_downloads_stay(setup):
     lib, _root, qb, add, refresh = setup
     cid, _tid = add(preview=True)
     assert refresh(cid)["source_cleanup"]["status"] == "pending" and not qb.commands
@@ -318,10 +318,6 @@ def test_manual_preview_must_be_applied_and_legacy_opt_in_is_explicit(setup):
     with lib.store.tx() as run:
         run("INSERT INTO retained_downloads VALUES(?)", (cid,))
     assert refresh(cid)["source_cleanup"]["status"] == "legacy" and not qb.commands
-    preview = retirement.preview_existing(lib, [cid])
-    assert preview[cid]["files"] == 4 and not qb.commands
-    retirement.include_existing(lib, [cid])
-    assert refresh(cid)["source_cleanup"]["status"] == "completed"
 
 
 def test_failed_remote_ack_and_late_destination_loss_preserve_source(setup):

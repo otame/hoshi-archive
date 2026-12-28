@@ -28,7 +28,7 @@ uv run uvicorn backend.app:create_app --factory --host 127.0.0.1 --port 8787 --n
 - **前端目录**：`frontend/src` 按功能分目录：`home/`（首页海报墙、精选、搜索）、`work/`（条目页、作品页）、`releases/`（片源搜索、WEB 下载、订阅面板）、`collections/`（片库、片单页）、`tracking/`、`activity/`、`settings/`、`login/`；公用部分在 `api/`（请求、读取缓存、接口类型）、`components/`（界面零件）、`lib/`（不带界面的工具）、`styles/`（全局样式）。页面组件只负责取数据、拼区块：成组的状态和操作收进同目录的 `useXxx.ts`，纯计算和常量放进普通模块，区块各自一个组件文件。不建 `index.ts`——按需加载的分包以入口文件名命名（`collections/collections.ts`、`settings/Settings.tsx` 等），`e2e/code-split.spec.ts` 按这个名字认分包。同一级联层里样式规则的先后跟着 import 顺序走：样式的 import 留在页面入口文件里，调整 import 顺序或把带样式的模块挪进新文件后，要比对构建出的 CSS。
 - **前端轮询**：定时刷新统一使用 [`frontend/src/lib/polling.ts`](../frontend/src/lib/polling.ts)（切后台自动暂停），新增轮询不要直接使用 `setInterval`。一直开着的页面用 `usePolling(refresh, { fastMs, active })`：`active` 由页面从自己的数据里判断是否还有事情在进行（在下载、在整理、在排队），是就按 `fastMs` 刷新，都停着时退到 20 秒一次；写接口成功、应用内的变更事件和切回前台都会马上补读。`useLoad` 的 `refresh()` 读到相同内容时保持原来的 `data` 对象、不触发重画。只在有任务时才打开的短期轮询可以继续用 `usePollTick`。
 - **前端缓存**：页面之间要记住的读取结果用 [`frontend/src/api/cache.ts`](../frontend/src/api/cache.ts) 的 `keepCache({ max, staleOn })`，容量、淘汰和按事件失效都在这一处，不要再各自维护 `Map`。
-- **CSS 级联层**：层序在 `frontend/src/styles/style.css` 开头统一声明为 `base, pages, quiet, starlight, reduced-motion`。新页面样式放进 `@layer pages { … }`，避免使用 `!important`（跨层时前层优先级反而更高）。
+- **CSS 级联层**：层序在 `frontend/src/styles/style.css` 开头统一声明为 `base, pages, quiet, starlight, reduced-motion`。新页面样式放进 `@layer pages { … }`，避免使用 `!important`（跨层时前层优先级反而更高）。`quiet.css` 和 `starlight.css` 只放配色和全站公用件（导航、搜索框、分段控件、按钮、面板等）；某一页独有的样式写在那一页自己的样式文件里，需要压过前面的层时，在该文件里用对应的 `@layer` 块。
 - **海报与主视觉**：竖版海报卡（片库、订阅、首页片架）用 [`frontend/src/components/poster.tsx`](../frontend/src/components/poster.tsx) 的 `PosterTileBody`，海报底部状态条用 `PosterFlag` / `PosterBar`，样式和片源胶囊、观看进度一起在 `poster.css`；外层链接或勾选框加 `poster-tile` 类，各页只写宽度、排布和自己独有的角标。首页精选和作品页的通栏主视觉共用 [`frontend/src/components/spotArt.tsx`](../frontend/src/components/spotArt.tsx)（`SpotPicture`、`useFadeIn`、`useBroken`）。首页海报墙的卡片样式只写在 `wall.css`，不要再在 quiet / starlight 层里覆盖。作品状态的文案（追更中、缺字幕、等 Plex 扫描等）用 [`frontend/src/components/readiness.tsx`](../frontend/src/components/readiness.tsx) 的共用词汇和函数，集数一律按就绪数算；片源胶囊只用 `poster.tsx` 的 `SourcePill`。
 - **设置页模型**：分区、卡片、旧链接别名、字段位置（`FIELDS`）及执行按钮依赖（`ACTION_DEPENDS`）统一在 [`frontend/src/settings/settingsModel.ts`](../frontend/src/settings/settingsModel.ts) 维护。新增设置项先在后端 [`backend/settings.py`](../backend/settings.py) 的 `SETTINGS` 登记表加一行（默认值、密钥名单、接口模型和面板字段都由它得出），再登记到 `FIELDS`，pytest 会核对两边的分区和卡片一致；`PUT /api/settings` 返回 422 时可在顶层或 `detail` 对象中附带 `field`、`fields`、`index` 与 `settings: {section, panel}`，前端 `ApiError` 据此自动切换分区并聚焦出错输入框。
 - **按需加载页面**：订阅、片库、日志、设置按需加载并在首屏空闲后预加载。新增导航入口页面时，在 `frontend/src/main.tsx` 的 `lazyRoutes` 中登记并用 `lazyModule(...).page(...)` 包装。
@@ -61,8 +61,6 @@ python scripts/verify_l3.py --qb "C:/Tools/qBittorrent/qbittorrent.exe" --second
 ```
 
 检查在 PR 上由 `pull_request` 触发，合并进 `main` 后由 `push` 再跑一次。只推送分支、还没开 PR 时不会自动跑，需要的话在 Actions 页手动运行 Offline regressions。发版（推送 `v*` 标签）时，[`release.yml`](../.github/workflows/release.yml) 和 [`synology.yml`](../.github/workflows/synology.yml) 先在打了标签的那个提交上调用同一套检查，通过后才推送镜像、上传更新包和 `.spk`。
-
-首版的产品需求、开发任务书和历次验收记录归档在 [docs/archive/](archive/README.md)，不再维护。
 
 ### 覆盖率
 

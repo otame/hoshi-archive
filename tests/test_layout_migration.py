@@ -112,9 +112,6 @@ def test_move_and_restore_only_owned_paths_across_seasons(saved):
             _path_key(p) for p in dest.values()
         }
     assert layout.migrate_layout(*args, apply=True)["count"] == 0
-    assert layout.rollback_layout(*args, apply=True)["count"] == 10
-    assert all(old.is_file() and not new.exists() for old, new in dest.items())
-    assert layout.rollback_layout(*args, apply=True)["count"] == 0
 
 
 def test_conflicts_prevent_all_layout_changes(saved):
@@ -148,8 +145,6 @@ def test_volume_without_hardlinks_uses_no_replace_rename(saved, monkeypatch):
     layout.migrate_layout(*args, apply=True)
     assert not old.exists()
     assert stamp(show / "S01/S01E01 - Dr. Show (2024).mkv") == original
-    layout.rollback_layout(*args, apply=True)
-    assert stamp(old) == original
 
 
 def test_overlapping_orders_only_move_episodes_and_extras_owned_by_this_one(saved):
@@ -226,9 +221,6 @@ def test_completed_previous_release_only_moves_its_season_extras_and_rolls_back(
     assert layout.migrate_layout(*args, apply=True) == preview
     assert (show / "S01/Other/NCOP.zh.srt").is_file()
     assert layout.migrate_layout(*args, apply=True)["count"] == 0
-    assert layout.rollback_layout(*args, apply=True)["count"] == 2
-    assert not (show / "S01/Other").exists() and extra.exists() and sub.exists()
-    assert layout.rollback_layout(*args, apply=True)["count"] == 0
     assert all(stamp(p) == expected for p, expected in untouched.items())
     assert user.read_bytes() == b"owned by user"
     with database(args[0]) as db:
@@ -334,17 +326,12 @@ def test_resume_older_interruption_before_planning_this_upgrade(saved):
     assert pending["resumed_previous"] and pending["count"] == 1
     assert layout.migrate_layout(*args, apply=True) == pending
     assert mid.is_file() and not old.exists()
-    assert layout.rollback_layout(*args)["count"] == 0
     rest = layout.migrate_layout(*args, apply=True)
     assert rest["files"] == [{"old": str(mid), "new": str(show / "S01/Other/NCOP.mkv")}]
-    assert layout.rollback_layout(*args, apply=True)["count"] == 1
-    assert mid.is_file() and not old.exists()
+    assert (show / "S01/Other/NCOP.mkv").is_file() and not mid.exists()
 
 
-@pytest.mark.parametrize("roll_back", [False, True])
-def test_interrupted_layout_is_recoverable_without_sources(
-    saved, monkeypatch, roll_back
-):
+def test_interrupted_layout_is_recoverable_without_sources(saved, monkeypatch):
     args, _, register = saved
     src, old = register("Season 01/Dr. Show (2024) - S01E01.mkv", "S01E01")
     src.unlink()
@@ -362,10 +349,5 @@ def test_interrupted_layout_is_recoverable_without_sources(
         with pytest.raises(MediaError, match="可重试"):
             layout.migrate_layout(*args, apply=True)
     assert all(Path(f["new"]).is_file() for f in preview["files"])
-    if roll_back:
-        layout.rollback_layout(*args, apply=True)
-        assert old.exists() and sub.exists()
-        assert not any(Path(f["new"]).exists() for f in preview["files"])
-    else:
-        assert layout.migrate_layout(*args, apply=True) == preview
-        assert not old.exists() and not sub.exists()
+    assert layout.migrate_layout(*args, apply=True) == preview
+    assert not old.exists() and not sub.exists()

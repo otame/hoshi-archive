@@ -112,7 +112,7 @@ def test_unchanged_collections_are_not_parsed_again(tmp_path, monkeypatch):
         assert unchanged.status_code == 304 and not unchanged.content
         assert unchanged.headers["etag"] == etag and "read;dur=" in unchanged.headers["server-timing"]
         get(client, "/tracking/dashboard")
-        get(client, "/tracking/badges")
+        get(client, "/pending")
         assert library.listed() == snapshot
         assert len(parsed) == 2
 

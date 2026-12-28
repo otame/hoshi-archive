@@ -6,60 +6,6 @@
   min-width: 0;
 }
 
-.tracking-decision-list {
-  display: grid;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.tracking-decision-row {
-  display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 14px;
-  padding: 10px 14px;
-  text-decoration: none;
-  background: var(--warn-soft);
-  border-radius: 12px;
-  transition: background-color 0.2s;
-}
-
-.tracking-decision-row:hover {
-  background: color-mix(in srgb, var(--warn) 20%, transparent);
-}
-
-.tracking-decision-row .cover {
-  width: 44px;
-  border-radius: 6px;
-}
-
-.tracking-decision-copy {
-  min-width: 0;
-}
-
-.tracking-decision-copy strong {
-  display: block;
-  font-size: 14.5px;
-  color: var(--ink);
-}
-
-.tracking-decision-copy p {
-  margin-top: 2px;
-  font-size: 13px;
-  color: var(--warn);
-  overflow-wrap: anywhere;
-}
-
-.tracking-decision-cta {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--warn);
-  white-space: nowrap;
-}
-
 .tracking-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.65fr) minmax(280px, 1fr);
@@ -212,27 +158,28 @@
   .tracking-arrivals {
     padding: 14px;
   }
-  .tracking-decision-row {
-    grid-template-columns: 38px minmax(0, 1fr);
-  }
-  .tracking-decision-cta {
-    grid-column: 1 / -1;
-  }
   .tracking-cards {
     grid-template-columns: repeat(auto-fill, 124px);
     gap: 18px 12px;
   }
 }
 
-/* ---- 待处理的订阅 ---- */
-.progress-section {
-  margin-bottom: 26px;
-}
-.progress-section > .sectionline {
-  margin-bottom: 12px;
-}
 .tracking-arrivals > button.quiet {
   margin-top: 12px;
 }
 
 } /* @layer pages */
+
+@layer starlight {
+.tracking-days {
+  background: light-dark(transparent, var(--raised));
+}
+.tracking-days .chosen,
+.tracking-days .chosen:hover:not(:disabled) {
+  color: var(--tab-ink);
+  background: var(--tab-bg);
+}
+.tracking-days .today-dot {
+  background: var(--star);
+}
+}

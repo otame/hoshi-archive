@@ -12,6 +12,7 @@ from tracking_fixtures import SEASON
 from backend.app import create_app
 from backend.clock import ManualClock
 from backend.settings import mask_feed_url
+from backend.tracking import demo
 from backend.tracking import feeds as feed_mod
 from backend.tracking import poller as poller_mod
 from backend.tracking import service as tracking_service
@@ -633,8 +634,8 @@ def test_live_feed_cache_deduplicates_identical_url_within_ttl(monkeypatch):
 
     feed_mod.clear_feed_cache()
     calls = []
-    xml = feed_mod._build_demo_rss_xml(
-        feed_mod._default_demo_entries("测试番", "喵萌奶茶屋", 1),
+    xml = demo.build_rss_xml(
+        demo.default_entries("测试番", "喵萌奶茶屋", 1),
         "https://mikanani.me",
         "Mikan",
     )

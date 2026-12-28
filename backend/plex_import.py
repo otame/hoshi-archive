@@ -1532,7 +1532,7 @@ class PlexImporter:
                 ("文件夹里还有这部电影的别的文件：" if kind == "movie" else "季目录里同一集还有别的文件：")
                 + _named(n for names in extra.values() for n in names),
             )
-        ensure_root(library.folder, root, demo=config.get("mode") == "demo", register=True)
+        ensure_root(library.folder, root, register=True)
         source_roots = [r for r, _, _ in _roots(config)]
         entries = [
             {

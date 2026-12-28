@@ -1,4 +1,4 @@
-"""REST endpoints for anime RSS tracking, Mikan search, live preview, and demo controls."""
+"""REST endpoints for anime RSS tracking, Mikan search and live preview."""
 
 import logging
 import sqlite3
@@ -13,7 +13,6 @@ from ..media.ledger import library_versions
 from ..schemas import requests as rq
 from ..schemas import responses as rs
 from ..schemas.base import returns
-from ..transfers.torrents import TransferError
 from . import feeds, rules, season_end, service
 
 router = APIRouter()
@@ -41,11 +40,6 @@ def tracking_dashboard(request: Request):
 def tracking_season_end(request: Request):
     """设置页用：季度完结处理开没开，每部追番什么时候处理。"""
     return season_end.overview(request.app.state.library)
-
-
-@router.get("/tracking/badges", responses=returns(rs.NavBadges))
-def tracking_badges(request: Request):
-    return service.nav_badges(request.app.state.library)
 
 
 @router.get("/tracking/mikan/search")
@@ -188,68 +182,3 @@ def poll_one_subscription(request: Request, cid: str):
 def poll_all_subscriptions(request: Request):
     poller = request.app.state.rss_poller
     return poller.poll_now(None)
-
-
-@router.post("/demo/tracking/advance")
-def demo_tracking_advance(request: Request, payload: rq.DemoTrackingAdvance):
-    body = payload.raw()
-    library = request.app.state.library
-    if library.config().get("mode") != "demo":
-        raise HTTPException(404, "仅演示模式可用")
-    action = str(body.get("action") or "next_episode").strip()
-    cid = body.get("collection_id")
-    result: dict = {"action": action}
-
-    if action == "reset_clock":
-        if hasattr(library.clock, "reset"):
-            library.clock.reset()
-        elif hasattr(library.clock, "advance"):
-            pass
-        result["now"] = library.clock.now()
-        result["utcnow"] = library.clock.utcnow()
-        return result
-
-    if action == "advance_clock":
-        seconds = float(body.get("seconds") or 0) + float(body.get("days") or 0) * 86400.0
-        if not hasattr(library.clock, "advance"):
-            raise HTTPException(409, "当前时钟不支持时间推演")
-        library.clock.advance(seconds)
-        result["now"] = library.clock.now()
-        result["utcnow"] = library.clock.utcnow()
-        if cid:
-            sub = service.get_subscription(library, str(cid), include_items=False)
-            if sub:
-                result["completion"] = service.evaluate_completion(
-                    library, sub, library.collection(str(cid))
-                )
-        return result
-
-    if not cid:
-        raise HTTPException(422, "需要指定 collection_id")
-    collection = library.collection(str(cid))
-    sub = service.get_subscription(library, str(cid), include_items=False)
-    group = str(body.get("group") or "").strip()
-    if not group and sub and sub.get("feeds"):
-        group = str(sub["feeds"][0].get("subgroup_name") or "").strip()
-    group = group or "喵萌奶茶屋"
-
-    try:
-        entries = feeds.mutate_demo_feed(
-            library.folder,
-            collection,
-            action=action,
-            group=group,
-            episode=body.get("episode"),
-            fin=bool(body.get("fin", False)),
-            custom_entries=body.get("entries"),
-        )
-    except TransferError as exc:
-        raise HTTPException(exc.status, exc.message) from None
-
-    result["entries_count"] = len(entries)
-    if body.get("poll", True) and sub:
-        result["poll"] = request.app.state.rss_poller.poll_now(str(cid))
-    if body.get("run_worker"):
-        library._work_once()
-        result["collection"] = library.collection(str(cid))
-    return result

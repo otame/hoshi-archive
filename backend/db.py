@@ -316,7 +316,6 @@ def _drop_watch(key):
 
 
 # --- 辅助库的结构迁移（PRAGMA user_version）------------------------------------
-# 原在 backend/sqlite_schema.py，那里保留了同名的转出，旧的 import 仍然可用。
 
 
 _setup = threading.Lock()

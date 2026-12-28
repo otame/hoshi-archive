@@ -232,7 +232,7 @@ def test_a_merged_tracking_collection_no_longer_raises_the_library_badge(tmp_pat
         web = _make(library, S01, "tracking", root=str(tmp_path / "anime-tracking"))
         with library.store.tx() as run:
             run("UPDATE collections SET failure='等待下载附属文件就绪' WHERE id=?", (web,))
-        assert client.get("/api/tracking/badges").json()["collections_issues"] == 1
+        assert client.get("/api/pending").json()["total"] == 1
         # BD 片单包含这一季：追更片单只剩记录，片库不再单列它，红点也不算它。
         _make(library, S01, "archive")
-        assert client.get("/api/tracking/badges").json()["collections_issues"] == 0
+        assert client.get("/api/pending").json()["total"] == 0

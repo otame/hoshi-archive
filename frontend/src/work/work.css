@@ -643,3 +643,24 @@ button.work-method-card.chosen:hover:not(:disabled) {
 }
 
 } /* @layer pages */
+
+@layer starlight {
+/* 叠在封面取色背景上的面板用同一种磨砂材质，浅色下是一片薄雾而不是一块灰 */
+.work-choice,
+.work-source-bar {
+  background: var(--material);
+  border: 0;
+  border-radius: 14px;
+  box-shadow: 0 0 0 0.5px var(--material-line);
+  backdrop-filter: blur(30px) saturate(1.7);
+  -webkit-backdrop-filter: blur(30px) saturate(1.7);
+}
+/* 作品页的已入库片源收在季卡片里，是卡片里的一行，不再自成一块 */
+.work-season .work-source-bar {
+  background: none;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+}

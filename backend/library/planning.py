@@ -360,7 +360,6 @@ class Planning:
         ensure_root(
             self.folder,
             c["library_root"],
-            demo=config["mode"] == "demo",
             register=False,
         )
         layout = migrate_layout(self.folder, config, c)

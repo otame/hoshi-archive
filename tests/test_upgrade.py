@@ -867,6 +867,9 @@ def test_a_stuck_upgrade_download_waits_for_the_user_instead_of_doubling(
     info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
     assert info["busy"] and info["attention"] and "需要你处理" in info["text"]
     assert client.get("/api/upgrade").json()["attention"] == 1
+    todo = [i for i in client.get("/api/pending").json()["items"] if i["kind"] == "upgrade"]
+    assert [(i["collection_id"], i["action"]) for i in todo] == [(cid, "open")]
+    assert "需要你处理" in todo[0]["message"]
 
     # 文件清单对不上整季、停下来等人核对：同样等着，而且不占洗版下载的名额。
     _set_status(library, tid, "paused_remote", "已在下载器暂停")
@@ -915,6 +918,8 @@ def test_a_partly_installed_upgrade_is_left_for_the_user(tmp_path, monkeypatch):
     scan._save(cid, message="")
     info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
     assert info["attention"] and not info["busy"] and info["reason"] == ""
+    todo, = (i for i in client.get("/api/pending").json()["items"] if i["kind"] == "upgrade")
+    assert todo["collection_id"] == cid and todo["message"]
     assert info["rule"] is None
     _assert_overview_matches(client, cid, info)
     assert client.post(f"/api/collections/{cid}/upgrade/check").status_code == 202

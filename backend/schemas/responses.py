@@ -1606,11 +1606,6 @@ class DuplicateAudit(Shape):
 # ---- 追番 ----
 
 
-class NavBadges(Shape):
-    tracking_decisions: int
-    collections_issues: int
-
-
 class TrackingCard(Shape):
     collection_id: str
     title: str
@@ -1653,16 +1648,6 @@ class TrackingArrival(Shape):
     seen_at: float
 
 
-class TrackingDecision(Shape):
-    id: str
-    kind: str
-    collection_id: str
-    title: str
-    poster: str | None = None
-    summary: str
-    action_label: str
-
-
 class AiredItem(Shape):
     collection_id: str
     title: str
@@ -1685,13 +1670,11 @@ class TrackingDashboard(Shape):
     schedule: list[ScheduleDay]
     unscheduled: list[TrackingCard]
     recent_arrivals: list[TrackingArrival]
-    decisions_needed: list[TrackingDecision]
     tracking_summary: TrackingSummary
     collections: list[CollectionSummary] = Field(
         description="上面各栏提到的片单，各自走到哪一步、Plex 里看到哪，和片库列表里的同一项一样"
     )
     collections_total: int = Field(description="片库里一共有多少张片单")
-    nav_badges: NavBadges
 
 
 class SeasonEndItem(Shape):
@@ -1739,6 +1722,27 @@ class ActivityPage(Shape):
     attention_count: int = Field(description="仍待处理的问题总数，按动作和片单去重。指定片单时只统计该片单")
     items: list[ActivityEvent]
     next_before: int | None = Field(None, description="下一页的 before；没有更多时为 null")
+
+
+# ---- 待处理 ----
+
+
+class PendingItem(Shape):
+    id: str
+    kind: Literal["subscription", "collection", "upgrade", "subtitle", "service"]
+    collection_id: str | None = Field(None, description="不属于某张片单的问题为 null")
+    title: str
+    poster: str | None = None
+    message: str = Field(description="卡在哪里，或者在等什么决定")
+    action: Literal["poll", "retry", "open", "settings"] = Field(
+        description="直接能做的事：poll 重新拉取订阅，retry 重新检查片单，open 打开片单处理，settings 去设置"
+    )
+    settings_section: str | None = Field(None, description="action 为 settings 时要打开的设置分区")
+
+
+class PendingList(Shape):
+    items: list[PendingItem]
+    total: int
 
 
 # ---- 海报墙 ----

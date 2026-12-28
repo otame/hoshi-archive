@@ -315,6 +315,14 @@ def test_every_operation_is_catalogued_and_self_contained(seeded):
     assert client.get("/api/operations/nope").status_code == 404
 
 
+def test_real_mode_does_not_list_the_simulation_endpoints(tmp_path):
+    app = create_app(tmp_path, "live", start_worker=False)
+    with TestClient(app) as live:
+        names = {o["name"] for o in live.get("/api/operations").json()["items"]}
+        assert "get_health" in names and "advance_demo_tracking" not in names
+        assert live.get("/api/operations/advance_demo_tracking").status_code == 404
+
+
 def test_fields_keep_only_what_was_asked_for(seeded):
     client, address = seeded.client, f"/api/collections/{seeded.archive}"
     whole = client.get(address).json()
