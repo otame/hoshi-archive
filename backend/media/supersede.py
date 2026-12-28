@@ -182,7 +182,7 @@ def _swap_paths(data_dir, config: dict, collection: dict, swap_op: dict) -> tupl
     """The library root, the confined new source and the validated destination."""
     root = library_root(config, collection)
     roots = source_roots(data_dir, config)
-    ensure_root(data_dir, root, demo=config.get("mode") == "demo")
+    ensure_root(data_dir, root)
 
     src = confined(swap_op["source"], roots)
     dst = Path(swap_op["destination"])

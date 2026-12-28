@@ -692,7 +692,6 @@ select.reseq-to {
 }
 @media (max-width: 760px) {
   .download-card {
-    grid-template-columns: 64px minmax(0, 1fr);
     gap: 12px 14px;
     padding: 12px;
   }
@@ -1714,3 +1713,93 @@ html[data-theme="dark"] .selection-bar {
   gap: 6px;
 }
 } /* @layer pages */
+
+@layer quiet {
+.tabs .count, .tabs button i { padding: 0 0 0 5px; background: none !important; border: 0; box-shadow: none; color: inherit; opacity: .55; font-weight: 500; }
+}
+@layer base {
+.tabs {
+  display: flex; width: fit-content; max-width: 100%; gap: 2px; padding: 3px;
+  background: var(--raised); border: 0; border-radius: 999px;
+}
+.tabs button {
+  min-height: 30px; padding: 0 16px; font-size: 13.5px; font-weight: 500; color: var(--body);
+  border-radius: 999px; transition: background-color .25s var(--ease-out), color .2s;
+}
+.tabs button:hover:not(:disabled) { background: light-dark(var(--hover), rgba(120,120,128,.14)); color: var(--ink); }
+}
+@layer quiet {
+
+/* ---- 下载单列表：一个分组，行之间用发丝线 ---- */
+.download-list { gap: 0; margin-top: 20px; background: var(--surface); border-radius: 14px; overflow: hidden; }
+.download-card {
+  gap: 6px 28px; padding: 14px 16px; background: transparent; border: 0; border-radius: 0; box-shadow: none;
+  backdrop-filter: none; -webkit-backdrop-filter: none; transition: background-color .2s;
+}
+.download-card + .download-card::before { content: ""; position: absolute; top: 0; left: 84px; right: 0; height: .5px; background: var(--group-line); }
+.download-card:hover { background: var(--hover); border-color: transparent; box-shadow: none; transform: none; }
+.download-card-title { gap: 2px; }
+.download-card-title h2 { font-size: 15.5px; font-weight: 600; }
+.download-card:hover .download-card-title a { color: var(--ink); }
+.download-card-title p { font-size: 13px; }
+.download-card:has(.download-card-title a:focus-visible) { outline-offset: -2px; }
+.download-actions button {
+  min-height: 30px; padding: 0 12px; font-size: 13px; background: transparent;
+  border: 0; box-shadow: none; border-radius: 999px;
+}
+.download-actions button:hover:not(:disabled) { background: var(--raised); color: var(--ink); }
+.download-actions button.danger:hover:not(:disabled) { color: var(--danger); }
+}
+@layer base {
+.download-actions button { color: var(--body); }
+}
+@layer quiet {
+.collection-progress {
+  padding: 14px 18px; background: var(--material); border-radius: 14px;
+  backdrop-filter: blur(30px) saturate(1.8); -webkit-backdrop-filter: blur(30px) saturate(1.8);
+}
+
+/* 提示条：浅色底，按钮做成文字 */
+.next-step { padding: 10px 10px 10px 16px; color: var(--warn); background: var(--warn-soft); border: 0; border-radius: 12px; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.next-step button { background: transparent; border: 0; box-shadow: none; color: var(--warn); font-weight: 600; border-radius: 999px; }
+.next-step button:hover:not(:disabled) { background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.collection-notes { color: var(--muted); font-size: 13px; }
+
+/* 逐集列表 */
+.ep-list { border-top: .5px solid var(--group-line); }
+.ep { border-bottom: .5px solid var(--group-line); }
+button.ep-row { min-height: 46px; border-radius: 0; }
+button.ep-row:hover:not(:disabled) { background: var(--hover); }
+.ep-key { font-family: var(--font-num); font-weight: 600; }
+.ep-title { color: var(--body); }
+.ep-detail { background: transparent; }
+/* ---- 下载单：列对齐 + 逐集状态降噪 ---- */
+.download-card { grid-template-columns: 52px minmax(0, 1fr) minmax(240px, 1.5fr) 200px; }
+@media (max-width: 760px) { .download-card, .download-card:has(.delete-confirm) { grid-template-columns: 52px minmax(0, 1fr); }
+}
+.download-actions button { white-space: nowrap; }
+.ep-states .pill-ok::before { background: var(--ok); }
+.ep-states .pill-warn { color: var(--warn); }
+.ep-states .pill-warn::before { background: var(--warn); }
+.ep-states .pill-error { color: var(--danger); }
+.ep-states .pill-error::before { background: var(--danger); }
+.ep-states .pill-info::before { background: var(--ink); }
+}
+@layer starlight {
+.download-list {
+  box-shadow: var(--card-shadow);
+}
+.tabs button {
+  letter-spacing: 0.01em;
+}
+.tabs button:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.collection-progress {
+  box-shadow: 0 0 0 0.5px var(--material-line);
+  border: 0;
+}
+.download-list:empty {
+  display: none;
+}
+}

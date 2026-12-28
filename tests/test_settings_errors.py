@@ -317,10 +317,10 @@ def test_font_directory_issue_points_to_library():
 
 def test_lost_marker_has_a_panel_without_guessing_the_root_field(tmp_path):
     root = tmp_path / "media"
-    library_roots.ensure_root(tmp_path, root, demo=True)
+    library_roots.ensure_root(tmp_path, root)
     (root / library_roots.MARKER).unlink()
     with pytest.raises(MediaError) as exc:
-        library_roots.ensure_root(tmp_path, root, demo=True)
+        library_roots.ensure_root(tmp_path, root)
     issue = exc.value.issue()
     assert issue["code"] == "LIBRARY_UNMOUNTED"
     assert issue["settings"] == {"section": "library", "panel": "roots"}

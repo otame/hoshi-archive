@@ -84,7 +84,8 @@ export type SubtitleAutofill = Model<"SubtitleAutofill">;
 export type CollectionSubscription = Model<"CollectionSubscription">;
 export type TrackingDashboard = Model<"TrackingDashboard">;
 export type TrackingCard = Model<"TrackingCard">;
-export type NavBadges = Model<"NavBadges">;
+export type PendingList = Model<"PendingList">;
+export type PendingItem = Model<"PendingItem">;
 
 // ---- 动态 ----
 export type ActivityQuery = NonNullable<paths["/api/activity"]["get"]["parameters"]["query"]>;

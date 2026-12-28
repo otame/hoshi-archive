@@ -1459,3 +1459,86 @@ img.is-mixed-logo {
 }
 
 } /* @layer pages */
+
+@layer base {
+.topbar { box-shadow: none; }
+}
+@layer quiet {
+.topbar { min-height: 56px; }
+/* 顶栏平时透明，滚动后才出现材质 */
+.topbar { background: transparent; }
+.topbar.is-raised { background: var(--topbar-bg); backdrop-filter: var(--blur-strong); -webkit-backdrop-filter: var(--blur-strong); }
+}
+@layer base {
+.topbar { border-bottom: .5px solid transparent; }
+.topbar.is-raised { border-bottom-color: var(--line); }
+}
+@layer quiet {
+@media (min-width: 761px) {
+  .workspace-shell { display: block; }
+  .workspace-shell:has(.topbar.is-raised) .sidebar::before { opacity: 1; }
+  .topbar {
+    position: fixed; top: 0; right: 0; z-index: 31; height: 64px; min-height: 0;
+    background: transparent; border: 0; backdrop-filter: none;
+  }
+  .topbar.is-raised { background: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; }
+}
+}
+@layer base {
+@media (min-width: 761px) {
+  .workspace-content { padding-top: 88px; padding-left: 48px; padding-right: 48px; }
+}
+}
+@layer quiet {
+@media (min-width: 761px) {
+  .topbar { padding: 0 var(--page-edge) 0 0; }
+}
+/* ---- 详情页头图：铺满整宽的封面取色背景，不再是卡片 ---- */
+.hero { padding: 12px 0 8px; background: transparent; border: 0; border-radius: 0; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; overflow: visible; }
+.hero .backdrop {
+  left: 50%; right: auto; width: 100vw; transform: translateX(-50%); top: -200px; bottom: -80px; border-radius: 0; z-index: 0;
+  -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent);
+}
+.hero .backdrop img { inset: -60px; width: calc(100% + 120px); height: calc(100% + 120px); filter: blur(70px) saturate(1.7); opacity: .3; }
+html:root:root[data-theme="dark"] .hero .backdrop img { opacity: .5; }
+@media (prefers-color-scheme: dark) { html:root:root:not([data-theme="light"]) .hero .backdrop img { opacity: .5; }
+}
+.hero .backdrop::after { display: none; }
+.hero h1 { font: 700 40px/1.12 var(--font-num); color: var(--ink); background: none; -webkit-text-fill-color: currentColor; }
+@media (min-width: 761px) {
+  .topbar { gap: 8px; }
+}
+.topbar { animation: app-bar-in .55s var(--spring) backwards; }
+.topbar { animation-delay: .1s; }
+.workspace-content { animation: app-page-in .18s var(--ease-out) backwards; }
+@media (prefers-reduced-motion: reduce) {
+  .topbar, .workspace-content { animation: none; }
+}
+}
+@layer base {
+.brand-name b { font-size: 20px; font-weight: 700; line-height: 1.2; color: var(--ink); }
+button.back {
+  background: transparent;
+}
+button.back {
+  font-size: 13.5px;
+}
+}
+@layer starlight {
+.brand-name b {
+  letter-spacing: 0.04em;
+}
+@media (min-width: 761px) and (max-width: 1128px) {
+  .topbar {
+    --tools-w: var(--nav-tools, 284px);
+  }
+}
+.hero h1 {
+  letter-spacing: -0.01em;
+}
+@media (max-width: 760px) {
+  .topbar.is-raised {
+    background: var(--topbar-bg);
+  }
+}
+}

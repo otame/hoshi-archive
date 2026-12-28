@@ -90,6 +90,7 @@ OPERATIONS = {
     "GET /api/operations/{name}": ("get_operation", "system", READ, "单个接口的参数和请求体"),
     "GET /api/health": ("get_health", "system", READ, "服务版本、模式和后台任务状态"),
     "GET /api/activity": ("list_activity", "system", READ, "活动日志，支持按关键动态、分类、待处理状态和片单筛选，新的在前"),
+    "GET /api/pending": ("list_pending", "system", READ, "现在等人处理的事：订阅出错、片单卡住、洗版没换完、外部服务连不上"),
     # 登录
     "GET /api/auth/session": ("get_session", "auth", READ, "是否需要登录、当前是否已登录"),
     "POST /api/auth/login": ("login", "auth", WRITE, "用管理员密码登录，返回会话 Cookie"),
@@ -359,7 +360,6 @@ OPERATIONS = {
     ),
     # 追番
     "GET /api/tracking/dashboard": ("get_tracking_dashboard", "tracking", READ, "每周放送表和新到的集"),
-    "GET /api/tracking/badges": ("get_badges", "tracking", READ, "导航栏上的待处理数量"),
     "GET /api/tracking/season-end": ("get_season_end", "tracking", READ, "各部追番的季度完结处理安排"),
     "GET /api/tracking/mikan/search": ("search_mikan", "tracking", READ, "在 Mikan 搜索番组"),
     "GET /api/tracking/mikan/{bangumi_id}/subgroups": (
@@ -390,7 +390,7 @@ OPERATIONS = {
         "poll_all_subscriptions", "tracking", WRITE, "立即检查全部订阅源，命中的新集会开始下载",
     ),
     "POST /api/demo/tracking/advance": (
-        "advance_demo_tracking", "tracking", WRITE, "仅演示模式：推进时钟或放出新集",
+        "advance_demo_tracking", "tracking", WRITE, "仅离线测试环境：推进时钟或放出新集",
     ),
     # 洗版
     "GET /api/upgrade": ("get_upgrade_overview", "upgrade", READ, "洗版的等待、下载和待处理数量"),
@@ -577,9 +577,11 @@ def install(app):
         effect: Literal[*EFFECTS] | None = Query(None, description="只列出这种影响程度"),
     ):
         items = []
+        # 离线测试环境专用的接口在正式环境里没有注册，也就不列出来。
+        served = request.app.openapi()["paths"]
         for address, (name, belongs, impact, summary) in OPERATIONS.items():
-            if group in (None, belongs) and effect in (None, impact):
-                method, path = address.split(" ", 1)
+            method, path = address.split(" ", 1)
+            if path in served and group in (None, belongs) and effect in (None, impact):
                 items.append(
                     {
                         "name": name, "method": method, "path": path,
@@ -599,10 +601,10 @@ def install(app):
         name: str,
         response: bool = Query(False, description="是否带上响应的结构，有些很长"),
     ):
-        if name not in _BY_NAME:
-            raise HTTPException(404, "没有这个接口，请从 /api/operations 里选名称")
-        method, path = _BY_NAME[name]
         schema = request.app.openapi()
+        method, path = _BY_NAME.get(name, ("", ""))
+        if path not in schema["paths"]:
+            raise HTTPException(404, "没有这个接口，请从 /api/operations 里选名称")
         operation = dict(schema["paths"][path][method.lower()])
         if not response:
             operation.pop("responses", None)

@@ -172,7 +172,6 @@ def test_config(request: Request, payload: rq.ConnectionTest):
             config[service],
             writable=service != "download_root",
             create=same_saved,
-            demo=mode == "demo",
         )
         if result["ok"] and service != "download_root" and same_saved:
             # Only the folder in use can be accepted again after its marker was lost.

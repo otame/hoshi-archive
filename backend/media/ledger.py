@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 from ..db import TRANSFER, TRANSFER_DEMO, change_stamp, connect, operations_path
+from ..release_groups import TRAILING_GROUP, spelling, tag_members
 from ..storage import json_dict
 from .core import token
 from .subtitles import database
@@ -80,15 +81,9 @@ _TECH_QUALITY_RE = re.compile(
 )
 _LEADING_GROUP_RE = re.compile(r"^\s*[\[【]([^\]】]{1,48})[\]】]\s*(?=\S)")
 _SQUARE_TAG_RE = re.compile(r"\[([^\[\]]{1,120})\]|【([^【】]{1,120})】")
-_JOINT_GROUP_SPLIT_RE = re.compile(r"\s*(?:[&+/×、|]|\s[xX]\s)\s*")
 _LEADING_PLATFORM_TAG_RE = re.compile(
     r"^(?:Baha|B[- ]?Global|BGlobal|ABEMA|Crunchyroll|CR|Viu|Netflix|NF|AMZN|DSNP|Bilibili|AT[- ]?X|BS11|TOKYO\s*MX)"
     r"(?:\s+(?:\d{3,4}[pi]|WEB|AAC|AVC|HEVC|MP4|CHT|CHS))?$",
-    re.IGNORECASE,
-)
-_SCENE_SUFFIX_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._]{0,40}$")
-_SCENE_PREFIX_TAIL_RE = re.compile(
-    r"(?:[\]\)]|(?<![a-z0-9])(?:BDRip|BluRay|HEVC|AV1|[xh]\.?26[45]|\d{3,4}p))$",
     re.IGNORECASE,
 )
 _WINDOWS_PATH_RE = re.compile(r"^(?:[A-Za-z]:[/\\]|//|\\\\)")
@@ -367,49 +362,18 @@ def _strip_leading_group(text: str) -> str:
     return text[match.end() :]
 
 
-def _normalize_group_token(value: str) -> str:
-    cleaned = re.sub(r"[,，]\s*rev\d*$", "", str(value or "").strip(), flags=re.IGNORECASE)
-    return re.sub(r"[\s_.-]+", "", unicodedata.normalize("NFKC", cleaned).casefold())
-
-
-def _extract_scene_group_suffix(clean: str) -> str:
-    """Bounded O(n) parser for trailing scene group tags like '...1080p-VCB-Studio.mkv'."""
-    text = clean.rstrip()
-    if not text:
-        return ""
-    dot = text.rfind(".")
-    if 0 < dot < len(text) - 1:
-        ext = text[dot + 1 :]
-        if 2 <= len(ext) <= 5 and ext.isalnum():
-            text = text[:dot]
-    sep_idx = max(text.rfind("-"), text.rfind("–"))
-    if sep_idx <= 0 or sep_idx >= len(text) - 1:
-        return ""
-    candidate = text[sep_idx + 1 :].strip()
-    if not _SCENE_SUFFIX_TOKEN_RE.fullmatch(candidate):
-        return ""
-    before = text[:sep_idx].rstrip()
-    if not before or not _SCENE_PREFIX_TAIL_RE.search(before):
-        return ""
-    return candidate
-
-
 def _known_group_source(clean: str) -> str:
     """Infer bd/web from known single-tier release groups in square/CJK brackets or scene suffixes."""
-    candidates: list[str] = []
-    for match in _SQUARE_TAG_RE.finditer(clean):
-        tag = match.group(1) or match.group(2) or ""
-        for part in _JOINT_GROUP_SPLIT_RE.split(tag):
-            norm = _normalize_group_token(part)
-            if norm:
-                candidates.append(norm)
-    suffix = _extract_scene_group_suffix(clean)
-    if suffix:
-        norm = _normalize_group_token(suffix)
-        if norm:
-            candidates.append(norm)
-    has_web = any(c in _KNOWN_WEB_GROUPS for c in candidates)
-    has_bd = any(c in _KNOWN_BD_GROUPS for c in candidates)
+    names = [
+        part
+        for match in _SQUARE_TAG_RE.finditer(clean)
+        for part in tag_members(match.group(1) or match.group(2) or "")
+    ]
+    if suffix := TRAILING_GROUP.search(clean):
+        names.append(suffix[2])
+    groups = {spelling(name) for name in names}
+    has_web = not groups.isdisjoint(_KNOWN_WEB_GROUPS)
+    has_bd = not groups.isdisjoint(_KNOWN_BD_GROUPS)
     if has_web and not has_bd:
         return "web"
     if has_bd and not has_web:

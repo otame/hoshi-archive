@@ -311,7 +311,7 @@ def write(data_dir, config, job, now):
     Returns the error code, if any."""
     root, dst, inputs = Path(job["root"]), Path(job["dest"]), json.loads(job["inputs"])
     try:
-        ensure_root(data_dir, root, demo=config.get("mode") == "demo", register=False)
+        ensure_root(data_dir, root, register=False)
         folder = publish.staging_directory(dst, root, config, 0)
         file = folder / f"stage-{job['id']}.part"
         # Stored first, so that a file on the disk always has a job that knows it.

@@ -511,13 +511,9 @@ def _relocate_proofs(db, mapping):
             )
 
 
-def _move(db, root, rows, *, reverse):
+def _move(db, root, moves):
     # Creating links across the whole plan first retains every original name if
     # even one new directory is unavailable. No replace-on-rename is used.
-    moves = [
-        (Path(new if reverse else old), Path(old if reverse else new), sig)
-        for old, new, sig in rows
-    ]
     for origin, target, sig in moves:
         _checked(root, origin, target, sig, resume=True)
     for origin, target, sig in moves:
@@ -575,7 +571,7 @@ def _move(db, root, rows, *, reverse):
                 raise
 
 
-def _run(data_dir, config, collection, apply, reverse):
+def _run(data_dir, config, collection, apply):
     result = {"files": [], "count": 0}
     if (
         collection["work"]["kind"] != "tv"
@@ -597,29 +593,27 @@ def _run(data_dir, config, collection, apply, reverse):
         }
         pending = []
         # A partially completed older upgrade keeps its own recovery boundary.
-        # Its completed records are evidence, never rollback actions for this release.
         resume_previous = False
         for journal in ("layout_moves", "season_layout_moves"):
-            if journal not in tables or (reverse and journal == "layout_moves"):
+            if journal not in tables:
                 continue
-            if not reverse:
-                other = db.execute(
-                    f"SELECT old FROM {journal} WHERE show_root=? AND done=0 AND collection<>? LIMIT 1",
-                    (folded_path(show), cid),
-                ).fetchone()
-                if other:
-                    _conflict(other["old"], "这部作品的其他片单正在迁移")
+            other = db.execute(
+                f"SELECT old FROM {journal} WHERE show_root=? AND done=0 AND collection<>? LIMIT 1",
+                (folded_path(show), cid),
+            ).fetchone()
+            if other:
+                _conflict(other["old"], "这部作品的其他片单正在迁移")
             pending = [
                 (Path(r["old"]), Path(r["new"]), json.loads(r["signature"]))
                 for r in db.execute(
-                    f"SELECT old,new,signature FROM {journal} WHERE collection=? AND (done=0 OR ?) ORDER BY old",
-                    (cid, reverse),
+                    f"SELECT old,new,signature FROM {journal} WHERE collection=? AND done=0 ORDER BY old",
+                    (cid,),
                 )
             ]
             if pending:
                 resume_previous = journal == "layout_moves"
                 break
-        if reverse or pending:
+        if pending:
             rows = pending
         else:
             rows = []
@@ -670,8 +664,8 @@ def _run(data_dir, config, collection, apply, reverse):
         for old, new, sig in rows:
             _checked(
                 root,
-                new if reverse else old,
-                old if reverse else new,
+                old,
+                new,
                 sig,
                 resume=bool(pending),
             )
@@ -703,36 +697,20 @@ def _run(data_dir, config, collection, apply, reverse):
             )
             db.commit()  # Recoverable evidence before the first filesystem change.
             db.execute("BEGIN IMMEDIATE")
-        _move(db, root, rows, reverse=reverse)
-        if reverse:
-            db.executemany(
-                "DELETE FROM season_layout_moves WHERE old=?",
-                [(str(old),) for old, _, _ in rows],
-            )
-        else:
-            journal = "layout_moves" if resume_previous else "season_layout_moves"
-            db.executemany(
-                f"UPDATE {journal} SET done=1 WHERE old=?",
-                [(str(old),) for old, _, _ in rows],
-            )
+        _move(db, root, rows)
+        journal = "layout_moves" if resume_previous else "season_layout_moves"
+        db.executemany(
+            f"UPDATE {journal} SET done=1 WHERE old=?",
+            [(str(old),) for old, _, _ in rows],
+        )
         return result
 
 
 def migrate_layout(data_dir, config, collection, *, apply=False):
     """Preview or perform the entire registered old TV layout for a collection."""
     try:
-        return _run(data_dir, config, collection, apply, False)
+        return _run(data_dir, config, collection, apply)
     except OSError as exc:
         _conflict(
             exc.filename or collection["id"], f"文件操作未完成（{exc.errno}），可重试"
-        )
-
-
-def rollback_layout(data_dir, config, collection, *, apply=False):
-    """Restore exactly the journalled names before rolling back an application version."""
-    try:
-        return _run(data_dir, config, collection, apply, True)
-    except OSError as exc:
-        _conflict(
-            exc.filename or collection["id"], f"旧名称恢复未完成（{exc.errno}），可重试"
         )

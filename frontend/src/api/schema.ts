@@ -1362,7 +1362,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 仅演示模式：推进时钟或放出新集 */
+        /** 仅离线测试环境：推进时钟或放出新集 */
         post: operations["advance_demo_tracking"];
         delete?: never;
         options?: never;
@@ -1569,6 +1569,23 @@ export interface paths {
         };
         /** 单个接口的参数和请求体 */
         get: operations["get_operation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/pending": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 现在等人处理的事：订阅出错、片单卡住、洗版没换完、外部服务连不上 */
+        get: operations["list_pending"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2128,23 +2145,6 @@ export interface paths {
         put?: never;
         /** 按订阅规则预览会下载哪些条目 */
         post: operations["preview_subscription"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/tracking/badges": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** 导航栏上的待处理数量 */
-        get: operations["get_badges"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -5840,15 +5840,6 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** NavBadges */
-        NavBadges: {
-            /** Collections Issues */
-            collections_issues: number;
-            /** Tracking Decisions */
-            tracking_decisions: number;
-        } & {
-            [key: string]: unknown;
-        };
         /**
          * OldExtra
          * @description 旧版的一个特典。
@@ -6717,6 +6708,52 @@ export interface components {
              * @description 下载器或 Plex 看到的路径前缀
              */
             remote: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PendingItem */
+        PendingItem: {
+            /**
+             * Action
+             * @description 直接能做的事：poll 重新拉取订阅，retry 重新检查片单，open 打开片单处理，settings 去设置
+             * @enum {string}
+             */
+            action: "poll" | "retry" | "open" | "settings";
+            /**
+             * Collection Id
+             * @description 不属于某张片单的问题为 null
+             */
+            collection_id?: string | null;
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "subscription" | "collection" | "upgrade" | "subtitle" | "service";
+            /**
+             * Message
+             * @description 卡在哪里，或者在等什么决定
+             */
+            message: string;
+            /** Poster */
+            poster?: string | null;
+            /**
+             * Settings Section
+             * @description action 为 settings 时要打开的设置分区
+             */
+            settings_section?: string | null;
+            /** Title */
+            title: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PendingList */
+        PendingList: {
+            /** Items */
+            items: components["schemas"]["PendingItem"][];
+            /** Total */
+            total: number;
         } & {
             [key: string]: unknown;
         };
@@ -10264,14 +10301,11 @@ export interface components {
              * @description 片库里一共有多少张片单
              */
             collections_total: number;
-            /** Decisions Needed */
-            decisions_needed: components["schemas"]["TrackingDecision"][];
             /**
              * Mode
              * @enum {string}
              */
             mode: "demo" | "live";
-            nav_badges: components["schemas"]["NavBadges"];
             /** Recent Arrivals */
             recent_arrivals: components["schemas"]["TrackingArrival"][];
             /** Schedule */
@@ -10284,25 +10318,6 @@ export interface components {
             tracking_summary: components["schemas"]["TrackingSummary"];
             /** Unscheduled */
             unscheduled: components["schemas"]["TrackingCard"][];
-        } & {
-            [key: string]: unknown;
-        };
-        /** TrackingDecision */
-        TrackingDecision: {
-            /** Action Label */
-            action_label: string;
-            /** Collection Id */
-            collection_id: string;
-            /** Id */
-            id: string;
-            /** Kind */
-            kind: string;
-            /** Poster */
-            poster?: string | null;
-            /** Summary */
-            summary: string;
-            /** Title */
-            title: string;
         } & {
             [key: string]: unknown;
         };
@@ -15202,6 +15217,35 @@ export interface operations {
             };
         };
     };
+    list_pending: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingList"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     apply_plan: {
         parameters: {
             query?: never;
@@ -16245,35 +16289,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
-                };
-            };
-            /** @description 参数或请求体有误，detail 是中文说明 */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
-        };
-    };
-    get_badges: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 成功 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NavBadges"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

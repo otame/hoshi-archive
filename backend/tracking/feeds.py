@@ -1,19 +1,15 @@
-"""RSS feed fetchers, Mikan adapter, SSRF-protected custom RSS, and demo fixtures."""
+"""RSS feed fetchers, Mikan adapter, and SSRF-protected custom RSS."""
 
-import hashlib
 import http.client
 import ipaddress
-import json
 import re
 import socket
 import ssl
 import threading
 import time
-from datetime import UTC, datetime
 from pathlib import Path
 from urllib import error, request
-from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit
-from xml.sax.saxutils import escape as xml_escape
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -33,6 +29,7 @@ from ..transfers.sources import (
 )
 from ..transfers.torrents import TransferError, magnet_payload
 from ..transfers.transport import Http, conditional_headers, conditional_result
+from . import demo
 
 MAX_CUSTOM_RSS_BYTES = 4 * 1024 * 1024
 MAX_REDIRECTS = 3
@@ -72,7 +69,6 @@ KEYWORD_FEEDS: dict[str, dict] = {
     },
 }
 FEED_TYPES = frozenset({"mikan", "custom_rss", *KEYWORD_FEEDS})
-_DEMO_LOCK = threading.Lock()
 _FEED_CACHE_LOCK = threading.Lock()
 _FEED_CACHE: dict[tuple, tuple[float, dict]] = {}
 _FEED_INFLIGHT: dict[tuple, threading.Event] = {}
@@ -82,21 +78,6 @@ def clear_feed_cache() -> None:
     with _FEED_CACHE_LOCK:
         _FEED_CACHE.clear()
 _HEX_HASH_RE = re.compile(r"([a-fA-F0-9]{40}|[a-fA-F0-9]{64})")
-_DEMO_MIKAN_CATALOG = (
-    ("9001", "星轨档案", "/art/cover-1.jpg"),
-    ("9002", "星路观察局", "/art/cover-1.jpg"),
-    ("9003", "轨道来信", "/art/cover-2.jpg"),
-    ("9004", "潮汐电台", "/art/cover-3.jpg"),
-    ("9005", "群青列车", "/art/cover-4.jpg"),
-    ("9006", "雨后长街", "/art/cover-5.jpg"),
-    ("9007", "零号天文台", "/art/cover-6.jpg"),
-    ("9008", "轨道补录", "/art/cover-4.jpg"),
-)
-_DEMO_SUBGROUPS = (
-    ("382", "喵萌奶茶屋"),
-    ("370", "LoliHouse"),
-    ("583", "ANi"),
-)
 
 
 class AddressBlocked(TransferError):
@@ -522,16 +503,7 @@ def search_mikan(query: str, config: dict, *, mode: str) -> list[dict]:
         }
 
     if mode == "demo":
-        needle = q.casefold()
-        hits = [
-            result(bid, title, poster)
-            for bid, title, poster in _DEMO_MIKAN_CATALOG
-            if needle in title.casefold() or needle in bid
-        ]
-        if hits:
-            return hits
-        synthetic_id = str(9100 + (int(hashlib.sha1(q.encode()).hexdigest()[:4], 16) % 800))
-        return [result(synthetic_id, q, "/art/cover-1.jpg")]
+        return [result(*found) for found in demo.search_mikan(q)]
 
     html = _mikan_http(config).get(
         f"{base}/Home/Search", params={"searchstr": q}, until=_mikan_bangumi_list_read
@@ -751,17 +723,6 @@ def _mikan_group_table(block):
     return None
 
 
-def _demo_releases(bid: str, group: str) -> list[dict]:
-    title = next((t for i, t, _ in _DEMO_MIKAN_CATALOG if i == bid), "演示新番")
-    entries = sorted(_default_demo_entries(title, group, 1), key=lambda e: e["pub"], reverse=True)
-    return [
-        _release_row(
-            e["title"], f"{e['size'] / 1024**2:.1f} MB", e["pub"][:16].replace("T", " ")
-        )
-        for e in entries
-    ]
-
-
 def mikan_subgroups(bangumi_id: str, config: dict, *, mode: str) -> list[dict]:
     """Every subgroup of a bangumi and the day it last published, without its releases.
 
@@ -770,8 +731,8 @@ def mikan_subgroups(bangumi_id: str, config: dict, *, mode: str) -> list[dict]:
     bid = _mikan_id(bangumi_id, "番剧")
     if mode == "demo":
         return [
-            _subgroup_entry(bid, sid, name, _demo_releases(bid, name)[0]["published"][:10], config)
-            for sid, name in _DEMO_SUBGROUPS
+            _subgroup_entry(bid, sid, name, demo.releases(bid, name)[0][2][:10], config)
+            for sid, name in demo.SUBGROUPS
         ]
     base = mikan_base_url(config)
     html = _mikan_http(config).get(
@@ -803,8 +764,9 @@ def mikan_subgroup_releases(
     bid = _mikan_id(bangumi_id, "番剧")
     sid = _mikan_id(subgroup_id, "字幕组")
     if mode == "demo":
-        name = dict(_DEMO_SUBGROUPS).get(sid, "演示字幕组")
-        return _subgroup_releases(bid, sid, _demo_releases(bid, name), more=False, config=config)
+        name = dict(demo.SUBGROUPS).get(sid, "演示字幕组")
+        releases = [_release_row(*r) for r in demo.releases(bid, name)]
+        return _subgroup_releases(bid, sid, releases, more=False, config=config)
     html = _mikan_http(config).get(
         f"{mikan_base_url(config)}/Home/ExpandEpisodeTable",
         params={"bangumiId": bid, "subtitleGroupId": sid, "take": MIKAN_RELEASES_SHOWN + 1},
@@ -988,215 +950,6 @@ def parse_tracking_feed(
     return items
 
 
-# --- Demo offline Mikan feed simulator ---
-
-
-def _demo_state_path(data_dir: Path | str) -> Path:
-    return Path(data_dir) / "tracking-demo-state.json"
-
-
-def _load_demo_state(data_dir: Path | str) -> dict:
-    path = _demo_state_path(data_dir)
-    if not path.is_file():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _save_demo_state(data_dir: Path | str, state: dict) -> None:
-    path = _demo_state_path(data_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-def demo_feed_key(feed_spec: dict, collection: dict | None = None) -> str:
-    if collection and collection.get("id"):
-        return f"col:{collection['id']}"
-    if feed_spec.get("bangumi_id"):
-        return f"mikan:{feed_spec['bangumi_id']}:{feed_spec.get('subgroup_id', '')}"
-    if feed_spec.get("keyword"):
-        return f"{feed_spec.get('type', 'dmhy')}:{feed_spec['keyword']}"
-    return f"url:{digest(str(feed_spec.get('url', 'demo')))[:12]}"
-
-
-def _default_demo_entries(title: str, group: str, season: int) -> list[dict]:
-    """Initial demo feed showcasing E01/E02 hits, E02.5 recap skip, 720p skip, and batch skip."""
-    return [
-        {
-            "ep": 1,
-            "rev": 1,
-            "title": f"[{group}][{title}][01][1080p][简日双语][WEB-DL]",
-            "size": 420 * 1024 * 1024,
-            "recipe": f"rss_ep:{season}:1:1",
-            "pub": "2026-10-08T12:00:00+00:00",
-        },
-        {
-            "ep": 2,
-            "rev": 1,
-            "title": f"[{group}][{title}][02][1080p][简日双语][WEB-DL]",
-            "size": 435 * 1024 * 1024,
-            "recipe": f"rss_ep:{season}:2:1",
-            "pub": "2026-10-15T12:00:00+00:00",
-        },
-        {
-            "ep": 2,
-            "rev": 1,
-            "special": True,
-            "title": f"[{group}][{title}][02.5 总集篇][1080p][简日双语][WEB-DL]",
-            "size": 310 * 1024 * 1024,
-            "recipe": "",
-            "pub": "2026-10-16T12:00:00+00:00",
-        },
-        {
-            "ep": 1,
-            "rev": 1,
-            "title": f"[{group}][{title}][01][720p][简日双语][WEB-DL]",
-            "size": 210 * 1024 * 1024,
-            "recipe": "",
-            "pub": "2026-10-08T12:05:00+00:00",
-        },
-        {
-            "ep": 1,
-            "rev": 1,
-            "title": f"[{group}][{title}][01-02 合集][1080p][WEB-DL]",
-            "size": 850 * 1024 * 1024,
-            "recipe": "",
-            "pub": "2026-10-15T12:10:00+00:00",
-        },
-    ]
-
-
-def mutate_demo_feed(
-    data_dir: Path | str,
-    collection: dict,
-    *,
-    action: str,
-    group: str = "喵萌奶茶屋",
-    episode: int | None = None,
-    fin: bool = False,
-    season: int | None = None,
-    custom_entries: list[dict] | None = None,
-) -> list[dict]:
-    """Advance or customize the offline demo RSS feed for a collection."""
-    title = collection["work"]["title"]
-    targets = collection.get("targets") or []
-    eff_season = (
-        int(season)
-        if season is not None
-        else int(next((t.get("season", 1) for t in targets if t.get("season") is not None), 1))
-    )
-    key = demo_feed_key({}, collection)
-    with _DEMO_LOCK:
-        state = _load_demo_state(data_dir)
-        entries = list(state.get(key) or _default_demo_entries(title, group, eff_season))
-        if action == "reset":
-            entries = _default_demo_entries(title, group, eff_season)
-        elif action == "set" and custom_entries is not None:
-            entries = list(custom_entries)
-        elif action == "v2":
-            ep_num = int(episode or 2)
-            entries.append(
-                {
-                    "ep": ep_num,
-                    "rev": 2,
-                    "title": f"[{group}][{title}][{ep_num:02d}v2][1080p][简日双语][WEB-DL]",
-                    "size": 438 * 1024 * 1024,
-                    "recipe": f"rss_ep:{eff_season}:{ep_num}:2",
-                    "pub": datetime.now(UTC).isoformat(timespec="seconds"),
-                }
-            )
-        elif action == "next_episode":
-            existing_eps = [
-                int(e["ep"])
-                for e in entries
-                if e.get("recipe") and not e.get("special")
-            ]
-            ep_num = int(episode) if episode is not None else (max(existing_eps, default=0) + 1)
-            fin_tag = " FIN" if fin else ""
-            entries.append(
-                {
-                    "ep": ep_num,
-                    "rev": 1,
-                    "title": f"[{group}][{title}][{ep_num:02d}{fin_tag}][1080p][简日双语][WEB-DL]",
-                    "size": 440 * 1024 * 1024,
-                    "recipe": f"rss_ep:{eff_season}:{ep_num}:1",
-                    "pub": datetime.now(UTC).isoformat(timespec="seconds"),
-                }
-            )
-        elif action == "fin":
-            total = int(episode or len(targets) or 6)
-            existing_eps = {
-                int(e["ep"])
-                for e in entries
-                if e.get("recipe") and not e.get("special")
-            }
-            for ep_num in range(1, total + 1):
-                if ep_num in existing_eps and ep_num < total:
-                    continue
-                if ep_num in existing_eps and ep_num == total:
-                    # Add FIN marker item for final episode if not already marked FIN
-                    if any(
-                        int(e.get("ep", 0)) == total and "FIN" in e.get("title", "")
-                        for e in entries
-                    ):
-                        continue
-                fin_tag = " FIN" if ep_num == total else ""
-                entries.append(
-                    {
-                        "ep": ep_num,
-                        "rev": 1,
-                        "title": f"[{group}][{title}][{ep_num:02d}{fin_tag}][1080p][简日双语][WEB-DL]",
-                        "size": 442 * 1024 * 1024,
-                        "recipe": f"rss_ep:{eff_season}:{ep_num}:1",
-                        "pub": datetime.now(UTC).isoformat(timespec="seconds"),
-                    }
-                )
-        state[key] = entries
-        _save_demo_state(data_dir, state)
-        return entries
-
-
-def _build_demo_rss_xml(entries: list[dict], base: str, channel_title: str) -> bytes:
-    parts = [
-        '<?xml version="1.0" encoding="utf-8"?>',
-        '<rss version="2.0" xmlns:hoshi="https://hoshi.local/ns">',
-        "<channel>",
-        f"<title>{xml_escape(channel_title)}</title>",
-    ]
-    for idx, entry in enumerate(entries):
-        title = entry["title"]
-        ih = entry.get("infohash") or hashlib.sha1(
-            f"demo-rss:{title}:{entry.get('recipe', '')}".encode()
-        ).hexdigest()
-        magnet = f"magnet:?xt=urn:btih:{ih}&dn={quote(title)}"
-        guid = entry.get("guid") or f"demo-guid-{ih[:16]}-{idx}"
-        size = int(entry.get("size") or 420 * 1024 * 1024)
-        pub = entry.get("pub") or "2026-10-15T12:00:00+00:00"
-        recipe = entry.get("recipe") or ""
-        parts.append("<item>")
-        parts.append(f"<guid isPermaLink=\"false\">{xml_escape(guid)}</guid>")
-        parts.append(f"<link>{xml_escape(base + '/Home/Episode/' + ih)}</link>")
-        parts.append(f"<title>{xml_escape(title)}</title>")
-        parts.append(
-            f'<torrent xmlns="https://mikanani.me/0.1/">'
-            f"<link>{xml_escape(base + '/Home/Episode/' + ih)}</link>"
-            f"<contentLength>{size}</contentLength>"
-            f"<pubDate>{xml_escape(pub)}</pubDate>"
-            f"</torrent>"
-        )
-        parts.append(
-            f'<enclosure type="application/x-bittorrent" length="{size}" url="{xml_escape(magnet)}" />'
-        )
-        if recipe:
-            parts.append(f"<hoshi:recipe>{xml_escape(recipe)}</hoshi:recipe>")
-        parts.append("</item>")
-    parts.append("</channel></rss>")
-    return "\n".join(parts).encode("utf-8")
-
-
 def fetch_feed(
     feed_spec: dict,
     config: dict,
@@ -1217,37 +970,10 @@ def fetch_feed(
 
     if mode == "demo" and not feed_spec.get("_force_live"):
         base = mikan_base_url(config)
-        title = (
-            (work or {}).get("title")
-            or (collection or {}).get("work", {}).get("title")
-            or feed_spec.get("keyword")
-            or "演示新番"
-        )
-        subgroup_name = str(feed_spec.get("subgroup_name") or "").strip()
-        if not subgroup_name and feed_spec.get("subgroup_id"):
-            subgroup_name = next(
-                (n for sid, n in _DEMO_SUBGROUPS if sid == str(feed_spec["subgroup_id"])),
-                "喵萌奶茶屋",
-            )
-        group = subgroup_name or "喵萌奶茶屋"
-        targets = (collection or {}).get("targets") or []
-        season = int(
-            next((t.get("season", 1) for t in targets if t.get("season") is not None), 1)
-        )
-        entries = None
-        if data_dir is not None:
-            key = demo_feed_key(feed_spec, collection)
-            with _DEMO_LOCK:
-                saved = _load_demo_state(data_dir).get(key)
-                if saved is not None:
-                    entries = saved
-        if entries is None:
-            entries = _default_demo_entries(title, group, season)
-        xml_bytes = _build_demo_rss_xml(entries, base, f"Mikan Demo - {title}")
-        items = parse_tracking_feed(xml_bytes, feed_type, base, config)
+        xml_bytes = demo.feed_xml(feed_spec, base, data_dir, work, collection)
         return {
             "status": 200,
-            "items": items,
+            "items": parse_tracking_feed(xml_bytes, feed_type, base, config),
             "etag": digest(xml_bytes.decode("utf-8", "replace"))[:16],
             "last_modified": last_modified,
         }

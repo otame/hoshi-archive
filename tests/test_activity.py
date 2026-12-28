@@ -204,6 +204,11 @@ def test_global_errors_stop_needing_attention_after_a_later_success(tmp_path):
         # 扫描和海报墙还没有成功过，仍待处理
         assert flags["Plex 扫描请求失败"] is True
         assert flags["海报墙更新失败"] is True
+        # 待处理清单只列还没恢复的这两件，各自指到设置里对应的分区
+        todo = client.get("/api/pending").json()["items"]
+        assert [(i["title"], i["action"], i["settings_section"]) for i in todo] == [
+            ("海报墙更新失败", "settings", "bangumi"), ("Plex 扫描请求失败", "settings", "plex"),
+        ]
 
         # 恢复之后又出错，新的这条仍待处理，旧的那条不算
         lib.record_activity("plex_error", "授权过期")
@@ -243,6 +248,12 @@ def test_collection_errors_follow_the_collection_current_state(tmp_path):
             "字幕处理失败", "订阅拉取异常", "片单待处理", "处理失败",
         ]
         assert second["next_before"] is None
+        # 日志里的四条记录，清单上按现在的状态合成三件事：片单有后台失败时先说失败
+        todo = client.get("/api/pending").json()["items"]
+        assert [(i["kind"], i["action"]) for i in todo] == [
+            ("subscription", "poll"), ("collection", "retry"), ("subtitle", "open"),
+        ]
+        assert all(i["collection_id"] == cid and i["title"] for i in todo)
         assert _attention(client) == [
             ("字幕处理失败", True), ("订阅拉取异常", True), ("片单待处理", True),
             ("处理失败", True), ("片单待处理", False), ("创建片单", False),
@@ -259,6 +270,7 @@ def test_collection_errors_follow_the_collection_current_state(tmp_path):
             run("UPDATE subscriptions SET status='active', last_error='' WHERE id='sub'")
         lib.record_activity("subtitle_preview", "已生成整季字幕预览", cid)
         assert client.get("/api/activity").json()["attention_count"] == 0
+        assert client.get("/api/pending").json() == {"items": [], "total": 0}
         flags = dict(_attention(client))
         assert not any(
             flags[label] for label in ("处理失败", "片单待处理", "订阅拉取异常", "字幕处理失败")

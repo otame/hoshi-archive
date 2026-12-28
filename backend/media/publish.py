@@ -1512,7 +1512,7 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None, 
         and not plan.get("outside_extras")
     ):
         return result
-    ensure_root(data_dir, root, demo=config.get("mode") == "demo")
+    ensure_root(data_dir, root)
     order_allowed(data_dir, root, collection, claim=True)
     run = _PublishRun(
         data_dir=data_dir,

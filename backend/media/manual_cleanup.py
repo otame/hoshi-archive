@@ -438,7 +438,7 @@ def _inspect(library, ids):
                         "《" + "》《".join(others) + "》也在使用这个下载，请一起选择后再清理"
                     )
                 if c.get("library_root"):
-                    ensure_root(library.folder, c["library_root"], demo=mode != "live", register=False)
+                    ensure_root(library.folder, c["library_root"], register=False)
                 job = _job(library, config, qb, c, row, roots)
             except OSError:
                 item["skipped"].append({"title": row["title"], "reason": "无法读取下载目录，请稍后重试"})

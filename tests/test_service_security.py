@@ -165,7 +165,7 @@ def test_a_started_server_runs_for_real_whatever_the_environment_says(tmp_path):
             assert found.json()["settings"] == {"section": "metadata", "panel": "tmdb"}
             # 测试环境拨时钟的接口在这里不存在。
             turned = client.post("/api/demo/tracking/advance", json={"action": "reset_clock"})
-            assert turned.status_code == 404
+            assert turned.status_code in (404, 405)  # 有前端构建时由静态文件应答 405。
     finally:
         process.terminate()
         log = process.communicate(timeout=20)[1].decode(errors="replace")

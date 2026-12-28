@@ -2449,18 +2449,6 @@ def _build_plan_inner(data_dir, config, collection, assets, decisions=None):
     return plan
 
 
-def expand_candidate(entry: dict, shared_pool: dict | None) -> dict:
-    """将行内候选引用与共享候选池合并为完整候选对象。"""
-    ref = entry.get("ref")
-    if not ref or not isinstance(shared_pool, dict):
-        return entry
-    base = shared_pool.get(ref)
-    if not isinstance(base, dict):
-        return entry
-    merged = {**base, **{k: v for k, v in entry.items() if k != "ref"}}
-    return merged
-
-
 def _deduplicate_candidates(plan: dict) -> None:
     """跨多集重复出现的未分集字幕候选只存入共享池一次，各集保留引用与单集差异。
 

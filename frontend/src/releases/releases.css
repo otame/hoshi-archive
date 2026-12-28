@@ -200,7 +200,6 @@
   background: var(--hover);
 }
 .release-sources label:has(input:checked) {
-  background: var(--accent-soft);
   border-color: var(--accent-rim);
 }
 .release-origins {
@@ -562,3 +561,8 @@ small.entry-choice {
 }
 
 } /* @layer pages */
+
+@layer quiet {
+.release-sources label { border: 0; box-shadow: none; background: var(--raised); border-radius: 999px; color: var(--body); }
+.release-sources label:has(input:checked) { color: var(--ink); background: light-dark(var(--tab-bg), rgba(120,120,128,.26)); }
+}

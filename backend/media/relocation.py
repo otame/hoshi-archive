@@ -208,7 +208,7 @@ def _check_idle(db, cid, scope):
         _busy("还有文件正在写入")
 
 
-def plan(data_dir, config, collection, new_root, *, siblings=False, demo=False):
+def plan(data_dir, config, collection, new_root, *, siblings=False):
     """What moving `collection` into `new_root` would do; raises MediaError when it cannot.
 
     `siblings`: another collection of the same work uses the same library folder, so
@@ -224,7 +224,7 @@ def plan(data_dir, config, collection, new_root, *, siblings=False, demo=False):
     if old_root.is_relative_to(new_root) or new_root.is_relative_to(old_root):
         _conflict("新旧目录互相包含")
     # On an unmounted share every file looks gone; that must not read as "nothing to move".
-    ensure_root(data_dir, old_root, demo=demo, register=False)
+    ensure_root(data_dir, old_root, register=False)
     with database(data_dir) as db:
         show, expected = _show_folder(db, cid, old_root)
         if show is None:
@@ -460,21 +460,21 @@ def _summary(old_root, new_root, old_show, new_show, files, copied, **extra):
     }
 
 
-def relocate(data_dir, config, collection, new_root, *, siblings=False, demo=False):
+def relocate(data_dir, config, collection, new_root, *, siblings=False):
     """Move the collection's files into `new_root` and return what was done.
 
     The caller holds the library's work lock, points the collection at `new_root`
     afterwards and then calls ``clear``. Errors with a code in BUSY_CODES pass by
     themselves; the others need someone to look.
     """
-    resumed = resume(data_dir, config, collection, demo=demo)
+    resumed = resume(data_dir, config, collection)
     if resumed is not None:
         return resumed
-    found = plan(data_dir, config, collection, new_root, siblings=siblings, demo=demo)
+    found = plan(data_dir, config, collection, new_root, siblings=siblings)
     moves = found["moves"]
     if not moves:
         return _summary(found["old_root"], found["new_root"], found["show"], "", 0, 0)
-    ensure_root(data_dir, found["new_root"], demo=demo)
+    ensure_root(data_dir, found["new_root"])
     order_allowed(
         data_dir,
         found["new_root"],
@@ -551,7 +551,7 @@ def _old_folder(data_dir, collection, film):
     return None
 
 
-def follow(data_dir, config, collection, *, demo=False):
+def follow(data_dir, config, collection):
     """Catch up with a movie that was moved to another folder by hand.
 
     When the registered film is gone, the folder its old version was in and the folders
@@ -565,7 +565,7 @@ def follow(data_dir, config, collection, *, demo=False):
     film = _film(data_dir, collection)
     if film is None or film.exists() or film.is_symlink():
         return None
-    ensure_root(data_dir, root, demo=demo, register=False)
+    ensure_root(data_dir, root, register=False)
     places = [_old_folder(data_dir, collection, film)]
     places += [Path(p).parent for p in collection.get("plex_files") or ()]
     for folder in dict.fromkeys(p for p in places if p):
@@ -594,7 +594,7 @@ def follow(data_dir, config, collection, *, demo=False):
     return None
 
 
-def refolder(data_dir, config, collection, folder, *, demo=False):
+def refolder(data_dir, config, collection, folder):
     """Move a movie's files, extras included, into another folder of the same library.
 
     Journalled like ``relocate``: an interrupted move is finished by ``resume``.
@@ -606,7 +606,6 @@ def refolder(data_dir, config, collection, folder, *, demo=False):
         collection,
         scope,
         {old: Path(folder) / old.relative_to(scope) for old in _files(scope)},
-        demo=demo,
     )
     _tidy(scope, Path(collection["library_root"]).resolve())
     return scope
@@ -654,7 +653,7 @@ def inherited_name(data_dir, config, collection):
     return (film, stem) if handed_down else None
 
 
-def rename_film(data_dir, config, collection, film, stem, *, demo=False):
+def rename_film(data_dir, config, collection, film, stem):
     """Give a movie its own file name, along with the subtitles named after it."""
     videos = [
         folded_path(p.stem) for p in film.parent.iterdir() if p.suffix.lower() in VIDEO_SUFFIXES
@@ -669,14 +668,14 @@ def rename_film(data_dir, config, collection, film, stem, *, demo=False):
                 owner = max((v for v in videos if name.startswith(v + ".")), key=len, default="")
                 if owner == own:
                     names[path] = path.with_name(stem + path.name[len(film.stem) :])
-    _move_film(data_dir, config, collection, film.parent, names, demo=demo)
+    _move_film(data_dir, config, collection, film.parent, names)
     return names[film]
 
 
-def _move_film(data_dir, config, collection, scope, names, *, demo=False):
+def _move_film(data_dir, config, collection, scope, names):
     """Move files of one movie within its library: ``names`` maps each to its new path."""
     cid, root = str(collection["id"]), Path(collection["library_root"]).resolve()
-    ensure_root(data_dir, root, demo=demo, register=False)
+    ensure_root(data_dir, root, register=False)
     with database(data_dir) as db:
         _check_idle(db, cid, scope)
         moves = []
@@ -706,7 +705,7 @@ def _move_film(data_dir, config, collection, scope, names, *, demo=False):
     clear(data_dir, cid)
 
 
-def resume(data_dir, config, collection, *, demo=False):
+def resume(data_dir, config, collection):
     """Finish a move that was interrupted; None when this collection has none."""
     cid = str(collection["id"])
     with database(data_dir) as db:
@@ -719,7 +718,7 @@ def resume(data_dir, config, collection, *, demo=False):
     if not rows:
         return None
     new_root = Path(rows[0]["new_root"]).resolve()
-    ensure_root(data_dir, new_root, demo=demo, register=False)
+    ensure_root(data_dir, new_root, register=False)
     moves = [(Path(r["old"]), Path(r["new"]), json.loads(r["signature"])) for r in rows]
     copied = _run(data_dir, config, cid, moves, new_root)
     # Still the old folder, unless the collection was repointed just before the restart.

@@ -129,13 +129,13 @@ def search(collection, source, query, page):
 
 def web_search(collection, source, query, page):
     """同一字幕组的整包、单集和修订版。第二个蜜柑组只有散集。"""
-    from ..tracking.feeds import _DEMO_SUBGROUPS
+    from ..tracking.demo import SUBGROUPS
 
     if page:
         return [], False
     title = collection["work"]["title"]
     if source == "mikan":
-        group = dict(_DEMO_SUBGROUPS).get(query.split(":")[1], "演示字幕组")
+        group = dict(SUBGROUPS).get(query.split(":")[1], "演示字幕组")
     else:
         if not search(collection, source, query, 0)[0]:
             return [], False

@@ -200,8 +200,7 @@ button:active:not(:disabled) {
   transform: scale(0.97);
 }
 button.quiet,
-button.textbtn,
-button.back {
+button.textbtn {
   background: transparent;
 }
 button.textbtn:active:not(:disabled) {
@@ -214,13 +213,8 @@ button.danger {
 button.danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger) 22%, transparent);
 }
-button.back {
-  font-size: 13.5px;
-}
 
-input:not([type="checkbox"], [type="radio"]):not([type="file"]),
-textarea,
-select {
+input:not([type="checkbox"], [type="radio"]):not([type="file"]), textarea, select {
   background-color: var(--field);
   border: 1px solid transparent;
   border-radius: 10px;
@@ -228,13 +222,10 @@ select {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-input:not([type="checkbox"], [type="radio"]):hover,
-select:hover {
+input:not([type="checkbox"], [type="radio"]):hover, select:hover {
   border-color: var(--line-strong);
 }
-input:not([type="checkbox"], [type="radio"]):not([type="file"]):focus,
-textarea:focus,
-select:focus {
+input:not([type="checkbox"], [type="radio"]):not([type="file"]):focus, textarea:focus, select:focus {
   outline: none;
   border-color: color-mix(in srgb, var(--accent) 70%, transparent);
   box-shadow: 0 0 0 3.5px var(--accent-soft-solid);
@@ -269,8 +260,7 @@ code {
 
 /* 面板：一张纸，带一道几乎看不见的边（要压过 quiet 层的 box-shadow: none，留在 starlight 层） */
 @layer starlight {
-.panel,
-.download-list {
+.panel {
   box-shadow: var(--card-shadow);
 }
 } /* @layer starlight */
@@ -354,9 +344,6 @@ code {
 .brand:hover .brand-mark {
   transform: rotate(-10deg) scale(1.04);
 }
-.brand-name b {
-  letter-spacing: 0.04em;
-}
 /* 平板横屏给导航的角标预留空间，避免搜索框盖住末尾的标签。 */
 @media (min-width: 761px) and (max-width: 1128px) {
   :root[data-theme="light"] {
@@ -368,9 +355,6 @@ code {
       --nav-padding: clamp(8px, 4vw - 24px, 18px);
       --nav-tools: clamp(154px, 50vw - 280px, 284px);
     }
-  }
-  .topbar {
-    --tools-w: var(--nav-tools, 284px);
   }
   .sidebar nav a {
     padding-inline: var(--nav-padding, 18px);
@@ -411,10 +395,6 @@ code {
 html:root:root:root .search-bar {
   background: var(--material);
 }
-.nav-badge,
-.sidebar nav a.selected .nav-badge {
-  color: #fff;
-}
 .topmenu-list a:active,
 .topmenu-list > button:active {
   transform: none;
@@ -423,45 +403,6 @@ html:root:root:root .search-bar {
 /* ======================================================================
    五、海报墙
    ====================================================================== */
-/* 年份轻、季节重：数字退后半步，让「秋季」来说话 */
-.wall-stepper p {
-  align-items: baseline;
-  gap: 10px;
-}
-.wall-stepper p b {
-  font-weight: 300;
-  letter-spacing: -0.03em;
-  font-variant-numeric: tabular-nums;
-}
-.wall-airing-title p b {
-  font-weight: 700;
-  letter-spacing: -0.022em;
-}
-.wall-stepper p span {
-  letter-spacing: 0.01em;
-}
-
-
-/* 分页胶囊与浮层共用一种材质 */
-html:root:root:root .wall-pagination {
-  background: var(--material);
-  border: 0;
-  box-shadow:
-    0 0 0 0.5px var(--material-line),
-    0 10px 30px -6px light-dark(rgba(24, 54, 82, 0.2), rgba(0, 0, 0, 0.5));
-}
-.wall-filters.is-open {
-  border-radius: 18px;
-}
-.wall-filters-head h2 {
-  font-size: 15px;
-  font-weight: 600;
-}
-.wall-field,
-.wall-filters legend {
-  font-size: 12.5px;
-  letter-spacing: 0.02em;
-}
 /* 今天：没选中时字是金色；选中后底色反过来，字换成在这层底上也醒目的金色，而不是和其他天一样。 */
 .segments.wall-weekdays .is-today:not(.chosen) {
   color: var(--star);
@@ -470,28 +411,15 @@ html:root:root:root .wall-pagination {
 .segments.wall-weekdays .chosen.is-today:hover:not(:disabled) {
   color: var(--star-on-sel);
 }
-.tracking-days {
-  background: light-dark(transparent, var(--raised));
-}
-.tracking-days .chosen,
-.tracking-days .chosen:hover:not(:disabled) {
-  color: var(--tab-ink);
-  background: var(--tab-bg);
-}
-.tracking-days .today-dot {
-  background: var(--star);
-}
 
 /* ======================================================================
    六、分段控件、标签与进度
    ====================================================================== */
 .segments button,
-.tabs button,
 .switch button {
   letter-spacing: 0.01em;
 }
 .segments button:active:not(:disabled),
-.tabs button:active:not(:disabled),
 .switch button:active:not(:disabled) {
   transform: scale(0.96);
 }
@@ -520,32 +448,7 @@ progress::-webkit-progress-value {
 .cat-library, .set-library { --cat: light-dark(#19734e, #58cf8c); }
 .set-bangumi { --cat: light-dark(#4f4cc9, #a3a2ff); }
 .set-plex { --cat: light-dark(#a3680f, #ecc16e); }
-.cat-attention, .needs-attention { --cat: light-dark(#a35200, #f2a64e); }
-
-.activity-badge,
-.settings-badge {
-  color: var(--cat);
-  background: color-mix(in srgb, var(--cat) 15%, transparent);
-  border-radius: 9px;
-}
-.activity-filters .activity-badge,
-.settings-badge {
-  border-radius: 8px;
-}
-.activity-filters button[aria-pressed="true"],
-.activity-filters button[aria-pressed="true"]:hover:not(:disabled),
-.settings-tabs button.chosen,
-.settings-tabs button.chosen:hover:not(:disabled) {
-  box-shadow: var(--card-shadow);
-}
-.activity-filters button:active:not(:disabled),
-.settings-tabs button:active:not(:disabled) {
-  transform: scale(0.98);
-}
-.activity-feed h2,
-.settings-section-head h2 {
-  letter-spacing: 0;
-}
+.cat-attention { --cat: light-dark(#a35200, #f2a64e); }
 
 /* ======================================================================
    八、作品页与片单
@@ -557,14 +460,13 @@ progress::-webkit-progress-value {
     0 0 0 0.5px light-dark(rgba(20, 39, 65, 0.16), rgba(255, 255, 255, 0.14));
 }
 .download-card .cover,
-.tracking-decision-row .cover {
+.pending-item .cover {
   box-shadow:
     0 2px 8px light-dark(rgba(24, 54, 82, 0.2), rgba(0, 0, 0, 0.4)),
     0 0 0 0.5px light-dark(rgba(20, 39, 65, 0.12), rgba(255, 255, 255, 0.12));
 }
 .pagehead h1,
-.hero-title h1,
-.hero h1 {
+.hero-title h1 {
   letter-spacing: -0.01em;
 }
 .pagehead-tag {
@@ -575,28 +477,6 @@ progress::-webkit-progress-value {
 /* ======================================================================
    九、收尾：玻璃面板、搜索结果、菜单
    ====================================================================== */
-/* 叠在封面取色背景上的面板用同一种磨砂材质，浅色下是一片薄雾而不是一块灰 */
-.work-choice,
-.work-source-bar {
-  background: var(--material);
-  border: 0;
-  border-radius: 14px;
-  box-shadow: 0 0 0 0.5px var(--material-line);
-  backdrop-filter: blur(30px) saturate(1.7);
-  -webkit-backdrop-filter: blur(30px) saturate(1.7);
-}
-/* 作品页的已入库片源收在季卡片里，是卡片里的一行，不再自成一块 */
-.work-season .work-source-bar {
-  background: none;
-  border-radius: 0;
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-.collection-progress {
-  box-shadow: 0 0 0 0.5px var(--material-line);
-  border: 0;
-}
 button.work-result-card {
   border: 0;
   border-radius: 16px;
@@ -614,9 +494,6 @@ button.work-result-card:active:not(:disabled) {
 /* 打开「更多」菜单时按钮不再上跳 */
 .topmenu[open] > summary {
   margin: 0;
-}
-.download-list:empty {
-  display: none;
 }
 .trail-mark {
   width: 84px;
@@ -645,9 +522,6 @@ button.work-result-card:active:not(:disabled) {
   }
   .sidebar nav a:active {
     transform: scale(0.94);
-  }
-  .topbar.is-raised {
-    background: var(--topbar-bg);
   }
   .pagehead h1 {
     font-size: 30px;

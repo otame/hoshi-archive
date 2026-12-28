@@ -13,7 +13,7 @@ from .bd_structure import (
     titles_of,
     work_names,
 )
-from .release_groups import credited_groups, group_members, preferred_name
+from .release_groups import TRAILING_GROUP, credited_groups, group_members, preferred_name
 from .release_seasons import air_date
 
 _BRACKETS = re.compile(r"\[([^\[\]]*)\]|【([^【】]*)】|\(([^()]*)\)|（([^（）]*)）")
@@ -255,12 +255,6 @@ def _segments(title):
                 yield part
 
 
-_TRAILING_GROUP = re.compile(
-    r"((?:\]|\)|(?<![a-z\d])(?:BDRip|BluRay|HEVC|AV1|[xh]\.?26[45]|\d{3,4}p))[\s_]*)[-–][\s_]*([\w.-]+?)(?=(?:\.mkv|\.mp4)?$)",
-    re.IGNORECASE,
-)
-
-
 def strip_release_groups(title, groups=None, *, keep_names=()):
     """把标题里的字幕组/压制组署名从作品名部分拆出来，返回 ``(正文, 组名片段)``。
 
@@ -295,7 +289,7 @@ def strip_release_groups(title, groups=None, *, keep_names=()):
         return match.group(0)
 
     body = _BRACKETS.sub(repl, text)
-    if suffix := _TRAILING_GROUP.search(body):
+    if suffix := TRAILING_GROUP.search(body):
         if preferred_name(suffix[2]) in known and fold_title(suffix[2]) not in keep:
             removed.append(suffix[2].strip())
             body = body[: suffix.start()] + suffix[1] + body[suffix.end() :]

@@ -1,7 +1,5 @@
 import hashlib
-import io
 import time
-import zipfile
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -12,7 +10,7 @@ from ..schemas import responses as rs
 from ..schemas import uploads
 from ..schemas.base import returns
 from ..schemas.errors import inactive
-from . import network, pack_review, pack_sources
+from . import demo, network, pack_review, pack_sources
 from .core import MediaError
 from .subtitles import import_subtitles
 
@@ -23,19 +21,6 @@ UPLOAD_LIMIT = 36 * 1024 * 1024
 
 # 压缩包本身不能预览的原因。缺密码和网络错误换个时候再试就好，不记。
 _UNREADABLE = {"ARCHIVE_UNSAFE", "ARCHIVE_LIMIT", "SUBTITLE_EMPTY", "SUBTITLE_INVALID"}
-
-
-def _demo_pack(c):
-    name = c["work"]["title"] + ".BD.chs.zip"
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for target in c["targets"]:
-            key = target["key"]
-            archive.writestr(
-                key + ".chs.srt",
-                f"1\n00:00:00,100 --> 00:00:02,000\n{key} 演示对白。\n",
-            )
-    return name, buf.getvalue()
 
 
 @router.get("", responses=returns(rs.SubtitlePackSearch))
@@ -54,18 +39,7 @@ def packages(
         raise HTTPException(422, "请选择有效的字幕来源和片名")
     if lib.config()["mode"] == "demo" and not post:
         return {
-            "items": [
-                {
-                    "label": "演示整季字幕包.zip",
-                    "source": "demo",
-                    "title": "本地演示字幕",
-                    "url": "demo-season",
-                    "post": "",
-                    "script": "zh-Hans",
-                }
-            ]
-            if source == "vcb"
-            else [],
+            "items": demo.packs() if source == "vcb" else [],
             "issues": [],
             "source": source,
             "cached": False,
@@ -229,7 +203,7 @@ def _from_json(lib, c, body, password):
     if source == "demo":
         if lib.config()["mode"] != "demo":
             raise HTTPException(422, "演示字幕包仅供本地演示")
-        return _unpack(lib, c, *_demo_pack(c), password)
+        return _unpack(lib, c, *demo.pack(c), password)
     if source in ("vcb", "nekomoe"):
         post = body.get("post", "")
         address = body.get("url")

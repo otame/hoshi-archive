@@ -1316,6 +1316,9 @@ def test_flat_shared_show_folder_and_explicit_priority_rss_isolation(tmp_path):
     # P1-7 & P2-3 & P2-5 & P2-14
     assert ledger.classify_release_source("Group Show [BDRip][简中内嵌].mkv") == "bd"
     assert ledger.has_bd_or_disc_source("Group Show [BDRip][简中内嵌].mkv") is True
+    # 写在末尾、自己带连字符的组名和方括号里的一样认得出。
+    assert ledger.classify_release_source("Show.S01E01.1080p-VCB-Studio.mkv") == "bd"
+
     assert ledger.classify_release_source("Show [1080p FLAC].mkv") == "bd"
     assert ledger.classify_release_source("Show [1080p FLAC].mkv", explicit_only=True) == "unknown"
     assert ledger.has_bd_or_disc_source("Show [1080p FLAC].mkv") is False

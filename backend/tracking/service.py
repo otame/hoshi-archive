@@ -20,8 +20,7 @@ from ..settings import (
     mask_feed_url,
     validate_safe_regex,
 )
-from ..settings_ui import settings_path
-from ..storage import compute_owner_key, dump, needs_preview
+from ..storage import compute_owner_key, dump
 from ..transfers import service as transfer_service
 from ..transfers.torrents import TransferError
 from .feeds import (
@@ -38,7 +37,6 @@ RESOLUTIONS = frozenset({"", "2160p", "1080p", "720p"})
 WEEKDAY_LABELS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 GRACE_PERIOD_SECONDS = 7 * 86400
 _TERMINAL_TRANSFER_STATES = frozenset({"retired", "rejected", "blocked", "conflict"})
-_TRANSIENT_ISSUE_CODES = frozenset({"SUBTITLE_RATE_LIMIT"})
 
 
 def suggest_episode_offset(targets: list[dict]) -> int:
@@ -1187,62 +1185,6 @@ def evaluate_completion(library, sub: dict, collection: dict) -> dict:
     return {"completed": True, "reason": reason}
 
 
-def _has_collection_fault(c: dict) -> bool:
-    if c.get("cancelled") or c.get("state") != "active":
-        return False
-    if c.get("failure"):
-        return True
-    report = c.get("report") or {}
-    if report.get("scope_candidates"):
-        return True
-    if any(
-        i.get("code") not in _TRANSIENT_ISSUE_CODES
-        for i in (report.get("issues") or [])
-    ):
-        return True
-    if needs_preview(c) and any(
-        r.get("status") == "ready" and not r.get("published")
-        for r in (report.get("rows") or [])
-    ):
-        return True
-    return False
-
-
-def nav_badges(library, collections=None, sub_rows=None) -> dict:
-    """Compute strictly mutually exclusive badges: tracking decisions vs collection faults."""
-    # 每个页面都隔十几秒问一次：用 listed()，没变的片单不重新解析。
-    if collections is None:
-        collections = {c["id"]: c for c in library.listed()}
-
-    # 1. Tracking decisions (user decisions: broken subscription feeds)
-    decision_ids: set[str] = set()
-    if sub_rows is None:
-        sub_rows = library.store.all(
-            "SELECT collection_id, enabled, status, last_error FROM subscriptions"
-        )
-    for sr in sub_rows:
-        cid = sr["collection_id"]
-        c = collections.get(cid)
-        if not c or c["cancelled"] or c["state"] != "active":
-            continue
-        if sr["enabled"] and (sr["status"] == "error" or bool(sr["last_error"])):
-            decision_ids.add(cid)
-
-    # 2. Collection faults (system/file/mapping/subtitle/storage errors)
-    # 已经并进 BD 收藏片单的追更片单只是记录，片库不再单列它，红点也不算它。
-    merged = listing.merged_into(collections.values(), listing.following(sub_rows))
-    fault_ids: set[str] = {
-        cid
-        for cid, c in collections.items()
-        if cid not in merged and _has_collection_fault(c)
-    }
-
-    return {
-        "tracking_decisions": len(decision_ids),
-        "collections_issues": len(fault_ids),
-    }
-
-
 def _is_active_tracking(c: dict | None, sub: dict | None) -> bool:
     return bool(
         c
@@ -1281,7 +1223,7 @@ def _season_faces(cards, collections, faces):
 
 
 def dashboard(library, config, faces=None) -> dict:
-    """Aggregate personal tracking schedule, recent arrivals, decisions inbox, and summary.
+    """Aggregate personal tracking schedule, recent arrivals and summary.
 
     ``faces``：给订阅卡片找所订那一季的片名、评分和海报；不给时卡片用作品的。
     """
@@ -1296,7 +1238,6 @@ def dashboard(library, config, faces=None) -> dict:
         for day in range(7)
     ]
     unscheduled = []
-    decisions_needed = []
 
     for cid, sub in subs_by_cid.items():
         c = collections.get(cid)
@@ -1328,24 +1269,6 @@ def dashboard(library, config, faces=None) -> dict:
                 schedule[int(wd)]["items"].append(card)
             else:
                 unscheduled.append(card)
-        if (
-            not c["cancelled"]
-            and c["state"] == "active"
-            and sub["enabled"]
-            and (sub["status"] == "error" or bool(sub["last_error"]))
-        ):
-            decisions_needed.append(
-                {
-                    "id": f"sub-err:{sub['id']}",
-                    "kind": "subscription_error",
-                    "collection_id": cid,
-                    "title": c["work"]["title"],
-                    "poster": c["work"].get("poster"),
-                    "summary": sub["last_error"]
-                    or f"订阅拉取异常，请检查订阅规则或{settings_path('proxy_services')}中的服务选择",
-                    "action_label": "查看追更规则",
-                }
-            )
 
     cutoff = now - 7 * 86400
     arrival_rows = library.store.all(
@@ -1424,7 +1347,6 @@ def dashboard(library, config, faces=None) -> dict:
         "schedule": schedule,
         "unscheduled": unscheduled,
         "recent_arrivals": recent_arrivals,
-        "decisions_needed": decisions_needed,
         "tracking_summary": {
             "tracking_count": tracking_count,
             "aired_count": len(aired_items),
@@ -1433,5 +1355,4 @@ def dashboard(library, config, faces=None) -> dict:
         },
         "collections": mentioned,
         "collections_total": len(collections),
-        "nav_badges": nav_badges(library, collections, sub_rows),
     }

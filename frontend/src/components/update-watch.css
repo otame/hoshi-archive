@@ -81,3 +81,22 @@ dialog.update-dialog::backdrop {
   padding: 0;
 }
 } /* @layer starlight */
+
+@layer quiet {
+.nav-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 17px; height: 17px; padding: 0 5px;
+  font: 600 11px/1 var(--font-num); font-style: normal;
+  border-radius: 999px; background: var(--danger);
+}
+.sidebar nav a.selected .nav-badge { background: var(--danger); }
+@media (max-width: 760px) {
+  .nav-badge { position: absolute; top: 4px; right: calc(50% - 20px); min-width: 15px; height: 15px; font-size: 10px; padding: 0 4px; }
+}
+}
+@layer starlight {
+.nav-badge,
+.sidebar nav a.selected .nav-badge {
+  color: #fff;
+}
+}

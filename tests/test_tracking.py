@@ -294,16 +294,13 @@ def test_tracking_dashboard_exclusive_badges_and_discovery_badge(tmp_path, monke
     with closing(sqlite3.connect(data_dir / "library.sqlite3")) as conn, conn:
         conn.execute("UPDATE subscriptions SET enabled=1, status='active' WHERE collection_id=?", (sub_cid,))
 
-    # Mutually exclusive nav badges:
-    #    - Inject a subscription error ONLY on sub_cid -> tracking_decisions == 1, collections_issues == 0!
+    # 待处理清单：订阅出错和片单卡住各算一条，不互相重复。
     with closing(sqlite3.connect(data_dir / "library.sqlite3")) as conn, conn:
         conn.execute("UPDATE subscriptions SET last_error='RSS 503' WHERE collection_id=?", (sub_cid,))
-    badges_a = documented_get(client, "/api/tracking/badges", rs.NavBadges)
-    assert badges_a["tracking_decisions"] == 1
-    assert badges_a["collections_issues"] == 0
+    todo = documented_get(client, "/api/pending", rs.PendingList)["items"]
+    assert [(i["kind"], i["collection_id"], i["action"]) for i in todo] == [("subscription", sub_cid, "poll")]
+    assert "RSS 503" in todo[0]["message"]
 
-    #    - Create a regular collection with a collection-level media/runtime failure -> collections_issues == 1,
-    #      tracking_decisions stays 1 (strictly zero overlap!).
     reg_cid = client.post(
         "/api/collections",
         json={
@@ -314,9 +311,10 @@ def test_tracking_dashboard_exclusive_badges_and_discovery_badge(tmp_path, monke
     ).json()["id"]
     with closing(sqlite3.connect(data_dir / "library.sqlite3")) as conn, conn:
         conn.execute("UPDATE collections SET failure='磁盘空间不足' WHERE id=?", (reg_cid,))
-    badges_b = client.get("/api/tracking/badges").json()
-    assert badges_b["tracking_decisions"] == 1
-    assert badges_b["collections_issues"] == 1
+    todo = client.get("/api/pending").json()["items"]
+    assert {(i["kind"], i["collection_id"], i["action"]) for i in todo} == {
+        ("subscription", sub_cid, "poll"), ("collection", reg_cid, "retry"),
+    }
 
 
 @pytest.mark.slow
@@ -369,7 +367,7 @@ def test_completion_survives_worker_updates_and_hiatus_guard(tmp_path):
     assert summary["aired_count"] == 1
     aired, = summary["aired_items"]
     assert aired["collection_id"] == cid_a and aired["lifecycle"] == "aired"
-    assert client.get("/api/tracking/badges").json() == {"tracking_decisions": 0, "collections_issues": 0}
+    assert client.get("/api/pending").json()["total"] == 0
 
     # --- Case B: Rule 3 (21d inactivity) survives library._work_once() ---
     # Delete first collection and re-create a 2-episode partial run on 900022 (whose air dates are all in Oct-Nov 2026).
@@ -624,7 +622,7 @@ def test_poller_isolation_paused_force_archive_conflict_and_dual_badges(tmp_path
     assert tracking_service.get_subscription(library, sub_cid, include_items=False)["status"] == "paused"
 
     # 4) Same collection with BOTH a subscription error AND a media fault:
-    #    decision badge counts decision, fault badge counts fault; transient SUBTITLE_RATE_LIMIT ignored.
+    #    each is listed on its own; transient SUBTITLE_RATE_LIMIT ignored.
     with closing(sqlite3.connect(data_dir / "library.sqlite3")) as conn, conn:
         conn.execute(
             "UPDATE subscriptions SET enabled=1, status='error', last_error='503' WHERE collection_id=?",
@@ -634,15 +632,13 @@ def test_poller_isolation_paused_force_archive_conflict_and_dual_badges(tmp_path
             "UPDATE collections SET report=? WHERE id=?",
             (json.dumps({"issues": [{"code": "SUBTITLE_RATE_LIMIT", "message": "限流"}]}), sub_cid),
         )
-    b1 = client.get("/api/tracking/badges").json()
-    assert b1["tracking_decisions"] == 1
-    assert b1["collections_issues"] == 0
+    todo = client.get("/api/pending").json()["items"]
+    assert [i["kind"] for i in todo] == ["subscription"]
 
     with closing(sqlite3.connect(data_dir / "library.sqlite3")) as conn, conn:
         conn.execute("UPDATE collections SET failure='磁盘已满' WHERE id=?", (sub_cid,))
-    b2 = client.get("/api/tracking/badges").json()
-    assert b2["tracking_decisions"] == 1
-    assert b2["collections_issues"] == 1
+    todo = client.get("/api/pending").json()["items"]
+    assert [i["kind"] for i in todo] == ["subscription", "collection"]
 
     # 5) Delete subscription when lifecycle is 'aired' -> preserves 'aired' and logs 'tracking_deleted'.
     with closing(sqlite3.connect(data_dir / "library.sqlite3")) as conn, conn:

@@ -17,7 +17,7 @@ from ..transfers.client import (
     map_path,
     pure_path,
 )
-from ..transfers.service import client_key, list_transfers
+from ..transfers.service import client_key
 from ..transfers.store import db as transfer_db
 from ..transfers.store import dumps, load
 from ..transfers.torrents import TransferError
@@ -72,18 +72,6 @@ def disposable(relative):
         or ".pad" in path.parts[:-1]
         or collectible_audio(str(path))
     )
-
-
-def include_existing(library, ids):
-    """Opt explicitly named, already-published pre-upgrade orders into normal retirement."""
-    with library.guard, library.store.tx() as run:
-        for cid in ids:
-            order = library.collection(cid)
-            if not order["report"].get("complete"):
-                raise MediaError("CLEANUP_PENDING", "旧片单尚未完成入库")
-            run("DELETE FROM retained_downloads WHERE collection=?", (cid,))
-            run("UPDATE collections SET media_revision=media_revision+1,next_run=0 WHERE id=?", (cid,))
-    library.changed.set()
 
 
 class _Unpublished(MediaError):
@@ -1342,38 +1330,3 @@ def restore_report(folder, cid, report):
                     report["complete"] = False
     if fonts:
         report["fonts"] = {"files": len(fonts), "problems": []}
-
-
-def preview_existing(library, ids):
-    """Read-only qBittorrent and source inspection. Use a copied SQLite state for a deployment dry run."""
-    from .fonts import collect
-    from .workflow import build_plan
-
-    summaries = {}
-    for cid in ids:
-        c = library.collection(cid)
-        cfg = library._config_for(c)
-        qb = QBittorrent(cfg)
-        torrents = qb.torrents()
-        rows = list_transfers(library.folder, cfg, cid)
-        assets, jobs = [], []
-        for row in rows:
-            remote = controls.owned_remote(row, torrents)
-            if not remote or _owners(library.folder, row["id"]) != [cid]:
-                _flag("这张旧单不是独占下载任务")
-            files = qb.files(remote["hash"])
-            assets.extend(actual_files(remote, files, cfg, row))
-            jobs.append((row, remote, files))
-        plan = build_plan(library.folder, cfg, c, assets, c["decisions"])
-        _, complete = library._record(c, {"transfers": []}, plan, [])
-        if not complete or not jobs:
-            _flag("这张旧单缺少已入库的成品或下载器任务")
-        records = {}
-        fonts = collect(library.folder, cfg, c, assets, dry_run=True)
-        for row, remote, files in jobs:
-            proof = _proof(library.folder, c, plan, assets, row["id"], fonts, cfg)
-            _check_outputs([proof])
-            journal = _manifest(cfg, row, remote, files, torrents, [proof])
-            records.update(journal["records"])
-        summaries[cid] = _result("ready", records=records)
-    return summaries

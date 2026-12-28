@@ -15,7 +15,7 @@ import re
 import sqlite3
 import time
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from .. import plex
@@ -872,6 +872,138 @@ def _reclaimable_for_clusters(inode_meta: dict, content_clusters: dict) -> int:
     return reclaimable
 
 
+def _inodes(stats) -> dict[object, dict]:
+    """One entry per physical file, with how many of its hardlinks lie outside the group."""
+    in_group = Counter(ikey for *_, ikey in stats)
+    inodes: dict[object, dict] = {}
+    for path, _, st, ikey in stats:
+        if ikey not in inodes:
+            inodes[ikey] = {
+                "path": path,
+                "st": st,
+                "size": int(st.st_size),
+                "external_links": max(0, int(st.st_nlink) - in_group[ikey]),
+            }
+    return inodes
+
+
+def _same_size_content(data_dir, size, ikeys, inodes, verified_by_dest) -> dict[object, tuple]:
+    """``{inode: (content key, sha256, status)}`` for files of equal size, reading as few as possible."""
+
+    def equivalent(a, b):
+        a, b = inodes[a], inodes[b]
+        return _verified_equivalent(a["path"], a["st"], b["path"], b["st"], verified_by_dest)
+
+    # Check verified/cached pairs first before any disk hash.
+    known: dict[object, str] = {}
+    for ikey in ikeys:
+        cached = _lookup_cached_sha256(data_dir, inodes[ikey]["path"], inodes[ikey]["st"])
+        if cached is not None:
+            known[ikey] = cached
+    # Propagate cached hash across verified-identical copies without hashing.
+    for ikey in ikeys:
+        if ikey not in known:
+            twin = next((other for other in known if equivalent(ikey, other)), None)
+            if twin is not None:
+                known[ikey] = known[twin]
+    if not known and all(equivalent(ikeys[0], other) for other in ikeys[1:]):
+        return {ikey: (("verified_group", size, ikeys[0]), None, "cached") for ikey in ikeys}
+    found = {}
+    for ikey in ikeys:
+        sha, status = known.get(ikey), "cached"
+        if sha is None:
+            sha, status = digest(inodes[ikey]["path"]), "computed"
+            _store_cached_sha256(data_dir, inodes[ikey]["path"], inodes[ikey]["st"], sha)
+        found[ikey] = (("sha256", sha), sha, status)
+    return found
+
+
+def _content_of(data_dir, inodes, verified_by_dest) -> dict[object, tuple]:
+    """``{inode: (content key, sha256, status)}``. Only same-size, different-inode files are read."""
+    if len(inodes) == 1:
+        return {ikey: (("inode", ikey), None, "skipped_hardlink") for ikey in inodes}
+    by_size: dict[int, list[object]] = defaultdict(list)
+    for ikey, meta in inodes.items():
+        by_size[meta["size"]].append(ikey)
+    content = {}
+    for size, ikeys in by_size.items():
+        if len(ikeys) == 1:
+            content[ikeys[0]] = (("size", size, ikeys[0]), None, "skipped_size")
+        else:
+            content.update(_same_size_content(data_dir, size, ikeys, inodes, verified_by_dest))
+    return content
+
+
+def _folder_videos(folder: Path, fallback: str, cache: dict[str, list[str]]) -> list[str]:
+    key = _path_key(folder)
+    if key not in cache:
+        try:
+            cache[key] = [
+                e.name
+                for e in os.scandir(folder)
+                if e.is_file(follow_symlinks=False)
+                and Path(e.name).suffix.lower() in VIDEO_SUFFIXES
+            ]
+        except OSError:
+            cache[key] = [fallback]
+    return cache[key]
+
+
+def _file_entry(path, pk, st, rec, write_rec, *, seeding, folder_videos, via_plex, roots_str) -> dict:
+    """One file as listed: managed status, tier, companion subtitles and seeding."""
+    rec = rec or {}
+    tier = rec.get("tier") or "unknown"
+    if tier == "unknown":
+        inferred_tier = classify_source_text(str(path), roots=roots_str)
+        tier = {"bd": "bdrip"}.get(inferred_tier, inferred_tier) or "unknown"
+    return {
+        "path": str(path),
+        "name": path.name,
+        "size": int(st.st_size),
+        "inode": _inode_label(st),
+        "inode_group": 0,
+        "nlink": int(st.st_nlink),
+        "managed": bool(rec or write_rec),
+        "collection_id": rec.get("collection_id"),
+        "via_plex": via_plex,
+        "tier": tier,
+        "release_group": rec.get("release_group") or next(iter(credited_groups(path.name)), ""),
+        "subtitles": _companion_subtitles(path, folder_videos, rec.get("sidecars", [])),
+        "seeding": bool(seeding),
+        "seeding_transfers": seeding,
+    }
+
+
+def _clean_blockers(kind, entries, audio_layouts, unique_subtitles, reclaimable) -> list[dict]:
+    """Why the group cannot be cleaned up without someone looking at it."""
+    found = []
+    if kind == "hardlink":
+        found.append(("hardlink_only", "均为同一文件的硬链接，删除链接不会释放磁盘空间"))
+    if kind == "version":
+        found.append(("different_versions", "文件内容不同，属于多版本，需人工核对后决定保留哪一份"))
+    if len(audio_layouts) > 1:
+        found.append(("different_audio", "不同文件的音轨配置不一致，自动清理可能丢失独有音轨"))
+    if unique_subtitles:
+        found.append(("unique_subtitles", "存在独有外挂字幕，删除对应副本会丢失字幕"))
+    if any(e["seeding"] for e in entries):
+        found.append(
+            ("active_seeding", "存在正在做种或未清理的下载任务共用该文件，停止做种前不可自动清理")
+        )
+    elif kind == "duplicate" and reclaimable == 0 and any(e["external_links"] > 0 for e in entries):
+        found.append(("external_hardlink", "所有副本均存在组外硬链接，移除不会释放磁盘空间"))
+    return [{"code": code, "message": message} for code, message in found]
+
+
+def _public_file(entry: dict) -> dict:
+    """Strip internal helper keys."""
+    return {
+        **{k: v for k, v in entry.items() if not k.startswith("_")},
+        "subtitles": [
+            {k: v for k, v in sub.items() if not k.startswith("_")} for sub in entry["subtitles"]
+        ],
+    }
+
+
 def _classify_group(
     data_dir,
     config: dict,
@@ -892,277 +1024,77 @@ def _classify_group(
     stats: list[tuple[Path, str, os.stat_result, object]] = []
     for path in candidates:
         st = _stat_info(path)
-        if st is None:
-            continue
-        pk = _path_key(path)
-        stats.append((path, pk, st, _inode_key(st, pk)))
+        if st is not None:
+            pk = _path_key(path)
+            stats.append((path, pk, st, _inode_key(st, pk)))
     if len(stats) < 2:
         return None, 0, 0
 
-    # Stage 1: Group by (st_dev, st_ino) first.
-    in_group_counts: dict[object, int] = defaultdict(int)
-    inode_rep: dict[object, tuple[Path, os.stat_result]] = {}
-    for path, _, st, ikey in stats:
-        in_group_counts[ikey] += 1
-        inode_rep.setdefault(ikey, (path, st))
+    inodes = _inodes(stats)
+    media = {ikey: _probe_inode(meta["path"], config) for ikey, meta in inodes.items()}
+    content = _content_of(data_dir, inodes, verified_by_dest)
 
-    inode_meta = {}
-    for ikey, (rep_path, rep_st) in inode_rep.items():
-        external = max(0, int(rep_st.st_nlink) - in_group_counts[ikey])
-        inode_meta[ikey] = {
-            "path": rep_path,
-            "st": rep_st,
-            "size": int(rep_st.st_size),
-            "nlink": int(rep_st.st_nlink),
-            "in_group": in_group_counts[ikey],
-            "external_links": external,
-        }
-
-    # Probe media tracks once per unique inode.
-    media_by_inode = {
-        ikey: _probe_inode(meta["path"], config) for ikey, meta in inode_meta.items()
-    }
-
-    # Stage 2/3: Lazy SHA-256 ONLY for same-size, different-inode candidates.
-    hashed_count = 0
-    cached_count = 0
-    hash_by_inode: dict[object, tuple[str | None, str]] = {}
-    content_key_by_inode: dict[object, object] = {}
-
-    if len(inode_meta) == 1:
-        only_inode = next(iter(inode_meta))
-        hash_by_inode[only_inode] = (None, "skipped_hardlink")
-        content_key_by_inode[only_inode] = ("inode", only_inode)
-    else:
-        by_size: dict[int, list[object]] = defaultdict(list)
-        for ikey, meta in inode_meta.items():
-            by_size[meta["size"]].append(ikey)
-        for size, same_size_inodes in by_size.items():
-            if len(same_size_inodes) == 1:
-                only = same_size_inodes[0]
-                hash_by_inode[only] = (None, "skipped_size")
-                content_key_by_inode[only] = ("size", size, only)
-                continue
-            # Check verified/cached pairs first before any disk hash.
-            resolved_sha: dict[object, tuple[str, str]] = {}
-            for ikey in same_size_inodes:
-                meta = inode_meta[ikey]
-                cached = _lookup_cached_sha256(data_dir, meta["path"], meta["st"])
-                if cached is not None:
-                    resolved_sha[ikey] = (cached, "cached")
-                    cached_count += 1
-            # Propagate cached hash across verified-identical copies without hashing.
-            for ikey in same_size_inodes:
-                if ikey in resolved_sha:
-                    continue
-                meta_a = inode_meta[ikey]
-                for other_key, (other_sha, _) in list(resolved_sha.items()):
-                    meta_b = inode_meta[other_key]
-                    if _verified_equivalent(
-                        meta_a["path"], meta_a["st"], meta_b["path"], meta_b["st"], verified_by_dest
-                    ):
-                        resolved_sha[ikey] = (other_sha, "cached")
-                        cached_count += 1
-                        break
-            # Check if all remaining unresolved inodes are verified-equivalent to each other.
-            unresolved = [ikey for ikey in same_size_inodes if ikey not in resolved_sha]
-            if unresolved and len(unresolved) == len(same_size_inodes):
-                first = unresolved[0]
-                m0 = inode_meta[first]
-                if all(
-                    _verified_equivalent(
-                        m0["path"], m0["st"], inode_meta[u]["path"], inode_meta[u]["st"], verified_by_dest
-                    )
-                    for u in unresolved[1:]
-                ):
-                    for u in unresolved:
-                        hash_by_inode[u] = (None, "cached")
-                        content_key_by_inode[u] = ("verified_group", size, first)
-                        cached_count += 1
-                    continue
-            # Compute SHA-256 lazily for remaining same-size, different-inode files.
-            for ikey in same_size_inodes:
-                if ikey in resolved_sha:
-                    sha, status = resolved_sha[ikey]
-                else:
-                    meta = inode_meta[ikey]
-                    sha = digest(meta["path"])
-                    _store_cached_sha256(data_dir, meta["path"], meta["st"], sha)
-                    status = "computed"
-                    hashed_count += 1
-                hash_by_inode[ikey] = (sha, status)
-                content_key_by_inode[ikey] = ("sha256", sha)
-
-    # Assemble per-file records with managed status, subtitles, audio, and seeding status.
     entries = []
     for path, pk, st, ikey in stats:
-        rec = managed.get(pk)
-        write_rec = writes_by_dest.get(pk)
-        is_managed = bool(rec or write_rec)
-        tier = (rec.get("tier") if rec else "") or "unknown"
-        if tier == "unknown":
-            inferred_tier = classify_source_text(str(path), roots=roots_str)
-            tier = {"bd": "bdrip"}.get(inferred_tier, inferred_tier) or "unknown"
-        release_group = (rec.get("release_group") if rec else "") or next(
-            iter(credited_groups(path.name)), ""
-        )
-        parent_key = _path_key(path.parent)
-        if parent_key not in folder_video_cache:
-            try:
-                folder_video_cache[parent_key] = [
-                    e.name
-                    for e in os.scandir(path.parent)
-                    if e.is_file(follow_symlinks=False)
-                    and Path(e.name).suffix.lower() in VIDEO_SUFFIXES
-                ]
-            except OSError:
-                folder_video_cache[parent_key] = [path.name]
-        subs = _companion_subtitles(
-            path,
-            folder_video_cache[parent_key],
-            rec.get("sidecars", []) if rec else [],
-        )
-        seed_labels = list(
-            dict.fromkeys(
-                [
-                    *seeding_paths.get(pk, ()),
-                    *(seeding_inodes.get((st.st_dev, st.st_ino), ()) if st.st_ino else ()),
-                ]
-            )
-        )
-        media_info = media_by_inode[ikey]
-        sha, hash_status = hash_by_inode[ikey]
+        seeding = [
+            *seeding_paths.get(pk, ()),
+            *(seeding_inodes.get((st.st_dev, st.st_ino), ()) if st.st_ino else ()),
+        ]
+        _, sha, hash_status = content[ikey]
         entries.append(
             {
-                "path": str(path),
-                "name": path.name,
-                "size": int(st.st_size),
-                "inode": _inode_label(st),
-                "inode_group": 0,
-                "nlink": int(st.st_nlink),
-                "external_links": inode_meta[ikey]["external_links"],
-                "managed": is_managed,
-                "collection_id": rec.get("collection_id") if rec else None,
-                "via_plex": pk in plex_paths,
-                "tier": tier,
-                "release_group": release_group,
-                "video": media_info["video"],
-                "audio": list(media_info["audio"]),
-                "embedded_subtitles": list(media_info["embedded_subtitles"]),
-                "subtitles": subs,
-                "seeding": bool(seed_labels),
-                "seeding_transfers": seed_labels,
+                **_file_entry(
+                    path,
+                    pk,
+                    st,
+                    managed.get(pk),
+                    writes_by_dest.get(pk),
+                    seeding=list(dict.fromkeys(seeding)),
+                    folder_videos=_folder_videos(path.parent, path.name, folder_video_cache),
+                    via_plex=pk in plex_paths,
+                    roots_str=roots_str,
+                ),
+                "external_links": inodes[ikey]["external_links"],
+                "video": media[ikey]["video"],
+                "audio": list(media[ikey]["audio"]),
+                "embedded_subtitles": list(media[ikey]["embedded_subtitles"]),
+                "probe_error": media[ikey]["probe_error"],
                 "sha256": sha,
                 "hash_status": hash_status,
-                "probe_error": media_info["probe_error"],
                 "_inode_key": ikey,
             }
         )
-
     # Sort deterministically: managed first, then size desc, then path.
     entries.sort(key=lambda e: (not e["managed"], -e["size"], e["path"]))
     inode_numbers: dict[object, int] = {}
     for entry in entries:
-        ikey = entry["_inode_key"]
-        if ikey not in inode_numbers:
-            inode_numbers[ikey] = len(inode_numbers) + 1
-        entry["inode_group"] = inode_numbers[ikey]
+        entry["inode_group"] = inode_numbers.setdefault(entry["_inode_key"], len(inode_numbers) + 1)
+    unique_subtitles = _mark_unique_subtitles(entries)
 
-    has_unique_subtitles = _mark_unique_subtitles(entries)
-
-    # Classification & reclaimable space.
-    content_clusters: dict[object, list[object]] = defaultdict(list)
-    for ikey, ckey in content_key_by_inode.items():
-        content_clusters[ckey].append(ikey)
-
-    if len(inode_meta) == 1:
+    clusters: dict[object, list[object]] = defaultdict(list)
+    for ikey, (content_key, _, _) in content.items():
+        clusters[content_key].append(ikey)
+    if len(inodes) == 1:
         kind = "hardlink"
-    elif len(content_clusters) == 1:
-        kind = "duplicate"
     else:
-        kind = "version"
+        kind = "duplicate" if len(clusters) == 1 else "version"
+    reclaimable = 0 if kind == "hardlink" else _reclaimable_for_clusters(inodes, clusters)
+    audio_layouts = {m["audio_sig"] for m in media.values() if m["audio_sig"] is not None}
+    blockers = _clean_blockers(kind, entries, audio_layouts, unique_subtitles, reclaimable)
 
-    physical_bytes = sum(meta["size"] for meta in inode_meta.values())
-    reclaimable_bytes = 0 if kind == "hardlink" else _reclaimable_for_clusters(inode_meta, content_clusters)
-
-    # Explicit auto-clean blockers.
-    blockers: list[dict] = []
-    if kind == "hardlink":
-        blockers.append(
-            {
-                "code": "hardlink_only",
-                "message": "均为同一文件的硬链接，删除链接不会释放磁盘空间",
-            }
-        )
-    if kind == "version":
-        blockers.append(
-            {
-                "code": "different_versions",
-                "message": "文件内容不同，属于多版本，需人工核对后决定保留哪一份",
-            }
-        )
-    probed_audio = {
-        info["audio_sig"]
-        for info in media_by_inode.values()
-        if info["audio_sig"] is not None
-    }
-    if len(probed_audio) > 1:
-        blockers.append(
-            {
-                "code": "different_audio",
-                "message": "不同文件的音轨配置不一致，自动清理可能丢失独有音轨",
-            }
-        )
-    if has_unique_subtitles:
-        blockers.append(
-            {
-                "code": "unique_subtitles",
-                "message": "存在独有外挂字幕，删除对应副本会丢失字幕",
-            }
-        )
-    if any(e["seeding"] for e in entries):
-        blockers.append(
-            {
-                "code": "active_seeding",
-                "message": "存在正在做种或未清理的下载任务共用该文件，停止做种前不可自动清理",
-            }
-        )
-    elif kind == "duplicate" and reclaimable_bytes == 0 and any(
-        e["external_links"] > 0 for e in entries
-    ):
-        blockers.append(
-            {
-                "code": "external_hardlink",
-                "message": "所有副本均存在组外硬链接，移除不会释放磁盘空间",
-            }
-        )
-
-    # Strip internal helper keys.
-    public_files = []
-    for entry in entries:
-        clean_subs = [
-            {k: v for k, v in sub.items() if not k.startswith("_")}
-            for sub in entry["subtitles"]
-        ]
-        public_files.append(
-            {
-                **{k: v for k, v in entry.items() if not k.startswith("_")},
-                "subtitles": clean_subs,
-            }
-        )
-
+    statuses = Counter(status for _, _, status in content.values())
     group = {
         "key": key,
         "season": target.get("season"),
         "episode": target.get("episode"),
         "kind": kind,
-        "physical_bytes": physical_bytes,
-        "reclaimable_bytes": reclaimable_bytes,
+        "physical_bytes": sum(meta["size"] for meta in inodes.values()),
+        "reclaimable_bytes": reclaimable,
         "auto_clean_safe": not blockers,
         "blockers": blockers,
-        "files": public_files,
+        "files": [_public_file(entry) for entry in entries],
     }
-    return group, hashed_count, cached_count
+    return group, statuses["computed"], statuses["cached"]
 
 
 def inspect(data_dir, config: dict, collection: dict) -> dict:

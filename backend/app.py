@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import __version__, operations
+from . import __version__, operations, pending
 from .activity import router as activity_router
 from .auth import install_auth
 from .clock import AdjustableClock
@@ -212,9 +212,12 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.include_router(catalog.router, prefix="/api")
     app.include_router(scheduler.router, prefix="/api")
     app.include_router(activity_router, prefix="/api")
+    app.include_router(pending.router, prefix="/api")
     app.include_router(baidu_routes.router, prefix="/api")
     app.include_router(transfers.router, prefix="/api")
     app.include_router(tracking.router, prefix="/api")
+    if mode == "demo":
+        app.include_router(tracking.demo.router, prefix="/api")
     app.include_router(upgrade.router, prefix="/api")
     app.include_router(subtitle_pack_router, prefix="/api")
     app.include_router(plex.router, prefix="/api")

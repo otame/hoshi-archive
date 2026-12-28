@@ -11,9 +11,9 @@ from alembic.config import Config
 from sqlalchemy import create_engine
 from tracking_fixtures import _targets, _work
 
+from backend.db import migrate_schema
 from backend.media import ledger
 from backend.media.subtitles import database as operations_db
-from backend.sqlite_schema import migrate_schema
 from backend.storage import compute_owner_key
 from backend.transfers import service as transfer_service
 from backend.transfers import store as transfer_store
@@ -22,7 +22,7 @@ from backend.transfers.store import db as transfer_db
 pytestmark = pytest.mark.integration
 
 
-def test_sqlite_schema_rechecks_version_and_requires_callable(tmp_path):
+def test_migrate_schema_rechecks_version_and_requires_callable(tmp_path):
     conn = sqlite3.connect(tmp_path / "aux.sqlite3")
     try:
         with pytest.raises(TypeError):
