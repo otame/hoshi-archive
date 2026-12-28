@@ -105,7 +105,7 @@ def known_media_roots(config) -> list[str]:
             "plex_tracking_root",
         )
         if config.get(k) and str(config[k]).strip()
-    ]
+    ] + list(config.get("extra_tv_roots", []))
 
 
 def mask_feed_url(url: str) -> str:
@@ -662,6 +662,25 @@ def _font_dir(font_root, library_dirs, download_root, patch):
     return fonts
 
 
+def _extra_tv_dirs(extras, others, patch):
+    if not isinstance(extras, list):
+        raise SettingsError("附加剧集库须为目录列表", "extra_tv_roots")
+    paths = []
+    for index, raw in enumerate(extras):
+        message = "附加剧集库须为具体的绝对目录"
+        if not isinstance(raw, str):
+            raise SettingsError(message, "extra_tv_roots", index=index)
+        path = _absolute_dir(raw.strip(), "extra_tv_roots", message, index=index)
+        _check_independent(
+            "extra_tv_roots", path, others, patch,
+            "附加剧集库不能与下载目录、媒体库或字体目录重叠",
+        )
+        if any(_overlaps(path, other) for other in paths):
+            raise SettingsError("附加剧集库之间不能重叠", "extra_tv_roots", index=index)
+        paths.append(path)
+    return paths
+
+
 def _check_path_mappings(mappings, library_dirs):
     """目录映射的本地路径须为绝对目录，且不能是根目录或与媒体库、字体目录重叠。"""
     message = "目录映射需要 remote 和本地绝对目录 local"
@@ -793,6 +812,7 @@ SETTINGS: tuple[Setting, ...] = (
         about="把 Plex 里看过的集同步到 Bangumi",
     ),
     Setting("download_root", ("library", "roots"), _data_dir("downloads")),
+    Setting("extra_tv_roots", ("library", "roots"), [], LIST),
     Setting("tv_root", ("library", "roots"), _data_dir("TV Shows")),
     Setting("movie_root", ("library", "roots"), _data_dir("Movies")),
     # Empty: tracked shows are published into tv_root like everything else.
@@ -922,5 +942,7 @@ def validated(config, patch):
         library_dirs["font_root"] = _font_dir(
             value["font_root"], library_dirs, roots["download_root"], patch
         )
-    _check_path_mappings(value["path_mappings"], library_dirs.values())
+    paths = _extra_tv_dirs(value["extra_tv_roots"], {**roots, **library_dirs}, patch)
+    value["extra_tv_roots"] = [str(path) for path in paths]
+    _check_path_mappings(value["path_mappings"], [*library_dirs.values(), *paths])
     return value

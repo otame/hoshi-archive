@@ -708,6 +708,8 @@ def _run(data_dir, config, collection, apply):
 
 def migrate_layout(data_dir, config, collection, *, apply=False):
     """Preview or perform the entire registered old TV layout for a collection."""
+    if (collection.get("decisions") or {}).get("keep_layout"):
+        return {"files": [], "count": 0}
     try:
         return _run(data_dir, config, collection, apply)
     except OSError as exc:

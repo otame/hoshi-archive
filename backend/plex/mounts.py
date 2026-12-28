@@ -92,8 +92,9 @@ def library_mounts(config, works) -> list[tuple[str, str]]:
     Plex 和本应用看到的路径一样，或者本机看不到 Plex 的文件时为空。
     """
     bases: list[Path] = []
-    for key in ("tracking_root", "tv_root", "movie_root"):
-        raw = str(config.get(key) or "").strip()
+    roots = [config.get(key) for key in ("tracking_root", "tv_root", "movie_root")]
+    for entry in [*roots, *config.get("extra_tv_roots", [])]:
+        raw = str(entry or "").strip()
         if raw:
             for base in (Path(raw), Path(raw).parent):
                 if base.parent != base and base not in bases:

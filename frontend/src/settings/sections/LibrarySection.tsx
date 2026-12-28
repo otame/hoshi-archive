@@ -18,6 +18,7 @@ const ROOTS: FieldSpec[] = [
 type Mapping = { remote: string; local: string };
 
 export function LibrarySection({ form }: { form: Form }) {
+  const extras: string[] = form.value("extra_tv_roots") || [];
   const mappings: Mapping[] = form.value("path_mappings") || [];
   const plexTracking = String(form.value("plex_tracking_root") || "");
   const badRow = form.invalid?.field === "path_mappings" ? form.invalid.index : undefined;
@@ -49,6 +50,21 @@ export function LibrarySection({ form }: { form: Form }) {
               )}
             </div>
           ))}
+        </div>
+        <div data-field="extra_tv_roots" className="settings-field">
+          <label htmlFor="setting-extra_tv_roots">附加剧集库</label>
+          <div className="settings-entry naming-template">
+            <textarea
+              id="setting-extra_tv_roots"
+              rows={3}
+              value={extras.join("\n")}
+              placeholder="/volume1/TVs"
+              aria-invalid={form.invalid?.field === "extra_tv_roots" || undefined}
+              onChange={(e) => form.edit("extra_tv_roots", e.target.value ? e.target.value.split("\n") : [])}
+            />
+            <small>每行一个绝对路径。认领后保留原目录并默认关闭洗版。新建片单仍使用主剧集库。</small>
+            <Jump to="plex" panel="import">从 Plex 认领</Jump>
+          </div>
         </div>
       </Card>
 

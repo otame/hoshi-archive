@@ -2349,3 +2349,39 @@ def test_movie_other_extracts_episodes_normalizes_subtitles_and_protects_endings
     dest_subs = {p.name.rsplit(".", 2)[-2]: hashlib.sha256(p.read_bytes()).hexdigest() for p in tv.rglob("*.ass")}
     assert dest_subs == sub_hashes
     assert jp_ed.exists() and en_ed.exists() and chapter_clip.exists() and main_movie.exists()
+
+
+def test_extra_tv_library_adopts_in_place_without_automatic_upgrades(tmp_path):
+    app, client, _, tv, movies, sections = _library(tmp_path)
+    extra = tmp_path / "TV"
+    video = _video(extra / "Existing Show" / "Season 1" / "Original.S01E01.mkv", "tv")
+    sections[0].update(title="TV", locations=[str(extra)], episodes=[_episode("1", 1, 1, video)])
+    with fake_plex(sections) as base:
+        _connect(client, base, extra_tv_roots=[str(extra)], upgrade_web="any")
+        units = _units(client)
+        unit = units["1:tmdb:tv:900001:1"]
+        assert (unit["root"], unit["status"]) == (str(extra), "ready")
+        before = video.read_bytes()
+        assert _adopt(client, [unit["id"]], hold_upgrade=False)["imported"] == 1
+        _drain(app.state.library, rounds=4)
+        c, = client.get("/api/collections").json()["items"]
+        detail = client.get("/api/collections/" + c["id"]).json()
+        assert detail["upgrade_watch"]["disabled"]
+        assert detail["library_root"] == str(extra)
+        assert detail["report"]["rows"][0]["destination"] == str(video)
+        assert video.read_bytes() == before
+        assert app.state.library.config()["tv_root"] == str(tv)
+        assert _units(client)[unit["id"]]["status"] == "exists"
+        assert client.put("/api/settings", json={"extra_tv_roots": []}).status_code == 422
+        assert app.state.library.config()["extra_tv_roots"] == [str(extra)]
+
+
+def test_extra_tv_library_rejects_overlap_and_keeps_saved_roots(tmp_path):
+    app, client, _ = _app(tmp_path)
+    library = app.state.library
+    extra = tmp_path / "TV"
+    assert client.put("/api/settings", json={"extra_tv_roots": [str(extra)]}).status_code == 200
+    conflict = client.put("/api/settings", json={"download_root": str(extra / "downloads")})
+    assert conflict.status_code == 422
+    assert client.put("/api/settings", json={"extra_tv_roots": [str(extra), str(extra / "nested")]}).status_code == 422
+    assert library.config()["extra_tv_roots"] == [str(extra)]

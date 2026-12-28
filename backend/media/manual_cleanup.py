@@ -398,7 +398,7 @@ def _inspect(library, ids):
     roots = [
         config.get(key)
         for key in ("tv_root", "movie_root", "tracking_root", "plex_tracking_root", "font_root")
-    ] + [c["library_root"] for c in orders.values()]
+    ] + config.get("extra_tv_roots", []) + [c["library_root"] for c in orders.values()]
     qb = _Downloader(config)
     jobs, skipped, items = {}, {}, []
     for cid, c in orders.items():

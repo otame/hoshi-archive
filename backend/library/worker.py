@@ -273,6 +273,7 @@ class Worker:
         for name in ("tv_root", "movie_root", "tracking_root"):
             if settings.get(name):
                 roots.add(Path(settings[name]).resolve())
+        roots.update(Path(p).resolve() for p in settings.get("extra_tv_roots", []))
         folders = set()
         for raw in paths:
             path = Path(raw)

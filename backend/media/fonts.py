@@ -57,8 +57,7 @@ def font_root(config):
         base = Path(other).resolve()
         if root.is_relative_to(base) or base.is_relative_to(root):
             raise MediaError("FONT_ROOT", "字体目录不能与下载目录或映射目录互相包含", field="font_root")
-    for field in ("tv_root", "movie_root", "tracking_root"):
-        other = config.get(field)
+    for other in (config.get("tv_root"), config.get("movie_root"), config.get("tracking_root"), *config.get("extra_tv_roots", [])):
         if other:
             base = Path(other).resolve()
             if root.is_relative_to(base) or base.is_relative_to(root):

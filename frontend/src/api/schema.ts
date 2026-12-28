@@ -8614,6 +8614,8 @@ export interface components {
             default_provider?: ("tmdb" | "tvdb") | null;
             /** Download Root */
             download_root?: string | null;
+            /** Extra Tv Roots */
+            extra_tv_roots?: string[] | null;
             /** Font Root */
             font_root?: string | null;
             /** Mikan Base Url */
@@ -8770,6 +8772,8 @@ export interface components {
             default_provider: "tmdb" | "tvdb";
             /** Download Root */
             download_root: string;
+            /** Extra Tv Roots */
+            extra_tv_roots: string[];
             /** Ffprobe */
             ffprobe: string;
             /** Font Root */
