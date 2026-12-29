@@ -816,6 +816,30 @@ def _sort_units(units: list[dict]) -> list[dict]:
     )
 
 
+def _filter_units(units, q, section, status_filter=""):
+    return [
+        u
+        for u in units
+        if _matches_query(u, q)
+        and (not section or u["section_key"] == section)
+        and (not status_filter or u["status"] == status_filter)
+    ]
+
+
+def _elapsed_ms(started):
+    return round((time.perf_counter() - started) * 1000, 1)
+
+
+def _timings(queue_ms, plex_ms, path_check_ms=0.0, assemble_ms=0.0):
+    return {
+        "queue_ms": queue_ms,
+        "plex_ms": plex_ms,
+        "path_check_ms": path_check_ms,
+        "assemble_ms": assemble_ms,
+        "total_ms": round(queue_ms + plex_ms + path_check_ms + assemble_ms, 1),
+    }
+
+
 class PlexImporter:
     """扫描 Plex 快照、按作品分页并缓存最近快照，在后台线程里逐个认领。一次只跑一批。"""
 
@@ -1075,6 +1099,41 @@ class PlexImporter:
             "has_more": current_page < total_pages,
         }
 
+    def _snapshot_usable(self, known, config, *, page_size, has_query, refresh):
+        """最近快照能不能直接用：第二次打开、翻页或 Plex 慢时单项检索直接命中，不阻塞整表重扫。"""
+        if known is None or refresh:
+            return False
+        if not known["complete"] and not (
+            # 全量清单还在后台核对路径：先给已知的，核对完换成完整的快照。
+            known["whole"] and page_size <= 0 and not has_query
+            and self._refresh_progress()["state"] == "running"
+        ):
+            return False
+        if has_query:
+            return True
+        # 检查片库集合是否新增/删除或 Plex 快照版本更新（不触发慢网络同步）。
+        plex_peek, _ = plex.snapshot(
+            self.library.folder, config, with_works=False, cached_only=True
+        )
+        if plex_peek.get("state") == "ready" and float(plex_peek.get("updated") or 0) != known["plex_updated"]:
+            return False
+        # 小型库每次直接轻查片单变化以保持实时性。
+        return len(known["units"]) > _SYNC_ASSESS_LIMIT
+
+    def _overview_reply(self, config, plex_status, units, pagination, timings, *, snap=None, from_cache=False):
+        return {
+            "plex": plex_status,
+            "upgrade_enabled": upgrade_rules.enabled(config),
+            "units": units,
+            "job": self.status(),
+            "snapshot_id": snap["snapshot_id"] if snap else "",
+            "snapshot_updated": snap["updated"] if snap else 0.0,
+            "from_cache": from_cache,
+            "pagination": pagination,
+            "timings": timings,
+            "refresh": self._refresh_progress(),
+        }
+
     def overview(
         self,
         *,
@@ -1094,229 +1153,101 @@ class PlexImporter:
 
         with self.lock:
             cached = self._snapshot
+        # 换过设置的旧快照一律不算数。
+        known = cached if cached is not None and cached["cfg_sig"] == cfg_sig else None
 
-        # 优先返回最近快照：第二次打开、翻页或 Plex 慢时单项检索直接命中，不阻塞整表重扫。
-        use_cached = (
-            cached is not None
-            and cached["cfg_sig"] == cfg_sig
-            and not refresh
-            and (
-                cached["complete"]
-                # 全量清单还在后台核对路径：先给已知的，核对完换成完整的快照。
-                or cached["whole"] and page_size <= 0 and not has_query
-                and self._refresh_progress()["state"] == "running"
-            )
-        )
-        # 检查片库集合是否新增/删除或 Plex 快照版本更新（不触发慢网络同步）。
-        if use_cached and not has_query:
-            plex_peek, _ = plex.snapshot(
-                self.library.folder, config, with_works=False, cached_only=True
-            )
-            if plex_peek.get("state") == "ready" and float(plex_peek.get("updated") or 0) != cached["plex_updated"]:
-                use_cached = False
-            elif len(cached["units"]) <= _SYNC_ASSESS_LIMIT:
-                # 小型库每次直接轻查片单变化以保持实时性。
-                use_cached = False
-
-        if use_cached:
+        if self._snapshot_usable(
+            known, config, page_size=page_size, has_query=has_query, refresh=refresh
+        ):
             t_asm = time.perf_counter()
-            filtered = [
-                u
-                for u in cached["units"]
-                if _matches_query(u, q)
-                and (not section or u["section_key"] == section)
-                and (not status_filter or u["status"] == status_filter)
-            ]
+            filtered = _filter_units(known["units"], q, section, status_filter)
             page_units, pagination = self._paginate_by_work(filtered, page, page_size)
-            assemble_ms = round((time.perf_counter() - t_asm) * 1000, 1)
             timings = {
-                **cached["timings"],
+                **known["timings"],
                 "queue_ms": queue_ms,
-                "assemble_ms": assemble_ms,
+                "assemble_ms": _elapsed_ms(t_asm),
                 "from_cache": True,
             }
-            return {
-                "plex": cached["plex"],
-                "upgrade_enabled": upgrade_rules.enabled(config),
-                "units": [_public(u) for u in page_units],
-                "job": self.status(),
-                "snapshot_id": cached["snapshot_id"],
-                "snapshot_updated": cached["updated"],
-                "from_cache": True,
-                "pagination": pagination,
-                "timings": timings,
-                "refresh": self._refresh_progress(),
-            }
+            return self._overview_reply(
+                config, known["plex"], [_public(u) for u in page_units], pagination, timings,
+                snap=known, from_cache=True,
+            )
 
         # 单项检索在 Plex 慢/同步中时仍直接读本地缓存快照，避免卡死。
         t_plex = time.perf_counter()
         status, raw_units, mounts = self._plex(config, cached_only=has_query)
         if not has_query and status.get("state") != "ready" and not status.get("syncing"):
             status, raw_units, mounts = self._plex(config, cached_only=False)
-        plex_ms = round((time.perf_counter() - t_plex) * 1000, 1)
+        plex_ms = _elapsed_ms(t_plex)
         summary = {k: status.get(k) for k in ("state", "message", "syncing", "updated")}
         if "settings" in status:
             summary["settings"] = status["settings"]
 
         if status.get("state") != "ready":
-            # Plex 尚未就绪或较慢，若仍有旧快照且在单项检索，则返回旧快照（标记 stale）供浏览，提交时仍严格拦截。
-            if cached is not None and cached["cfg_sig"] == cfg_sig:
-                filtered = [
-                    u
-                    for u in cached["units"]
-                    if _matches_query(u, q)
-                    and (not section or u["section_key"] == section)
-                    and (not status_filter or u["status"] == status_filter)
-                ]
-                page_units, pagination = self._paginate_by_work(filtered, page, page_size)
-                return {
-                    "plex": summary,
-                    "upgrade_enabled": upgrade_rules.enabled(config),
-                    "units": [_public(u) for u in page_units],
-                    "job": self.status(),
-                    "snapshot_id": cached["snapshot_id"],
-                    "snapshot_updated": cached["updated"],
-                    "from_cache": True,
-                    "pagination": pagination,
-                    "timings": {
-                        "queue_ms": queue_ms,
-                        "plex_ms": plex_ms,
-                        "path_check_ms": 0.0,
-                        "assemble_ms": 0.0,
-                        "total_ms": round(queue_ms + plex_ms, 1),
-                    },
-                    "refresh": self._refresh_progress(),
-                }
-            return {
-                "plex": summary,
-                "upgrade_enabled": upgrade_rules.enabled(config),
-                "units": [],
-                "job": self.status(),
-                "snapshot_id": "",
-                "snapshot_updated": 0.0,
-                "from_cache": False,
-                "pagination": {
+            timings = _timings(queue_ms, plex_ms)
+            if known is None:
+                pagination = {
                     "page": 1,
                     "page_size": page_size,
                     "total_works": 0,
                     "total_units": 0,
                     "total_pages": 1,
                     "has_more": False,
-                },
-                "timings": {
-                    "queue_ms": queue_ms,
-                    "plex_ms": plex_ms,
-                    "path_check_ms": 0.0,
-                    "assemble_ms": 0.0,
-                    "total_ms": round(queue_ms + plex_ms, 1),
-                },
-                "refresh": self._refresh_progress(),
-            }
+                }
+                return self._overview_reply(config, summary, [], pagination, timings)
+            # Plex 尚未就绪或较慢，但仍有旧快照：返回旧快照（标记 stale）供浏览，提交时仍严格拦截。
+            filtered = _filter_units(known["units"], q, section, status_filter)
+            page_units, pagination = self._paginate_by_work(filtered, page, page_size)
+            return self._overview_reply(
+                config, summary, [_public(u) for u in page_units], pagination, timings,
+                snap=known, from_cache=True,
+            )
 
         raw_sorted = _sort_units(raw_units)
         roots = _roots(config)
         existing = _collections(self.library)
-
         # 大库首次打开或单项检索：先只对当前筛选/分页命中的作品做磁盘核对，毫秒级返回；
         # 非检索的大库同时在后台异步跑完整快照并单列进度。
+        partial = has_query or len(raw_sorted) > _SYNC_ASSESS_LIMIT
+        whole = partial and page_size <= 0 and not has_query
         t_path = time.perf_counter()
-        if has_query or len(raw_sorted) > _SYNC_ASSESS_LIMIT:
-            matched_raw = [
-                u
-                for u in raw_sorted
-                if _matches_query(u, q) and (not section or u["section_key"] == section)
-            ]
+        if partial:
+            matched_raw = _filter_units(raw_sorted, q, section)
             page_raw, pagination = self._paginate_by_work(matched_raw, page, page_size)
             # 一次要全部时不在请求里逐个查磁盘：几千个文件在网络盘上要等很久。
-            whole = page_size <= 0 and not has_query
             if whole:
-                same = cached is not None and cached["complete"] and cached["cfg_sig"] == cfg_sig
-                assessed_page = _known_units(page_raw, cached["units"] if same else ())
+                assessed = _known_units(page_raw, known["units"] if known and known["complete"] else ())
             else:
-                assessed_page = [_assess(u, config, roots, existing, mounts) for u in page_raw]
+                assessed = [_assess(u, config, roots, existing, mounts) for u in page_raw]
             if status_filter:
-                assessed_page = [u for u in assessed_page if u["status"] == status_filter]
-            path_check_ms = round((time.perf_counter() - t_path) * 1000, 1)
-            t_asm = time.perf_counter()
-            public_units = [_public(u) for u in assessed_page]
-            assemble_ms = round((time.perf_counter() - t_asm) * 1000, 1)
-            timings = {
-                "queue_ms": queue_ms,
-                "plex_ms": plex_ms,
-                "path_check_ms": path_check_ms,
-                "assemble_ms": assemble_ms,
-                "total_ms": round(queue_ms + plex_ms + path_check_ms + assemble_ms, 1),
-            }
-            snap_id = cached["snapshot_id"] if (cached and cached["cfg_sig"] == cfg_sig) else ""
-            snap_updated = cached["updated"] if (cached and cached["cfg_sig"] == cfg_sig) else 0.0
-            if not has_query:
-                # 首次大库打开：先存一个当前页的可用快照并立即启动后台全量刷新。
-                partial = self._store_snapshot(
-                    plex_status=status,
-                    cfg_sig=cfg_sig,
-                    units=assessed_page,
-                    mounts=mounts,
-                    timings=timings,
-                    complete=False,
-                    whole=whole and not section and not status_filter,
-                )
-                snap_id = partial["snapshot_id"]
-                snap_updated = partial["updated"]
-                if refresh or cached is None or cached["cfg_sig"] != cfg_sig or not cached["complete"]:
-                    self.start_refresh(config)
-            return {
-                "plex": summary,
-                "upgrade_enabled": upgrade_rules.enabled(config),
-                "units": public_units,
-                "job": self.status(),
-                "snapshot_id": snap_id,
-                "snapshot_updated": snap_updated,
-                "from_cache": False,
-                "pagination": pagination,
-                "timings": timings,
-                "refresh": self._refresh_progress(),
-            }
+                assessed = [u for u in assessed if u["status"] == status_filter]
+        else:
+            assessed = [_assess(u, config, roots, existing, mounts) for u in raw_sorted]
+        path_check_ms = _elapsed_ms(t_path)
 
-        assessed_all = [_assess(u, config, roots, existing, mounts) for u in raw_sorted]
-        path_check_ms = round((time.perf_counter() - t_path) * 1000, 1)
         t_asm = time.perf_counter()
-        filtered = [
-            u
-            for u in assessed_all
-            if _matches_query(u, q)
-            and (not section or u["section_key"] == section)
-            and (not status_filter or u["status"] == status_filter)
-        ]
-        page_units, pagination = self._paginate_by_work(filtered, page, page_size)
+        page_units = assessed
+        if not partial:
+            filtered = _filter_units(assessed, q, section, status_filter)
+            page_units, pagination = self._paginate_by_work(filtered, page, page_size)
         public_units = [_public(u) for u in page_units]
-        assemble_ms = round((time.perf_counter() - t_asm) * 1000, 1)
-        timings = {
-            "queue_ms": queue_ms,
-            "plex_ms": plex_ms,
-            "path_check_ms": path_check_ms,
-            "assemble_ms": assemble_ms,
-            "total_ms": round(queue_ms + plex_ms + path_check_ms + assemble_ms, 1),
-        }
-        snap = self._store_snapshot(
-            plex_status=status,
-            cfg_sig=cfg_sig,
-            units=assessed_all,
-            mounts=mounts,
-            timings=timings,
-            complete=True,
-        )
-        return {
-            "plex": summary,
-            "upgrade_enabled": upgrade_rules.enabled(config),
-            "units": public_units,
-            "job": self.status(),
-            "snapshot_id": snap["snapshot_id"],
-            "snapshot_updated": snap["updated"],
-            "from_cache": False,
-            "pagination": pagination,
-            "timings": timings,
-            "refresh": self._refresh_progress(),
-        }
+        timings = _timings(queue_ms, plex_ms, path_check_ms, _elapsed_ms(t_asm))
+
+        snap = known
+        if not has_query:
+            # 首次大库打开：先存一个当前页的可用快照并立即启动后台全量刷新。
+            snap = self._store_snapshot(
+                plex_status=status,
+                cfg_sig=cfg_sig,
+                units=assessed,
+                mounts=mounts,
+                timings=timings,
+                complete=not partial,
+                whole=whole and not section and not status_filter,
+            )
+            if partial and (refresh or known is None or not known["complete"]):
+                self.start_refresh(config)
+        return self._overview_reply(config, summary, public_units, pagination, timings, snap=snap)
 
     def status(self):
         with self.lock:

@@ -907,6 +907,192 @@ def _valid_filename_prefix(
     )
 
 
+def _group_by_arc_folder(videos) -> tuple[dict[str, list[dict]], dict[str, str]]:
+    """Videos and folder label of every arc directory; videos outside one are left out."""
+    grouped: dict[str, list[dict]] = defaultdict(list)
+    dir_labels: dict[str, str] = {}
+    for v in videos:
+        rel = v["relative"]
+        dkey, label = arc_directory(rel)
+        if not dkey:
+            continue
+        grouped[dkey].append(v)
+        dir_labels[dkey] = label
+    return grouped, dir_labels
+
+
+def _match_arcs(grouped, dir_labels, regular_targets, work, result) -> list[dict]:
+    """Phase 1: match each directory to its target slice."""
+    pending_arcs: list[dict] = []
+    for dkey in sorted(grouped):
+        folder_label = dir_labels[dkey]
+        dir_videos = grouped[dkey]
+        arc_label, slice_targets, match_reason, ambiguity = _match_folder_to_slice(
+            folder_label, dir_videos, regular_targets, work
+        )
+        if not arc_label and not slice_targets and not ambiguity:
+            continue
+        if arc_label:
+            result.all_arc_names[fold_title(arc_label)] = arc_label
+        pending_arcs.append(
+            {
+                "directory": dkey,
+                "folder_label": folder_label,
+                "arc": arc_label or simplify(folder_label).strip(),
+                "slice": slice_targets,
+                "match_reason": match_reason,
+                "ambiguity": ambiguity,
+                "videos": dir_videos,
+                "arc_names": tuple(extract_arc_names(folder_label, work) or ([arc_label] if arc_label else [])),
+            }
+        )
+    return pending_arcs
+
+
+def _resolve_arc(arc, work, release, manual_keys) -> None:
+    """Phase 2: resolve in-arc numbers and check this arc's completeness and range."""
+    arc_label = arc["arc"]
+    slice_targets = arc["slice"]
+    slice_keys = [t["key"] for t in slice_targets]
+    if arc["ambiguity"] or not slice_targets:
+        arc["status"] = "paused"
+        arc["reason"] = "ambiguous_arc"
+        arc["message"] = f"篇目「{arc_label}」匹配到多个目标片段，已暂停该篇目预排，请人工核对"
+        arc["paused_keys"] = []
+        arc["tentative"] = {}
+        return
+
+    slice_len = len(slice_targets)
+    slice_ep_map = {int(t["episode"]): t["key"] for t in slice_targets}
+    tentative: dict[str, list[str]] = {}
+    unparsed: list[dict] = []
+    out_of_range: list[dict] = []
+    parsed_nums: list[tuple[dict, tuple[int, ...]]] = []
+
+    for v in arc["videos"]:
+        nums, status = in_arc_numbers(
+            v["relative"], work=work, arc_names=arc["arc_names"], release=release
+        )
+        if status != "ok" or not nums:
+            unparsed.append(v)
+            continue
+        if not _valid_filename_prefix(v["relative"], work, arc["arc_names"], release):
+            unparsed.append(v)
+            continue
+        parsed_nums.append((v, nums))
+
+    # Support either 1..L in-arc numbering OR the slice's own season episode numbers.
+    all_nums = [n for _, nums in parsed_nums for n in nums]
+    use_slice_eps = (
+        bool(all_nums)
+        and any(n > slice_len for n in all_nums)
+        and all(n in slice_ep_map for n in all_nums)
+    )
+
+    for v, nums in parsed_nums:
+        if use_slice_eps:
+            keys = [slice_ep_map[n] for n in nums]
+        elif all(1 <= n <= slice_len for n in nums):
+            keys = [slice_keys[n - 1] for n in nums]
+        else:
+            out_of_range.append(v)
+            continue
+        tentative[v["asset_id"]] = keys
+
+    covered = {k for ks in tentative.values() for k in ks} | (manual_keys & set(slice_keys))
+    missing = [k for k in slice_keys if k not in covered]
+
+    arc["tentative"] = tentative
+    arc["unparsed"] = unparsed
+    arc["out_of_range"] = out_of_range
+    arc["missing_keys"] = missing
+
+    if out_of_range:
+        arc["status"] = "paused"
+        arc["reason"] = "episode_out_of_range"
+        arc["message"] = (
+            f"篇目「{arc_label}」包含超出目标范围（{slice_keys[0]}–{slice_keys[-1]}）的集号，"
+            "已暂停该篇目预排，请人工核对"
+        )
+        arc["paused_keys"] = list(slice_keys)
+    elif missing:
+        arc["status"] = "paused"
+        arc["reason"] = "missing_episodes"
+        sample = "、".join(missing[:4]) + (f" 等 {len(missing)} 集" if len(missing) > 4 else "")
+        arc["message"] = (
+            f"篇目「{arc_label}」缺集（预期 {slice_len} 集，缺 {sample}），"
+            "已暂停该篇目预排，请人工核对"
+        )
+        arc["paused_keys"] = list(slice_keys)
+    elif unparsed:
+        arc["status"] = "paused"
+        arc["reason"] = "unparsed_episode"
+        arc["message"] = f"篇目「{arc_label}」存在无法识别集号的文件，已暂停该篇目预排，请人工核对"
+        arc["paused_keys"] = list(slice_keys)
+    else:
+        arc["status"] = "matched"
+        arc["reason"] = None
+        arc["message"] = None
+        arc["paused_keys"] = []
+
+
+def _place_arc(arc, duplicate_keys, result) -> None:
+    """Phase 3: write one arc's mapping into ``result``, pausing keys other files also claim."""
+    slice_targets = arc["slice"]
+    slice_keys = [t["key"] for t in slice_targets]
+    season = int(slice_targets[0]["season"]) if slice_targets else None
+    tentative = arc.get("tentative", {})
+
+    if arc["status"] == "paused":
+        for v in arc["videos"]:
+            result.paused_videos[v["asset_id"]] = {
+                "code": "MAPPING_REQUIRED",
+                "message": arc["message"],
+                "relative": v["relative"],
+                "asset_id": v["asset_id"],
+                "suggested": tentative.get(v["asset_id"], []),
+                "arc": arc["arc"],
+            }
+        mapped_video_count = 0
+    else:
+        arc_dups = [k for k in slice_keys if k in duplicate_keys]
+        if arc_dups:
+            arc["status"] = "paused"
+            arc["reason"] = "duplicate_target"
+            sample = "、".join(arc_dups[:4]) + (f" 等 {len(arc_dups)} 集" if len(arc_dups) > 4 else "")
+            arc["message"] = f"篇目「{arc['arc']}」与其他文件重复占用 {sample}，已暂停冲突集，请人工核对"
+            arc["paused_keys"] = arc_dups
+        # Place matched videos into video_mappings; duplicate keys naturally become
+        # MAPPING_CONFLICT in workflow.py so ONLY the colliding keys are blocked!
+        for v in arc["videos"]:
+            keys = tentative[v["asset_id"]]
+            result.video_mappings[v["asset_id"]] = (keys, arc["match_reason"])
+            for k in keys:
+                if k not in duplicate_keys:
+                    result.key_arc[k] = arc["arc"]
+        mapped_video_count = sum(
+            1
+            for v in arc["videos"]
+            if not any(k in duplicate_keys for k in tentative[v["asset_id"]])
+        )
+
+    result.arcs.append(
+        {
+            "directory": arc["directory"],
+            "arc": arc["arc"],
+            "season": season,
+            "target_keys": slice_keys,
+            "expected": len(slice_keys),
+            "videos": mapped_video_count,
+            "subtitles": 0,
+            "status": arc["status"],
+            "reason": arc["reason"],
+            "message": arc["message"],
+            "paused_keys": list(arc["paused_keys"]),
+        }
+    )
+
+
 def plan_transfer_arcs(
     videos: list[dict],
     collection: dict,
@@ -933,16 +1119,7 @@ def plan_transfer_arcs(
         return result
 
     regular_seasons = {int(t["season"]) for t in regular_targets}
-    grouped: dict[str, list[dict]] = defaultdict(list)
-    dir_labels: dict[str, str] = {}
-    for v in videos:
-        rel = v["relative"]
-        dkey, label = arc_directory(rel)
-        if not dkey:
-            continue
-        grouped[dkey].append(v)
-        dir_labels[dkey] = label
-
+    grouped, dir_labels = _group_by_arc_folder(videos)
     if not grouped:
         return result
 
@@ -955,31 +1132,7 @@ def plan_transfer_arcs(
     manual_by_dir = manual_by_dir or {}
     explicit_keys = set(explicit_keys or ())
 
-    # Phase 1: Match each directory to its target slice.
-    pending_arcs: list[dict] = []
-    for dkey in sorted(grouped):
-        folder_label = dir_labels[dkey]
-        dir_videos = grouped[dkey]
-        arc_label, slice_targets, match_reason, ambiguity = _match_folder_to_slice(
-            folder_label, dir_videos, regular_targets, work
-        )
-        if not arc_label and not slice_targets and not ambiguity:
-            continue
-        if arc_label:
-            result.all_arc_names[fold_title(arc_label)] = arc_label
-        pending_arcs.append(
-            {
-                "directory": dkey,
-                "folder_label": folder_label,
-                "arc": arc_label or simplify(folder_label).strip(),
-                "slice": slice_targets,
-                "match_reason": match_reason,
-                "ambiguity": ambiguity,
-                "videos": dir_videos,
-                "arc_names": tuple(extract_arc_names(folder_label, work) or ([arc_label] if arc_label else [])),
-            }
-        )
-
+    pending_arcs = _match_arcs(grouped, dir_labels, regular_targets, work, result)
     if not pending_arcs:
         return result
 
@@ -990,163 +1143,25 @@ def plan_transfer_arcs(
         if len(distinct_slices) < 2:
             return TransferArcPlan()
 
-    # Phase 2: Resolve in-arc numbers and check per-arc completeness / range.
     claimed_by_key: dict[str, list[tuple[dict, dict]]] = defaultdict(list)
     for key in explicit_keys:
         claimed_by_key[key].append(({"directory": "__explicit__", "arc": ""}, {"asset_id": "__explicit__"}))
-
     for arc in pending_arcs:
-        dkey = arc["directory"]
-        arc_label = arc["arc"]
-        slice_targets = arc["slice"]
-        slice_keys = [t["key"] for t in slice_targets]
+        dkey, arc_label, slice_targets = arc["directory"], arc["arc"], arc["slice"]
         result.dir_slices[dkey] = (arc_label, slice_targets)
         result.folder_slices[fold_title(simplify(arc["folder_label"]))] = (arc_label, slice_targets)
         if arc_label:
             result.arc_slices[fold_title(arc_label)] = (arc_label, slice_targets)
-
-        if arc["ambiguity"] or not slice_targets:
-            arc["status"] = "paused"
-            arc["reason"] = "ambiguous_arc"
-            arc["message"] = f"篇目「{arc_label}」匹配到多个目标片段，已暂停该篇目预排，请人工核对"
-            arc["paused_keys"] = []
-            arc["tentative"] = {}
-            continue
-
-        slice_len = len(slice_targets)
-        slice_ep_map = {int(t["episode"]): t["key"] for t in slice_targets}
-        tentative: dict[str, list[str]] = {}
-        unparsed: list[dict] = []
-        out_of_range: list[dict] = []
-        parsed_nums: list[tuple[dict, tuple[int, ...]]] = []
-
-        for v in arc["videos"]:
-            nums, status = in_arc_numbers(
-                v["relative"], work=work, arc_names=arc["arc_names"], release=release
-            )
-            if status != "ok" or not nums:
-                unparsed.append(v)
-                continue
-            if not _valid_filename_prefix(v["relative"], work, arc["arc_names"], release):
-                unparsed.append(v)
-                continue
-            parsed_nums.append((v, nums))
-
-        # Support either 1..L in-arc numbering OR the slice's own season episode numbers.
-        all_nums = [n for _, nums in parsed_nums for n in nums]
-        use_slice_eps = (
-            bool(all_nums)
-            and any(n > slice_len for n in all_nums)
-            and all(n in slice_ep_map for n in all_nums)
-        )
-
-        for v, nums in parsed_nums:
-            if use_slice_eps:
-                keys = [slice_ep_map[n] for n in nums]
-            elif all(1 <= n <= slice_len for n in nums):
-                keys = [slice_keys[n - 1] for n in nums]
-            else:
-                out_of_range.append(v)
-                continue
-            tentative[v["asset_id"]] = keys
-
-        covered = {k for ks in tentative.values() for k in ks} | (manual_by_dir.get(dkey, set()) & set(slice_keys))
-        missing = [k for k in slice_keys if k not in covered]
-
-        arc["tentative"] = tentative
-        arc["unparsed"] = unparsed
-        arc["out_of_range"] = out_of_range
-        arc["missing_keys"] = missing
-
-        if out_of_range:
-            arc["status"] = "paused"
-            arc["reason"] = "episode_out_of_range"
-            arc["message"] = (
-                f"篇目「{arc_label}」包含超出目标范围（{slice_keys[0]}–{slice_keys[-1]}）的集号，"
-                "已暂停该篇目预排，请人工核对"
-            )
-            arc["paused_keys"] = list(slice_keys)
-        elif missing:
-            arc["status"] = "paused"
-            arc["reason"] = "missing_episodes"
-            sample = "、".join(missing[:4]) + (f" 等 {len(missing)} 集" if len(missing) > 4 else "")
-            arc["message"] = (
-                f"篇目「{arc_label}」缺集（预期 {slice_len} 集，缺 {sample}），"
-                "已暂停该篇目预排，请人工核对"
-            )
-            arc["paused_keys"] = list(slice_keys)
-        elif unparsed:
-            arc["status"] = "paused"
-            arc["reason"] = "unparsed_episode"
-            arc["message"] = f"篇目「{arc_label}」存在无法识别集号的文件，已暂停该篇目预排，请人工核对"
-            arc["paused_keys"] = list(slice_keys)
-        else:
-            arc["status"] = "matched"
-            arc["reason"] = None
-            arc["message"] = None
-            arc["paused_keys"] = []
+        _resolve_arc(arc, work, release, manual_by_dir.get(dkey, set()))
+        if arc["status"] == "matched":
             for v in arc["videos"]:
-                for k in tentative.get(v["asset_id"], ()):
+                for k in arc["tentative"].get(v["asset_id"], ()):
                     claimed_by_key[k].append((arc, v))
 
-    # Phase 3: Detect duplicate target occupation across arcs and within an arc.
+    # Detect duplicate target occupation across arcs and within an arc.
     duplicate_keys = {k for k, owners in claimed_by_key.items() if len(owners) > 1}
-
     for arc in pending_arcs:
-        slice_targets = arc["slice"]
-        slice_keys = [t["key"] for t in slice_targets]
-        season = int(slice_targets[0]["season"]) if slice_targets else None
-        tentative = arc.get("tentative", {})
-
-        if arc["status"] == "paused":
-            for v in arc["videos"]:
-                result.paused_videos[v["asset_id"]] = {
-                    "code": "MAPPING_REQUIRED",
-                    "message": arc["message"],
-                    "relative": v["relative"],
-                    "asset_id": v["asset_id"],
-                    "suggested": tentative.get(v["asset_id"], []),
-                    "arc": arc["arc"],
-                }
-            mapped_video_count = 0
-        else:
-            arc_dups = [k for k in slice_keys if k in duplicate_keys]
-            if arc_dups:
-                arc["status"] = "paused"
-                arc["reason"] = "duplicate_target"
-                sample = "、".join(arc_dups[:4]) + (f" 等 {len(arc_dups)} 集" if len(arc_dups) > 4 else "")
-                arc["message"] = f"篇目「{arc['arc']}」与其他文件重复占用 {sample}，已暂停冲突集，请人工核对"
-                arc["paused_keys"] = arc_dups
-            # Place matched videos into video_mappings; duplicate keys naturally become
-            # MAPPING_CONFLICT in workflow.py so ONLY the colliding keys are blocked!
-            for v in arc["videos"]:
-                keys = tentative[v["asset_id"]]
-                result.video_mappings[v["asset_id"]] = (keys, arc["match_reason"])
-                for k in keys:
-                    if k not in duplicate_keys:
-                        result.key_arc[k] = arc["arc"]
-            mapped_video_count = sum(
-                1
-                for v in arc["videos"]
-                if not any(k in duplicate_keys for k in tentative[v["asset_id"]])
-            )
-
-        result.arcs.append(
-            {
-                "directory": arc["directory"],
-                "arc": arc["arc"],
-                "season": season,
-                "target_keys": slice_keys,
-                "expected": len(slice_keys),
-                "videos": mapped_video_count,
-                "subtitles": 0,
-                "status": arc["status"],
-                "reason": arc["reason"],
-                "message": arc["message"],
-                "paused_keys": list(arc["paused_keys"]),
-            }
-        )
-
+        _place_arc(arc, duplicate_keys, result)
     return result
 
 

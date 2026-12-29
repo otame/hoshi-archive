@@ -322,6 +322,129 @@ def _match_subtitles_by_size(
     return comparisons, matched_count, mismatched_count
 
 
+def _not_installed() -> dict:
+    """还没入库的集：字段和 _probe_container 的结果一致。"""
+    return {
+        "exists": False,
+        "size": 0,
+        "video": "",
+        "audio": [],
+        "audio_codecs": [],
+        "embedded_subtitles": [],
+        "probe_error": "尚未入库",
+    }
+
+
+def _select_manifest(manifest, transfers, transfer_id, release_title):
+    """要核对的发行清单和它的标题：优先用传入的清单，没有就取指定的（或第一个有文件列表的）下载。"""
+    title = release_title or ""
+    items = _normalize_manifest(manifest)
+    if items:
+        return items, title
+    if transfer_id:
+        chosen = next((t for t in transfers if t["transfer_id"] == transfer_id), None)
+    else:
+        chosen = next((t for t in transfers if t["files"]), None)
+    if chosen:
+        items = _normalize_manifest(chosen["files"])
+        title = title or chosen["title"]
+    return items, title
+
+
+def _manifest_by_episode(items):
+    """按集号整理发行清单里的视频与外部字幕。"""
+    videos: dict[int, list[dict]] = defaultdict(list)
+    subtitles: dict[int, list[dict]] = defaultdict(list)
+    for item in items:
+        suffix = Path(item["name"]).suffix.lower()
+        ep_num = _extract_manifest_episode(item["name"])
+        if ep_num is None:
+            continue
+        if suffix in VIDEO_SUFFIXES:
+            videos[ep_num].append(item)
+        elif suffix in SIDECARS:
+            subtitles[ep_num].append(item)
+    return videos, subtitles
+
+
+def _tag_conflicts(fn_tags, container, ep_hist) -> list[str]:
+    """文件名标注与容器实际音轨、入库来源冲突的地方（例如文件名写 WebRip/AAC，实际容器是 FLAC）。"""
+    reasons: list[str] = []
+    actual_codecs = set(container["audio_codecs"])
+    if fn_tags["audio_tags"] and actual_codecs:
+        declared_codecs = set(fn_tags["audio_tags"])
+        if not (declared_codecs & actual_codecs):
+            reasons.append(
+                f"文件名标注音轨 {'/'.join(fn_tags['audio_tags'])}，容器实际为 {'/'.join(container['audio_codecs'])}"
+            )
+    if fn_tags["source_tier"] == "web" and "FLAC" in actual_codecs:
+        reasons.append("文件名标注为 WEB，但容器实际包含无损 FLAC 音轨")
+    if fn_tags["source_tier"] == "web" and any(
+        h["tier"] in ("bd", "bdrip", "remux") for h in ep_hist
+    ):
+        reasons.append("文件名仍保留 WEB 标注，但历史入库来源已记录 BD 版本")
+    return reasons
+
+
+def _local_subtitles(dest_path, ep_hist, folder_videos_cache) -> list[dict]:
+    """视频旁边的外部字幕。同一文件夹的视频列表只读一次，存在 ``folder_videos_cache`` 里。"""
+    parent_key = _path_key(dest_path.parent)
+    if parent_key not in folder_videos_cache:
+        try:
+            folder_videos_cache[parent_key] = [
+                e.name
+                for e in os.scandir(dest_path.parent)
+                if e.is_file(follow_symlinks=False)
+                and Path(e.name).suffix.lower() in VIDEO_SUFFIXES
+            ]
+        except OSError:
+            folder_videos_cache[parent_key] = [dest_path.name]
+    recorded_sidecars = ep_hist[0]["sidecars"] if ep_hist else []
+    return [
+        {
+            "path": s["path"],
+            "name": s["name"],
+            "language": s["language"],
+            "size": s["size"],
+        }
+        for s in _companion_subtitles(
+            dest_path, folder_videos_cache[parent_key], recorded_sidecars
+        )
+    ]
+
+
+def _compare_video(dest_path, container, item) -> dict:
+    v_matched = bool(container["exists"] and container["size"] == item["size"])
+    return {
+        "kind": "video",
+        "local_name": dest_path.name if dest_path else "",
+        "local_path": str(dest_path) if dest_path else "",
+        "local_size": container["size"] if container["exists"] else None,
+        "manifest_name": Path(item["name"]).name,
+        "manifest_size": item["size"],
+        "matched": v_matched,
+        "reason": (
+            "视频字节大小吻合"
+            if v_matched
+            else f"视频大小不符（本地 {container['size']} 字节，发行清单 {item['size']} 字节）"
+        ),
+    }
+
+
+def _advisory(compared: int, matched: int, mismatched: int) -> str:
+    return (
+        f"共核对 {compared} 个文件，{matched} 处字节大小吻合"
+        + (
+            f"（另有 {mismatched} 个文件大小不一致，已单独标出）"
+            if mismatched
+            else ""
+        )
+        + "。大小与音轨相符仅用于提示可能已有同版，绝不据此自动覆盖或删除任何文件。"
+        if compared
+        else "已分开列出文件名标注、容器实际轨道与历史来源；提供发行清单后可按跨季偏移逐个核对视频与字幕大小。绝不自动覆盖或删除任何文件。"
+    )
+
+
 def compare_collection(
     library,
     cid: str,
@@ -339,30 +462,10 @@ def compare_collection(
     stored_transfers = _load_transfer_manifests(library.folder, mode, cid)
     transfer_titles = {t["transfer_id"]: t["title"] for t in stored_transfers}
 
-    selected_title = release_title or ""
-    manifest_items = _normalize_manifest(manifest)
-    if not manifest_items:
-        chosen = None
-        if transfer_id:
-            chosen = next((t for t in stored_transfers if t["transfer_id"] == transfer_id), None)
-        else:
-            chosen = next((t for t in stored_transfers if t["files"]), None)
-        if chosen:
-            manifest_items = _normalize_manifest(chosen["files"])
-            selected_title = selected_title or chosen["title"]
-
-    # 按集号整理发行清单里的视频与外部字幕。
-    manifest_videos: dict[int, list[dict]] = defaultdict(list)
-    manifest_subs: dict[int, list[dict]] = defaultdict(list)
-    for item in manifest_items:
-        suffix = Path(item["name"]).suffix.lower()
-        ep_num = _extract_manifest_episode(item["name"])
-        if ep_num is None:
-            continue
-        if suffix in VIDEO_SUFFIXES:
-            manifest_videos[ep_num].append(item)
-        elif suffix in SIDECARS:
-            manifest_subs[ep_num].append(item)
+    manifest_items, selected_title = _select_manifest(
+        manifest, stored_transfers, transfer_id, release_title
+    )
+    manifest_videos, manifest_subs = _manifest_by_episode(manifest_items)
 
     targets = [t for t in c.get("targets") or () if isinstance(t, dict) and t.get("key")]
     report_dests = {
@@ -396,28 +499,8 @@ def compare_collection(
         container = (
             _probe_container(dest_path, config)
             if dest_path
-            else {
-                "exists": False,
-                "size": 0,
-                "video": "",
-                "audio": [],
-                "audio_codecs": [],
-                "embedded_subtitles": [],
-                "probe_error": "尚未入库",
-            }
+            else _not_installed()
         )
-        # 检查文件名标注与容器实际音轨/来源是否冲突（例如文件名写 WebRip/AAC，实际容器是 FLAC）。
-        tag_mismatch_reasons: list[str] = []
-        actual_codecs = set(container["audio_codecs"])
-        if fn_tags["audio_tags"] and actual_codecs:
-            declared_codecs = set(fn_tags["audio_tags"])
-            if not (declared_codecs & actual_codecs):
-                tag_mismatch_reasons.append(
-                    f"文件名标注音轨 {'/'.join(fn_tags['audio_tags'])}，容器实际为 {'/'.join(container['audio_codecs'])}"
-                )
-        if fn_tags["source_tier"] == "web" and "FLAC" in actual_codecs:
-            tag_mismatch_reasons.append("文件名标注为 WEB，但容器实际包含无损 FLAC 音轨")
-
         ep_hist = history.get(key, [])
         hist_entries = [
             {
@@ -430,38 +513,15 @@ def compare_collection(
             }
             for h in ep_hist
         ]
-        if fn_tags["source_tier"] == "web" and any(
-            h["tier"] in ("bd", "bdrip", "remux") for h in ep_hist
-        ):
-            tag_mismatch_reasons.append("文件名仍保留 WEB 标注，但历史入库来源已记录 BD 版本")
+        tag_mismatch_reasons = _tag_conflicts(fn_tags, container, ep_hist)
         if tag_mismatch_reasons:
             filename_vs_container_mismatches += 1
 
-        local_subs: list[dict] = []
-        if dest_path and container["exists"]:
-            parent_key = _path_key(dest_path.parent)
-            if parent_key not in folder_videos_cache:
-                try:
-                    folder_videos_cache[parent_key] = [
-                        e.name
-                        for e in os.scandir(dest_path.parent)
-                        if e.is_file(follow_symlinks=False)
-                        and Path(e.name).suffix.lower() in VIDEO_SUFFIXES
-                    ]
-                except OSError:
-                    folder_videos_cache[parent_key] = [dest_path.name]
-            recorded_sidecars = ep_hist[0]["sidecars"] if ep_hist else []
-            local_subs = [
-                {
-                    "path": s["path"],
-                    "name": s["name"],
-                    "language": s["language"],
-                    "size": s["size"],
-                }
-                for s in _companion_subtitles(
-                    dest_path, folder_videos_cache[parent_key], recorded_sidecars
-                )
-            ]
+        local_subs = (
+            _local_subtitles(dest_path, ep_hist, folder_videos_cache)
+            if dest_path and container["exists"]
+            else []
+        )
 
         manifest_ep = (
             ep_num - offset_applied
@@ -472,27 +532,11 @@ def compare_collection(
         if manifest_ep is not None:
             m_vids = manifest_videos.get(manifest_ep) or []
             if m_vids:
-                mv = m_vids[0]
                 total_compared += 1
-                v_matched = bool(container["exists"] and container["size"] == mv["size"])
-                if v_matched:
-                    matched_videos += 1
-                comp = {
-                    "kind": "video",
-                    "local_name": dest_path.name if dest_path else "",
-                    "local_path": str(dest_path) if dest_path else "",
-                    "local_size": container["size"] if container["exists"] else None,
-                    "manifest_name": Path(mv["name"]).name,
-                    "manifest_size": mv["size"],
-                    "matched": v_matched,
-                    "reason": (
-                        "视频字节大小吻合"
-                        if v_matched
-                        else f"视频大小不符（本地 {container['size']} 字节，发行清单 {mv['size']} 字节）"
-                    ),
-                }
+                comp = _compare_video(dest_path, container, m_vids[0])
+                matched_videos += comp["matched"]
                 file_comparisons.append(comp)
-                if not v_matched:
+                if not comp["matched"]:
                     mismatched_files.append({"key": key, "manifest_episode": manifest_ep, **comp})
 
             m_subs = manifest_subs.get(manifest_ep) or []
@@ -556,15 +600,5 @@ def compare_collection(
         },
         "mismatched_files": mismatched_files,
         "episodes": episodes_out,
-        "advisory": (
-            f"共核对 {total_compared} 个文件，{matched_files} 处字节大小吻合"
-            + (
-                f"（另有 {len(mismatched_files)} 个文件大小不一致，已单独标出）"
-                if mismatched_files
-                else ""
-            )
-            + "。大小与音轨相符仅用于提示可能已有同版，绝不据此自动覆盖或删除任何文件。"
-            if total_compared
-            else "已分开列出文件名标注、容器实际轨道与历史来源；提供发行清单后可按跨季偏移逐个核对视频与字幕大小。绝不自动覆盖或删除任何文件。"
-        ),
+        "advisory": _advisory(total_compared, matched_files, len(mismatched_files)),
     }
