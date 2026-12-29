@@ -176,7 +176,15 @@ async function send<T>(path: string, init: RequestInit): Promise<T> {
     etagCache.clear();
     window.dispatchEvent(new Event("hoshi:login-required"));
   }
-  const data = await response.json().catch(() => ({}));
+  const data = await response.json().catch((error: unknown) => {
+    // 出错的响应没有 JSON 时按状态码提示；读到一半断线或取消请求，照原样抛出。
+    if (!response.ok) return {};
+    if (!(error instanceof SyntaxError)) throw error;
+    // 反向代理的登录页、错误页也可能是 200。当成空数据交给页面，会在别处报看不懂的错。
+    throw new ApiError("响应格式不正确，请检查反向代理设置或刷新重试", "INVALID_RESPONSE", {
+      status: response.status,
+    });
+  });
   if (!response.ok) {
     const detail = data.detail ?? data.message;
     const rawRetry = Number(response.headers.get("Retry-After") || "");

@@ -398,6 +398,12 @@ class RedactingHandler(logging.StreamHandler):
             pass
 
 
+def log_swallowed(logger: logging.Logger, message: str, level: int = logging.WARNING) -> None:
+    """在 ``except`` 里记下被忽略的异常：正常级别只写类型，完整内容和调用栈写在 DEBUG。"""
+    logger.log(level, "%s：%s", message, type(sys.exc_info()[1]).__name__)
+    logger.debug("%s，详细信息：", message, exc_info=True)
+
+
 def parse_level(raw: str | None) -> tuple[int, bool]:
     """Return ``(level, valid)``; empty means INFO, unknown names fall back to INFO."""
     text = str(raw or "").strip().lower()

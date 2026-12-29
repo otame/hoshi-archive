@@ -7,6 +7,7 @@
 
 import errno
 import json
+import logging
 import os
 import re
 import shutil
@@ -19,12 +20,15 @@ from pathlib import Path
 from .. import plex
 from ..catalog.metadata import get_episodes
 from ..db import operations_path
+from ..logging_setup import log_swallowed
 from . import pairing_ledger
 from .core import MediaError, confined, digest, probe, rename_new, stamp, token
 from .publish import _path_key, _same_samples
 from .release_assets import SIDECARS
 from .subtitle_only import request_scan
 from .subtitles import LIMIT_FILE, _decode_subtitle_bytes, database, language, parse_cues
+
+log = logging.getLogger(__name__)
 
 _UNDO_COLLECTION = "_inventory_reorg"
 # 挪动中的一组文件。动第一个文件之前写下，全部就位并保存撤销记录后删除（见 _swap_files）。
@@ -705,6 +709,7 @@ def _watched_count_for_season(data_dir, config: dict, unit: dict) -> int:
     try:
         watch = plex.watch_index(data_dir, config)
     except Exception:
+        log_swallowed(log, "读取 Plex 观看记录失败，按没有看过处理")
         return 0
     rating_key = str(unit.get("rating_key") or "")
     if not rating_key or rating_key not in watch:

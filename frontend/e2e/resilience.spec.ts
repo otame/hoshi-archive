@@ -46,6 +46,28 @@ test("轮询失败时保留页面内容，响应慢于轮询间隔也能显示",
   }
 });
 
+test("成功状态但内容不是 JSON 时提示原因，恢复后自动消失", async ({ page, request }) => {
+  const id = await createOrder(request, { text_only: true });
+  try {
+    let proxied = false;
+    await page.route("**/api/collections/" + id, (route) =>
+      proxied
+        ? route.fulfill({ status: 200, contentType: "text/html", body: "<html>登录</html>" })
+        : route.continue(),
+    );
+    await page.goto("/#/collections/" + id);
+    const title = page.getByRole("heading", { name: "星轨档案" });
+    await expect(title).toBeVisible({ timeout: 15000 });
+    proxied = true;
+    await expect(page.getByText(/响应格式不正确/)).toBeVisible({ timeout: 30000 });
+    await expect(title).toBeVisible();
+    proxied = false;
+    await expect(page.getByText(/响应格式不正确/)).toHaveCount(0, { timeout: 30000 });
+  } finally {
+    await request.delete("/api/collections/" + id).catch(() => {});
+  }
+});
+
 test("停止跟踪后可以恢复", async ({ page, request }) => {
   const id = await createOrder(request, { strict_simplified: true });
   try {

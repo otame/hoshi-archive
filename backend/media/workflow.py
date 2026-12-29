@@ -1,6 +1,7 @@
 """Compute a side-effect-free library plan from individually mapped source files."""
 
 import hashlib
+import logging
 import re
 from collections import defaultdict
 from contextlib import nullcontext
@@ -14,6 +15,7 @@ from ..bd_structure import (
     in_specials_directory,
     titles_of,
 )
+from ..logging_setup import log_swallowed
 from ..orders import follows_broadcast
 from ..release_groups import credited_groups, preferred_name, same_group
 from ..storage import media_choices
@@ -114,6 +116,8 @@ from .subtitles import (
     settled_languages,
     text_language,
 )
+
+log = logging.getLogger(__name__)
 
 
 def _track_language(title, tags):
@@ -752,6 +756,7 @@ class _PlanContext:
                 self.data_dir, {**self.config, "data_dir": self.data_dir}, with_works=True, cached_only=True
             )
         except Exception:
+            log_swallowed(log, "读取 Plex 快照失败，按没有 Plex 数据处理")
             self._plex_slot_cache = {}
             return self._plex_slot_cache
         if status.get("state") != "ready" or not works:

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import re
 import subprocess
 import unicodedata
@@ -11,6 +12,7 @@ from pathlib import Path, PurePosixPath
 from fastapi import HTTPException
 
 from ..bd_structure import fold_title, titles_of
+from ..logging_setup import log_swallowed
 from ..orders import follows_broadcast
 from ..release_groups import credited_groups
 from ..release_titles import MOVIE, names_work, release_revision, year_conflict_detail
@@ -41,6 +43,8 @@ from .subtitles import (
     purpose,
     settled_languages,
 )
+
+log = logging.getLogger(__name__)
 
 RECEIPT = "season-package-preview-v1"
 # Which archives could not be previewed, shared by every collection that finds them.
@@ -647,6 +651,7 @@ def _pack_version_conflict(library, archive, items, collection):
             (collection["id"],),
         )
     except Exception:
+        log_swallowed(log, "读取同名片单失败，不列出可对照的条目")
         rows = []
     seen_works: set[tuple[str, str]] = set()
     for row in rows:

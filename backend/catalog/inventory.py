@@ -1,5 +1,6 @@
 """Shared collection reads, episode scopes and local/Plex source reconciliation."""
 
+import logging
 import re
 import threading
 from collections import defaultdict
@@ -7,9 +8,12 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ..db import readonly_library
+from ..logging_setup import log_swallowed
 from ..storage import json_dict, json_optional
 from .common import db_at
 from .scopes import subject_matches
+
+log = logging.getLogger(__name__)
 
 
 def safe_json_list(raw) -> list:
@@ -61,6 +65,7 @@ def load_collection_headers(root, library=None):
         with readonly_library(root, timeout=5) as con:
             return [] if con is None else con.execute(query).fetchall()
     except Exception:
+        log_swallowed(log, "读取片单失败，条目会显示成没有片单")
         return []
 
 
@@ -86,6 +91,7 @@ def load_collection_reports(root, cids, library=None):
         with readonly_library(root, timeout=5) as con:
             return {} if con is None else fetch(con.execute)
     except Exception:
+        log_swallowed(log, "读取片单的入库结果失败，条目会显示成没有入库")
         return {}
 
 
@@ -99,6 +105,7 @@ def paused_subscriptions(root, library=None) -> set[str]:
             with readonly_library(root, timeout=5) as con:
                 rows = [] if con is None else con.execute(query).fetchall()
     except Exception:
+        log_swallowed(log, "读取已暂停的订阅失败")
         return set()
     return {str(row["collection_id"]) for row in rows}
 
