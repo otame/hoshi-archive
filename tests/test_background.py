@@ -485,3 +485,40 @@ def test_worker_survives_a_locked_database_and_reports_failures(setup, monkeypat
     assert lib.thread.is_alive()
     broken.clear()
     assert eventually(lambda: lib.health() == "running")
+
+
+def test_shutdown_signals_every_service_before_waiting_for_any(tmp_path, monkeypatch):
+    app = create_app(tmp_path)
+    library, poller = app.state.library, app.state.rss_poller
+    entered = threading.Event()
+    told = []
+
+    def busy():
+        entered.set()
+        poller.stopped.wait(WAIT)
+        # 订阅线程还在收尾时，片库就该已经收到停止信号，不再开始新的整理。
+        told.append(all(s.stopped.wait(1) for s in (library, *library.services)))
+        return 30
+
+    monkeypatch.setattr(poller, "_step", busy)
+    with TestClient(app):
+        assert entered.wait(WAIT)
+    assert told == [True]
+
+
+def test_shutdown_shares_one_deadline_between_stuck_services(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.app.SHUTDOWN_TIMEOUT", 0.5, raising=False)
+    app = create_app(tmp_path)
+    release = threading.Event()
+    stuck = (app.state.rss_poller, app.state.upgrade_scanner, app.state.library.maintenance)
+    entered = [threading.Event() for _ in stuck]
+    for service, event in zip(stuck, entered, strict=True):
+        monkeypatch.setattr(service, "_step", lambda event=event: event.set() or release.wait(30) or 30)
+    try:
+        with TestClient(app):
+            assert all(event.wait(WAIT) for event in entered)
+            begun = time.monotonic()
+        # 各等各的默认时长要十几秒，超过容器停止时的宽限期就会被强制结束。
+        assert time.monotonic() - begun < 4
+    finally:
+        release.set()

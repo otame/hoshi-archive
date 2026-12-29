@@ -6,13 +6,13 @@ import os
 import threading
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import requests
 
-from ..background import BackgroundService, track_writer
+from ..background import BackgroundService, exception_code, track_writer
 from ..media.core import MediaError
 from ..settings_ui import settings_path
 from . import acceleration, cloud_jobs, controls, openlist, service
@@ -70,31 +70,49 @@ class CloudWorker(BackgroundService):
         self._sync_lock = threading.Lock()
         self._active_syncs: set[str] = set()
         self._sync_futures = set()
+        # 失败次数写不进数据库时只能记在内存里：任务编号 → (连续次数, 最早重试时刻)。
+        self._held: dict[str, tuple[int, float]] = {}
         self._sync_pool = ThreadPoolExecutor(
             max_workers=_DATA_WORKERS, thread_name_prefix="openlist-data"
         )
 
     def close(self, timeout=None):
-        super().close(timeout)
+        """限时关闭时，线程和正在回传的文件共用 ``timeout``。"""
+        begun = time.monotonic()
+        stopped = super().close(timeout)
         with self._sync_lock:
             futures = list(self._sync_futures)
-        deadline = time.monotonic() + (timeout if timeout is not None else 10)
-        for fut in futures:
-            left = max(0.0, deadline - time.monotonic())
-            try:
-                fut.result(timeout=left)
-            except Exception:
-                pass
+        deadline = time.monotonic() + 10 if timeout is None else begun + timeout
+        pending = wait(futures, max(0.0, deadline - time.monotonic())).not_done
         self._sync_pool.shutdown(wait=False)
+        return stopped and not pending
 
     def _run_sync_async(self, job):
         tid = job["transfer_id"]
         try:
             self.run_one(job)
+            self._held.pop(tid, None)
+        except Exception as exc:
+            # 线程池不会报告异常。不处理的话任务仍是到期状态，会被立刻重新派发、一直空转。
+            self._sync_failed(job, exc)
         finally:
             with self._sync_lock:
                 self._active_syncs.discard(tid)
             self.wake_event.set()
+
+    def _sync_failed(self, job, exc):
+        tid = job["transfer_id"]
+        self.record_error(exception_code(exc))
+        log.error("115 回传异常：%s", type(exc).__name__)
+        log.debug("115 回传异常，详细信息：", exc_info=exc)
+        try:
+            self._error(job, "115 回传遇到意外错误，稍后重试", True, code=type(exc).__name__)
+            self._held.pop(tid, None)
+        except Exception as again:
+            n = self._held.get(tid, (0, 0))[0] + 1
+            self._held[tid] = (n, time.monotonic() + min(120, 2 ** min(n, 7)))
+            log.error("无法记录 115 回传失败：%s", type(again).__name__)
+            log.debug("无法记录 115 回传失败，详细信息：", exc_info=again)
 
     def _cleanup(self):
         # Include previously completed jobs and boosts that qB overtook.
@@ -149,7 +167,7 @@ class CloudWorker(BackgroundService):
                 continue
             # 守护线程运行时将耗时回传（sync）卸载到 2 路数据线程池，控制面可继续提交/轮询/交接。
             if job["phase"] == "sync" and self.thread is not None:
-                if slots_free <= 0:
+                if slots_free <= 0 or self._held.get(tid, (0, 0))[1] > time.monotonic():
                     continue
                 with self._sync_lock:
                     if tid in self._active_syncs or len(self._active_syncs) >= _DATA_WORKERS:

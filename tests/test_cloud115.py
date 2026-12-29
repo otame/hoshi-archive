@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import sqlite3
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
@@ -524,6 +525,41 @@ def test_direct_jobs_share_two_streams_and_keep_identical_files_separate(setup, 
     finally:
         release.set()
         worker.close()
+
+
+@pytest.mark.parametrize("unwritable", [False, True], ids=["recorded", "database-unwritable"])
+def test_unexpected_sync_failure_backs_off_and_is_reported(setup, monkeypatch, caplog, unwritable):
+    lib, c, *_ = setup
+    tid = direct(lib, c)
+    cloud_jobs.update(lib.folder, tid, phase="sync", manifest="[]")
+    calls = []
+
+    def broken(self, client, job):
+        calls.append(time.monotonic())
+        raise sqlite3.OperationalError("secret-path is locked")
+
+    monkeypatch.setattr(CloudWorker, "_sync", broken)
+    if unwritable:
+        def locked(*args, **kwargs):
+            raise sqlite3.OperationalError("secret-path is locked")
+
+        # 连失败次数都写不进去时，也不能立刻重来。
+        monkeypatch.setattr(CloudWorker, "_error", locked)
+    worker = CloudWorker(lib)
+    with caplog.at_level("ERROR"):
+        worker.start()
+        try:
+            time.sleep(1)
+            assert len(calls) == 1
+            assert worker.diagnostics()["errors"] == {"DATABASE_ERROR": 1}
+        finally:
+            worker.close()
+    assert "OperationalError" in caplog.text and "secret-path" not in caplog.text
+    job = cloud_jobs.job_for(lib.folder, tid)
+    assert job["phase"] == "sync"
+    if not unwritable:
+        assert job["attempts"] == 1 and job["due"] > time.time()
+        assert "稍后重试" in job["message"]
 
 
 def test_worker_reclaims_only_completed_boost_staging(setup):
