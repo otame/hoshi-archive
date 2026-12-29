@@ -1,3 +1,4 @@
+import logging
 import re
 import threading
 import time
@@ -10,12 +11,15 @@ from ..background import track_writer
 from ..bd_structure import seasons_in
 from ..catalog import metadata
 from ..catalog.common import CatalogError
+from ..logging_setup import log_swallowed
 from ..release_groups import preferred_name
 from ..release_titles import published_before_airing, release_revision, year_conflicts
 from . import demo, release_match, season_pack, u2, web
 from .sources import SOURCES, dmhy_keyword, merge_items, mikan_items, query_source
 from .store import db, dumps, load
 from .torrents import TransferError
+
+log = logging.getLogger(__name__)
 
 _pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="bd-search")
 _search_events_lock = threading.Lock()
@@ -777,6 +781,7 @@ def _cross_type_hint(root, config, collection):
     try:
         status, plex_works = plex.snapshot(root, config, with_works=True)
     except Exception:
+        log_swallowed(log, "读取 Plex 快照失败，按没有 Plex 数据处理")
         return None
     if status.get("state") != "ready" or not plex_works:
         return None

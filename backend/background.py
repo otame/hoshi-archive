@@ -57,7 +57,7 @@ def error_code(code):
     return code if isinstance(code, str) and code in _CODES else "UNKNOWN"
 
 
-def _exception_code(exc):
+def exception_code(exc):
     if isinstance(exc, (sqlite3.Error, SQLAlchemyError)):
         return "DATABASE_ERROR"
     if hasattr(exc, "code"):
@@ -129,11 +129,15 @@ class BackgroundService:
             )
             self.thread.start()
 
-    def close(self, timeout=None):
-        """让线程退出并等它最多 ``timeout`` 秒。返回线程是否真的停了（没启动过也算）。"""
+    def signal_stop(self):
+        """通知线程做完手头这一轮就退出，不等它。关闭一组服务时先逐个通知，再逐个 close()。"""
         self.stopped.set()
         self.wake_event.set()
         self._open.set()
+
+    def close(self, timeout=None):
+        """让线程退出并等它最多 ``timeout`` 秒。返回线程是否真的停了（没启动过也算）。"""
+        self.signal_stop()
         thread = self.thread
         if thread is not None:
             thread.join(timeout=self.join_timeout if timeout is None else timeout)
@@ -199,7 +203,7 @@ class BackgroundService:
                 failures = 0
             except Exception as exc:
                 # 出错不能结束这个唯一的线程：记下次数，退避之后再试。
-                self.record_error(_exception_code(exc))
+                self.record_error(exception_code(exc))
                 failures = self.failures + 1
                 self.logger.error("%s：%s", self.failure_message, type(exc).__name__)
                 self.logger.debug("%s，详细信息：", self.failure_message, exc_info=True)

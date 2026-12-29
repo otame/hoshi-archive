@@ -1,6 +1,7 @@
 """Subscription lifecycle, split-cour offset suggestion, dynamic target adoption, and dashboard."""
 
 import json
+import logging
 import re
 import time
 import uuid
@@ -12,6 +13,7 @@ from fastapi import HTTPException
 from .. import catalog, listing, selection, uncounted
 from ..catalog.common import namespace
 from ..clock import local_time
+from ..logging_setup import log_swallowed
 from ..media.ledger import active_versions, library_versions, tier_rank
 from ..release_groups import group_members, preferred_name
 from ..settings import (
@@ -31,6 +33,8 @@ from .feeds import (
     validate_mikan_url,
 )
 from .rules import STUCK_SECONDS, SUBMIT_VERDICTS_SQL, feed_key
+
+log = logging.getLogger(__name__)
 
 SUBTITLE_ASSUMPTIONS = frozenset({"hardsub_zh_hans", "hardsub_zh_hant", "detect"})
 RESOLUTIONS = frozenset({"", "2160p", "1080p", "720p"})
@@ -951,6 +955,7 @@ def adopt_appended_targets(library, collection: dict, *, available: list[dict] |
                 config, work["provider"], work["kind"], str(work["source_id"]), collection["order"]
             )
         except Exception:
+            log_swallowed(log, "读取最新剧集列表失败，这次不收编新集")
             return []
 
     # 先移出季终后面的占位集，或把补了播出日期的加回来，再收编新列出的集。

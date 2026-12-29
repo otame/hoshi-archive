@@ -370,10 +370,15 @@ def test_claim_is_stale_when_every_owner_was_deleted(tmp_path):
         assert publish._claim_is_stale(tmp_path, ops, root, "tmdb:900001", "tmdb:aired")
 
 
-def test_lightweight_reads_swallow_errors_where_they_always_did(tmp_path):
+def test_lightweight_reads_swallow_errors_where_they_always_did(tmp_path, caplog):
     (tmp_path / "library.sqlite3").write_bytes(b"not a database" * 100)
-    assert inventory.load_collection_headers(tmp_path) == []
-    assert inventory.load_collection_reports(tmp_path, ["c1"]) == {}
+    with caplog.at_level("WARNING"):
+        assert inventory.load_collection_headers(tmp_path) == []
+        assert inventory.load_collection_reports(tmp_path, ["c1"]) == {}
+        assert inventory.paused_subscriptions(tmp_path) == set()
+    # 页面照常显示，但日志里要看得出是读取失败，不是真的没有片单。只写异常类型，不写原文。
+    assert [r.levelname for r in caplog.records] == ["WARNING"] * 3
+    assert caplog.text.count("DatabaseError") == 3 and "not a database" not in caplog.text
     with pytest.raises(sqlite3.DatabaseError):
         naming._collection_works(tmp_path, {"c1"})
     with pytest.raises(sqlite3.DatabaseError):

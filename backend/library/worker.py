@@ -1,6 +1,7 @@
 """串行规划和发布。文件就绪、编辑或恢复时领取片单，向独立服务交付处理结果。"""
 
 import logging
+import time
 import uuid
 from pathlib import Path
 
@@ -657,14 +658,24 @@ class Worker:
         except Exception as exc:
             log.error("无法写入启动记录：%s", type(exc).__name__)
 
-    def close(self, timeout=None):
-        workers = (*self.services, self)
-        for worker in workers:
-            worker.stopped.set()
-            worker.wake_event.set()
+    def signal_stop(self):
+        super().signal_stop()
         for service in self.services:
-            service.close(timeout)
-        self.plan_jobs.close(self.join_timeout if timeout is None else timeout)
+            service.signal_stop()
+
+    def close(self, timeout=None):
+        """``timeout`` 是所有线程合计的时限；不传时各线程按自己的 join_timeout 等。"""
+        deadline = None if timeout is None else time.monotonic() + timeout
+
+        def left():
+            return None if deadline is None else max(0.0, deadline - time.monotonic())
+
+        self.signal_stop()
+        for service in self.services:
+            service.close(left())
+        self.plan_jobs.close(self.join_timeout if deadline is None else left())
         # 线程真的停了才释放数据库连接；还在处理文件时交给进程退出收尾。
-        if super().close(timeout) and all(w.thread is None or not w.thread.is_alive() for w in workers):
+        if super().close(left()) and all(
+            w.thread is None or not w.thread.is_alive() for w in (*self.services, self)
+        ):
             self.store.engine.dispose()

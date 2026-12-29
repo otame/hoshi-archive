@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import re
 import threading
 import time
@@ -11,6 +12,7 @@ from datetime import date
 
 from .. import plex
 from ..bd_structure import seasons_in
+from ..logging_setup import log_swallowed
 from . import discovery, fixtures, metadata
 from .common import (
     CatalogError,
@@ -29,6 +31,8 @@ from .plex_matches import (
     detect_renumbered_episodes,
 )
 from .scopes import allowed_keys, episode_keys, excluded_keys, locate_season, target_groups
+
+log = logging.getLogger(__name__)
 
 _release = "https://github.com/open-ani/bangumi-tmdb/releases"
 # The test suite turns this off: the id table is a download from GitHub, started in the
@@ -391,6 +395,7 @@ def work_episode_renumbering(root, config, provider, kind, source_id, episodes) 
             root, {**config, "data_dir": root}, with_works=True, cached_only=True
         )
     except Exception:
+        log_swallowed(log, "读取 Plex 快照失败，按没有 Plex 数据处理")
         return []
     if status.get("state") != "ready" or not works:
         return []
@@ -415,6 +420,7 @@ def _standalone_plex_files(root, config, provider: str, work: dict, episodes: li
             root, {**config, "data_dir": root}, with_works=True, cached_only=True
         )
     except Exception:
+        log_swallowed(log, "读取 Plex 快照失败，按没有 Plex 数据处理")
         return {"existing_files": [], "existing_slots": set(), "ep_meta": {}}
     if status.get("state") != "ready" or not works:
         return {"existing_files": [], "existing_slots": set(), "ep_meta": {}}
@@ -518,6 +524,7 @@ def _find_standalone_for_special(root, config, subj: dict, provider: str, main_i
             root, {**config, "data_dir": root}, with_works=True, cached_only=True
         )
     except Exception:
+        log_swallowed(log, "读取 Plex 快照失败，按没有 Plex 数据处理")
         return []
     if status.get("state") != "ready" or not works:
         return []
@@ -555,6 +562,7 @@ def _plex_by_id_index(root, config):
             root, {**config, "data_dir": root}, with_works=True, cached_only=True
         )
     except Exception:
+        log_swallowed(log, "读取 Plex 快照失败，按没有 Plex 数据处理")
         return None
     if status.get("state") != "ready" or not works:
         return None

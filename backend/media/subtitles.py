@@ -4,6 +4,7 @@ import bz2
 import hashlib
 import io
 import json
+import logging
 import lzma
 import os
 import re
@@ -22,6 +23,7 @@ from typing import NamedTuple
 
 from ..bd_structure import mask_titles, titles_of
 from ..db import operations_path, transaction
+from ..logging_setup import log_swallowed
 from .core import (
     PASSWORD_CODES,
     WRONG_OR_DAMAGED,
@@ -36,6 +38,8 @@ from .core import (
 )
 from .release_assets import SIDECARS
 from .season_subtitles import match_season
+
+log = logging.getLogger(__name__)
 
 TEXT = {".ass", ".ssa", ".srt"}
 LIMIT_FILE = 16 * 1024 * 1024
@@ -916,7 +920,7 @@ def sample_tracks(path, indexes, duration, config):
                 if isinstance(parsed, dict):
                     return {int(k): v for k, v in parsed.items()}
         except Exception:
-            pass
+            log_swallowed(log, "读取字幕抽样缓存失败", logging.DEBUG)
     try:
         result = dict(_sampled_tracks(str(path), sig, idx_tuple, duration, exe))
     except (OSError, subprocess.SubprocessError):
@@ -930,7 +934,7 @@ def sample_tracks(path, indexes, duration, config):
                     (db_key, json.dumps(result, ensure_ascii=False, separators=(",", ":")), time.time()),
                 )
         except Exception:
-            pass
+            log_swallowed(log, "写入字幕抽样缓存失败", logging.DEBUG)
     return result
 
 

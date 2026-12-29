@@ -5,6 +5,7 @@
 """
 
 import hashlib
+import logging
 import os
 import tempfile
 from functools import lru_cache
@@ -14,6 +15,7 @@ from fastapi import HTTPException
 
 from .. import catalog, plex
 from ..catalog.plex_matches import _build_or_get_index
+from ..logging_setup import log_swallowed
 from ..readiness import _identities
 from ..schemas.errors import inactive
 from ..storage import dump
@@ -54,6 +56,8 @@ from .subtitles import (
     pool,
     purpose,
 )
+
+log = logging.getLogger(__name__)
 
 _VALID_LANGUAGES = {"zh-Hans", "zh-Hant", "zh"}
 
@@ -115,7 +119,7 @@ def _work_folders(library, config, c, root):
                 if len(rel.parts) >= 2:
                     add(root / rel.parts[0])
         except Exception:
-            pass
+            log_swallowed(log, "读取 Plex 里的作品文件失败")
     return folders
 
 
@@ -128,6 +132,7 @@ def _plex_snapshot_keys(library, config, work):
             library.folder, config, with_works=True, activity=library.record_activity
         )
     except Exception:
+        log_swallowed(log, "读取 Plex 快照失败，按没有 Plex 数据处理")
         return set()
     if status.get("state") != "ready":
         return set()
@@ -538,7 +543,7 @@ def request_scan(library, root, video):
             scan_dir = str(root / rel.parts[0]) if len(rel.parts) > 1 else str(root)
             plex.request_scan(library.folder, settings, [scan_dir], library.record_activity)
     except Exception:
-        pass
+        log_swallowed(log, "请求 Plex 扫描失败")
 
 
 def apply_subtitle_only(

@@ -10,6 +10,7 @@
 
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -21,6 +22,7 @@ from pathlib import Path
 from .. import plex
 from ..bd_structure import fold_title, work_names
 from ..db import readonly_library, transfer_path
+from ..logging_setup import log_swallowed
 from ..plex_import import _local, _plex_files, _plex_items
 from ..release_groups import credited_groups
 from ..storage import json_dict
@@ -53,6 +55,8 @@ from .replace import (
     version_folders,
 )
 from .subtitles import LIMIT_FILE, database, language
+
+log = logging.getLogger(__name__)
 
 _HASH_CACHE_COLLECTION = "_hash_cache"
 _PROVIDER_TAG_RE = re.compile(r"[\[{]((?:tmdb|tvdb|imdb)-[a-z0-9]+)[\]}]", re.IGNORECASE)
@@ -260,6 +264,7 @@ def _load_plex_candidates(data_dir, config, collection) -> dict[str, list[Path]]
             data_dir, {**config, "data_dir": data_dir}, with_works=True, cached_only=True
         )
     except Exception:
+        log_swallowed(log, "读取 Plex 快照失败，按没有 Plex 数据处理")
         return {}
     if status.get("state") != "ready" or not works:
         return {}
@@ -301,6 +306,7 @@ def _renumbered(data_dir, config, collection, own) -> list[dict]:
             data_dir, {**config, "data_dir": data_dir}, with_works=True, cached_only=True
         )
     except Exception:
+        log_swallowed(log, "读取 Plex 快照失败，按没有 Plex 数据处理")
         return []
     if status.get("state") != "ready" or not works:
         return []

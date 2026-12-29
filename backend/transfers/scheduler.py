@@ -1,6 +1,7 @@
 """下载器的三条独立执行路径。队列和核对结果在下载库，Event 只用来缩短等待。"""
 
-from concurrent.futures import ThreadPoolExecutor
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from threading import Event, Lock
 
@@ -87,8 +88,7 @@ class Downloads:
 
     def close(self):
         for worker in self.services:
-            worker.stopped.set()
-            worker.wake_event.set()
+            worker.signal_stop()
         for worker in self.services:
             worker.close()
 
@@ -127,6 +127,16 @@ class _Worker(BackgroundService):
         self.misses += 1
         return min(_RETRY_MAX, _RETRY << min(self.misses - 1, 4))
 
+    def close_pool(self, pool, jobs, timeout):
+        """停下线程和它的线程池。限时关闭时两者共用 ``timeout``，到点不再等。"""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        stopped = BackgroundService.close(self, timeout)
+        pool.shutdown(wait=deadline is None, cancel_futures=True)
+        if deadline is None:
+            return stopped
+        pending = [f for f in list(jobs.values()) if not f.done()]
+        return stopped and not wait(pending, max(0.0, deadline - time.monotonic())).not_done
+
     def notify(self):
         self.library.download_events.wake_event.set()
 
@@ -149,9 +159,7 @@ class Commands(_Worker):
         )
 
     def close(self, timeout=None):
-        stopped = super().close(timeout)
-        self.release_pool.shutdown(wait=True, cancel_futures=True)
-        return stopped
+        return self.close_pool(self.release_pool, self.starting, timeout)
 
     def _step(self):
         for tid, future in list(self.starting.items()):
@@ -431,9 +439,7 @@ class Review(_Worker):
         self.pool = ThreadPoolExecutor(max_workers=self.parallelism, thread_name_prefix="manifest")
 
     def close(self, timeout=None):
-        stopped = super().close(timeout)
-        self.pool.shutdown(wait=True, cancel_futures=True)
-        return stopped
+        return self.close_pool(self.pool, self.running, timeout)
 
     def _step(self):
         return self.run()

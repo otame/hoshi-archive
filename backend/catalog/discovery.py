@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import logging
 import re
 import threading
 import time
@@ -14,6 +15,7 @@ from weakref import WeakValueDictionary
 
 from ..clock import local_today
 from ..db import readonly_library
+from ..logging_setup import log_swallowed
 from ..orders import aired_keys
 from ..settings import known_media_roots
 from ..storage import json_dict
@@ -29,6 +31,8 @@ from .common import (
     namespace,
 )
 from .scopes import allowed_keys, episode_keys, excluded_keys, target_groups
+
+log = logging.getLogger(__name__)
 
 _active = {}
 _refresh_locks = WeakValueDictionary()
@@ -690,7 +694,7 @@ def set_source_override(
         try:
             activity("source_override", note)
         except Exception:
-            pass
+            log_swallowed(log, "无法写入片源标注记录")
     state = subject_library_state(
         root, config, subject_id, activity=activity, library=library, card=card
     )

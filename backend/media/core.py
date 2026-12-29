@@ -3,6 +3,7 @@
 import errno
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -28,10 +29,13 @@ from ..bd_structure import (
     titles_of,
     work_names,
 )
+from ..logging_setup import log_swallowed
 from ..orders import follows_broadcast
 from ..release_seasons import named_part, part_offset
 from ..release_titles import names_film, other_chapter
 from ..settings_ui import settings_metadata
+
+log = logging.getLogger(__name__)
 
 
 def issue(code, message, **context):
@@ -1035,7 +1039,7 @@ def _probe_db_read(data_dir, cache_key):
         if isinstance(value, dict) and value.get("streams"):
             return value
     except Exception:
-        pass
+        log_swallowed(log, "读取媒体信息缓存失败", logging.DEBUG)
     return None
 
 
@@ -1060,7 +1064,7 @@ def _probe_db_write(data_dir, cache_key, value):
                     (_PROBE_DB_MAX,),
                 )
     except Exception:
-        pass
+        log_swallowed(log, "写入媒体信息缓存失败", logging.DEBUG)
 
 
 def probe(path, config, *, require_video=True, include_data_hash=False):

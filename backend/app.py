@@ -29,6 +29,10 @@ log = logging.getLogger(__name__)
 # tests/conftest.py 把这个默认值改成 "demo"。
 DEFAULT_MODE = "live"
 
+#: 关闭时等后台线程收尾的总秒数。容器、引导器和应用内更新都只给 40 秒（见 compose.yaml、
+#: launcher.STOP_GRACE、selfupdate.restart.GRACE），留出余量给还没结束的请求。
+SHUTDOWN_TIMEOUT = 30.0
+
 
 class Received:
     """记下请求到达的时刻。工作线程都忙时请求要排队，处理函数自己看不到这段等待。"""
@@ -133,14 +137,18 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
             yield
         finally:
             app.state.updater.close()
-            baidu_worker.close()
-            cloud_worker.close()
-            bangumi_worker.close()
-            subtitle_filler.close()
-            upgrade_scanner.close()
-            rss_poller.close()
-            schedule.close()
-            library.close()
+            services = (
+                baidu_worker, cloud_worker, bangumi_worker, subtitle_filler,
+                upgrade_scanner, rss_poller, schedule,
+            )
+            # 先全部通知再逐个等：等前面的服务收尾时，片库不能还在开始新的整理。
+            for service in (*services, library):
+                service.signal_stop()
+            deadline = time.monotonic() + SHUTDOWN_TIMEOUT
+            # 前面几个合计最多用一半时间，剩下的留给可能正在搬文件的片库。
+            for service in services:
+                service.close(max(0.0, deadline - SHUTDOWN_TIMEOUT / 2 - time.monotonic()))
+            library.close(max(0.0, deadline - time.monotonic()))
             # 工作线程结束时各自的辅助库连接随之释放；这里关掉事件循环线程留着的。
             release_connections()
 
