@@ -195,9 +195,11 @@ def test_collection_pages_and_the_library_list_say_which_bd_collection_took_a_tr
 
         # BD 换了一半：第 1 集已换成 BD，第 2 集在库里还是 WEB 版，第 3 集追更时就没收到。
         # WEB 版那几集带上自己的片源、字幕和入库位置，BD 那一页照这些显示，不算缺片。
+        selected = {"id": "track:2", "source": "embedded", "language": "zh-Hans"}
         web_row = {
             "key": "S01E02", "published": True, "downloaded": True, "tier": "web",
             "local_simplified": True, "subtitle_satisfied": True,
+            "subtitle": {**selected, "preview": ["早上好"]},
             "destination": "/bangumi/S01E02.mkv", "candidates": [], "status": "published",
         }
         rows = [
@@ -210,7 +212,8 @@ def test_collection_pages_and_the_library_list_say_which_bd_collection_took_a_tr
         siblings = {s["id"]: s for s in client.get("/api/collections/" + bd).json()["siblings"]}
         assert siblings[web]["replaced"] == 1
         shown = [{k: v for k, v in r.items() if v is not None} for r in siblings[web]["web_episodes"]]
-        assert shown == [{k: v for k, v in web_row.items() if k not in ("candidates", "status")}]
+        expected = {k: v for k, v in web_row.items() if k not in ("candidates", "status")}
+        assert shown == [{**expected, "subtitle": selected}]
 
         # 首页片架和片库一样，同一季只有 BD 那张。
         from backend.catalog import spotlight

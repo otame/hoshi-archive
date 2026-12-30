@@ -294,9 +294,14 @@ def _web_record(report):
     replaced = sum(
         1 for r in rows if r.get("replaced") and r.get("tier") not in {"web", "tv", "dvd", "unknown"}
     )
-    on_web = [
-        {k: r[k] for k in _WEB_FIELDS if r.get(k) is not None}
-        for r in rows
-        if r.get("published") and not r.get("replaced") and r.get("key")
-    ]
+    on_web = []
+    for row in rows:
+        if not row.get("published") or row.get("replaced") or not row.get("key"):
+            continue
+        shown = {k: row[k] for k in _WEB_FIELDS if row.get(k) is not None}
+        # 逐集标签只用选中项的来源和语言。分段视频的选中项只代表第一段。
+        sub = row.get("subtitle")
+        if isinstance(sub, dict) and sub.get("id") and not row.get("parts"):
+            shown["subtitle"] = {k: sub[k] for k in ("id", "source", "language") if k in sub}
+        on_web.append(shown)
     return replaced, sorted(on_web, key=lambda r: r["key"])

@@ -601,6 +601,44 @@ test("字幕包按语言整批选择并指定语言，季别没确认时对比�
   }
 });
 
+test("逐集状态按选用的字幕标出内封或外挂和语言，待写入时优先提示", async ({ page, request }) => {
+  const embedded = { id: "track:2", source: "embedded", language: "zh-Hans" };
+  const sidecar = { id: "sidecar:1", source: "sidecar", language: "zh-Hans" };
+  const rows = [
+    { local_simplified: true, subtitle: embedded },
+    { local_simplified: true, subtitle: sidecar },
+    { subtitle: { ...embedded, language: "zh-Hant" } },
+    // 片源有简中，用户另选了繁中外挂。
+    { local_simplified: true, subtitle: { id: "up", source: "upload", language: "zh-Hant" } },
+    { subtitle: { ...sidecar, language: "zh" } },
+    { local_simplified: true, subtitle: sidecar, subtitle_published: false },
+  ].map((row, i) => ({
+    key: "S01E0" + (i + 1), published: true, downloaded: true, subtitle_satisfied: true, ...row,
+  }));
+  const created = await request.post("/api/collections", {
+    data: {
+      work_ref: { provider: "tmdb", kind: "tv", source_id: "900025" },
+      keys: rows.map((r) => r.key),
+    },
+  });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const { id } = await created.json();
+  const path = "/api/collections/" + id;
+  await page.route("**" + path, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    return route.fulfill({ response, json: { ...body, report: { ...body.report, rows } } });
+  });
+  try {
+    await page.goto("/#/collections/" + id + "?tab=targets");
+    await expect(page.locator(".ep-states")).toContainText([
+      "内封简中", "外挂简中", "内封繁中", "外挂繁中", "外挂中文", "字幕待写入",
+    ]);
+  } finally {
+    await request.delete(path);
+  }
+});
+
 test("片尾之后还有几条的字幕单独提示，看过以后确认正片完整", async ({ page, request }) => {
   const collection = await (await request.post("/api/collections", {
     data: { work_ref: { provider: "tmdb", kind: "movie", source_id: "900002" }, keys: ["movie"] },

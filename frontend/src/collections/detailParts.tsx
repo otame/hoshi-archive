@@ -46,21 +46,34 @@ export function rowState(r: ReportRow): { label: string; tone: Tone | "muted" } 
   return { label: stateNames[r.status ?? ""] || "待处理", tone: "warn" };
 }
 
+function selectedSubtitleLabel(r: ReportRow): string {
+  // local_simplified 只表示有简中可选。分段视频的 subtitle 只代表第一段。
+  const sub = r.subtitle;
+  if (!sub?.source || r.parts?.length) return "字幕已满足";
+  // 能选用的字幕除了内封轨，都是随片、上传或在线获取的外挂文件。
+  const type = sub.source === "embedded" ? "内封" : "外挂";
+  const languages = Array.isArray(sub.language) ? sub.language : [sub.language];
+  const hans = languages.includes("zh-Hans");
+  const hant = languages.includes("zh-Hant");
+  if (hans && hant) return type + "简繁";
+  if (hans) return type + "简中";
+  if (hant) return type + "繁中";
+  return type + (languages.includes("zh") ? "中文" : "字幕");
+}
+
 export function subtitleState(r: ReportRow): { label: string; tone: Tone | "muted" } {
   // 先定下留哪个文件，才检查它的字幕。
   if (r.conflict) return { label: "字幕未检查", tone: "muted" };
   // 匹配好了，但媒体库里有另一份同名的，还没有写入。
   if (r.subtitle_conflicts?.length) return { label: "字幕冲突", tone: "warn" };
   if (r.status === "subtitle_title_conflict") return { label: "字幕标题冲突", tone: "warn" };
-  if (r.local_simplified && r.subtitle_satisfied)
-    return { label: "自带简中", tone: "ok" };
   if (r.subtitle_assumed === "hardsub_zh_hans" || r.subtitle_assumption === "hardsub_zh_hans")
     return { label: "内嵌简中", tone: "ok" };
   if (r.subtitle_assumed === "hardsub_zh_hant" || r.subtitle_assumption === "hardsub_zh_hant")
     return { label: "内嵌繁中", tone: "ok" };
   if (r.published && r.subtitle_satisfied && r.subtitle_published === false && !r.waived)
     return { label: "字幕待写入", tone: "info" };
-  if (r.subtitle_satisfied) return { label: "字幕已满足", tone: "ok" };
+  if (r.subtitle_satisfied) return { label: selectedSubtitleLabel(r), tone: "ok" };
   if (r.waived) return { label: "不再补字幕", tone: "muted" };
   // 文件还没来，谈不上缺字幕。
   if (!r.downloaded && !r.published) return { label: "字幕未检查", tone: "muted" };
