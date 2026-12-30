@@ -65,8 +65,7 @@ test("追更片单停订、BD 片单包含这一季以后，两张片单算一�
     await expect(page).toHaveURL(new RegExp(`#/collections/${bd}$`));
     await expect(page.getByRole("navigation", { name: "这部作品的片单" })).toHaveCount(0);
 
-    // BD 换到一半：第 1 集在库里还是追更的 WEB 版（演示里没有真文件，接口这一段由
-    // 后端测试管，这里只换掉返回里的这一项）。这一集照 WEB 版显示，不算缺片。
+    // BD 换到一半，第 1、3 集在库里还是追更的 WEB 版。旧记录没有选中项时不猜字幕类型。
     await page.route(new RegExp(`/api/collections/${bd}(\\?.*)?$`), async (route) => {
       const response = await route.fetch();
       const body = await response.json();
@@ -75,7 +74,11 @@ test("追更片单停订、BD 片单包含这一季以后，两张片单算一�
           s.web_episodes = [{
             key: "S01E01", published: true, downloaded: true, tier: "web",
             local_simplified: true, subtitle_satisfied: true,
+            subtitle: { id: "track:2", source: "embedded", language: "zh-Hans" },
             destination: "/volume1/bangumi/S01E01.mkv",
+          }, {
+            key: "S01E03", published: true, downloaded: true, tier: "web",
+            local_simplified: true, subtitle_satisfied: true,
           }];
       await route.fulfill({ response, json: body });
     });
@@ -84,12 +87,13 @@ test("追更片单停订、BD 片单包含这一季以后，两张片单算一�
       page.locator(".ep", { has: page.locator(".ep-key", { hasText: key }) });
     const onWeb = episode("S01E01").locator(".ep-states");
     await expect(onWeb).toContainText("追更 WEB");
-    await expect(onWeb).toContainText("自带简中");
+    await expect(onWeb).toContainText("内封简中");
     await expect(onWeb).toContainText("已入库");
     await expect(onWeb).toContainText("BD 未下载");
     await expect(onWeb).not.toContainText("缺片");
     // 追更时没收到的集照旧是缺片。
     await expect(episode("S01E02").locator(".ep-states")).toContainText("缺片");
+    await expect(episode("S01E03").locator(".ep-states")).toContainText("字幕已满足");
     await episode("S01E01").locator(".ep-row").click();
     await expect(episode("S01E01").locator(".ep-detail")).toContainText("/volume1/bangumi/S01E01.mkv");
   } finally {
