@@ -6,6 +6,41 @@ const keys = Array.from(
   (_, i) => "S01E" + String(i + 1).padStart(2, "0"),
 );
 
+test.describe("登录页海报墙", () => {
+  const items = [1, 2, 3].map((id) => ({
+    id, title: "示例 " + id, image: `/art/cover-${id}.jpg`,
+  }));
+
+  test.beforeEach(async ({ page }) => {
+    await page.route("**/api/auth/session", (route) =>
+      route.fulfill({ json: { required: true, authenticated: false } }),
+    );
+  });
+
+  test("只有一张封面时不重复铺满背景，登录表单仍可用", async ({ page }) => {
+    await page.route("**/api/auth/wallpapers", (route) =>
+      route.fulfill({ json: { items: items.slice(0, 1) } }),
+    );
+    const response = page.waitForResponse("**/api/auth/wallpapers");
+    await page.goto("/");
+    await (await response).finished();
+    await page.getByLabel("密码", { exact: true }).fill("sample");
+    await page.getByRole("button", { name: "显示密码" }).click();
+    await expect(page.getByRole("button", { name: "登录" })).toBeEnabled();
+    await expect(page.locator(".hoshi-wall img")).toHaveCount(0);
+  });
+
+  test("三张封面循环滚动时相邻列从不同的图开始", async ({ page }) => {
+    await page.route("**/api/auth/wallpapers", (route) => route.fulfill({ json: { items } }));
+    await page.goto("/");
+    await expect(page.locator(".hoshi-wall.is-ready")).toBeVisible();
+    const starts = await page.locator(".hoshi-wall-column img:first-child")
+      .evaluateAll((images) => images.map((img) => img.getAttribute("src")));
+    expect(new Set(starts).size).toBe(3);
+    expect(starts.every((src, i) => src !== starts[i - 1])).toBe(true);
+  });
+});
+
 test("海报墙可逐季前后翻，筛选标签可单独移除", async ({ page }) => {
   await page.addInitScript(() =>
     sessionStorage.setItem(
