@@ -1122,8 +1122,8 @@ def evaluate_completion(library, sub: dict, collection: dict) -> dict:
         ],
         default=0.0,
     )
-    targets = collection.get("targets") or []
-    target_keys = {t["key"] for t in targets if isinstance(t, dict) and t.get("key")}
+    targets = [t for t in collection.get("targets") or [] if isinstance(t, dict) and t.get("key")]
+    target_keys = {t["key"] for t in targets}
     expected = int(sub.get("expected_total") or len(target_keys) or 0)
 
     reason = ""
@@ -1137,8 +1137,9 @@ def evaluate_completion(library, sub: dict, collection: dict) -> dict:
     ):
         reason = "全季目标集已入库且满 7 天宽限期，已自动停订"
 
-    # Rule 2: [FIN]/[END]/[完] final episode published and 7 days elapsed.
-    if not reason:
+    # 分割放送的前半段也会标 FIN。集表达到预计集数后，只认当前目标中集号最大的那一集。
+    if not reason and targets and len(target_keys) >= expected:
+        last_key = max(targets, key=lambda t: int(t.get("episode") or 0))["key"]
         for row in item_rows:
             try:
                 parsed = json.loads(row["parsed"] or "{}")
@@ -1148,6 +1149,7 @@ def evaluate_completion(library, sub: dict, collection: dict) -> dict:
             seen_at = float(row["seen_at"] or 0)
             if (
                 parsed.get("is_fin")
+                and tkey == last_key
                 and tkey in published_keys
                 and seen_at > 0
                 and (now - seen_at) >= GRACE_PERIOD_SECONDS
