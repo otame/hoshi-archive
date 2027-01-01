@@ -60,9 +60,11 @@ function useWallpaper() {
 // 登录页背景：调暗、倾斜、缓慢漂移的海报墙。封面来自公开的 Bangumi 目录，不是本机片库。
 function PosterWall({ posters }: { posters: Wallpaper[] }) {
   const [loaded, setLoaded] = useState(0);
-  if (!posters.length) return <div className="hoshi-wall" aria-hidden="true" />;
+  if (posters.length < 2) return <div className="hoshi-wall" aria-hidden="true" />;
   const columns = 7;
   const perColumn = 6;
+  // 一列恰好用完整数轮海报时，下一列多错开一张，避免所有列完全相同。
+  const columnStep = perColumn % posters.length || 1;
   return (
     <div className={"hoshi-wall" + (loaded ? " is-ready" : "")} aria-hidden="true">
       <div className="hoshi-wall-tilt">
@@ -70,7 +72,7 @@ function PosterWall({ posters }: { posters: Wallpaper[] }) {
           <div key={c} className="hoshi-wall-column">
             {Array.from({ length: perColumn * 2 }, (_, i) => {
               // 每列取一段不同的封面，后半段重复前半段，漂移到一半时无缝衔接。
-              const poster = posters[(c * perColumn + (i % perColumn)) % posters.length];
+              const poster = posters[(c * columnStep + (i % perColumn)) % posters.length];
               return (
                 <img
                   key={i}

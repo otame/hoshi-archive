@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
+from backend.catalog import wallpaper
 from backend.catalog.common import db_at
 from backend.directory_probe import ephemeral_mount, probe_directory
 
@@ -20,7 +21,9 @@ def test_login_artwork_comes_from_public_catalog(tmp_path, monkeypatch):
         assert all(option["image"].startswith("/art/cover-") for option in choices)
         assert client.get("/api/settings").status_code == 401
 
-    year = date.today().year
+    year = 2027
+    monkeypatch.setattr(wallpaper, "local_today", lambda: date(year, 1, 2))
+    monkeypatch.setattr(wallpaper.archive, "year", lambda year: None)
     cards = [
         {
             "subject_id": 802001 + i,
@@ -44,7 +47,7 @@ def test_login_artwork_comes_from_public_catalog(tmp_path, monkeypatch):
                 "INSERT INTO years VALUES(?,?,?,?,?)",
                 ("live", year, "regions1-example", 0, json.dumps(cards)),
             )
-        # 登录页只用 Bangumi 公开图床上的当季封面，原样给出地址，不换成本地图片。
+        # 无内置索引时只剩一张合规封面，原样给出地址，不换成本地图片。
         reply = client.get("/api/auth/wallpapers").json()
         assert reply == {
             "items": [
@@ -55,6 +58,44 @@ def test_login_artwork_comes_from_public_catalog(tmp_path, monkeypatch):
                 }
             ]
         }
+
+
+@pytest.mark.integration
+def test_login_artwork_fills_sparse_new_year_from_public_snapshots(tmp_path, monkeypatch):
+    monkeypatch.setattr(wallpaper, "local_today", lambda: date(2027, 1, 2))
+
+    def card(sid, day="2027-01-01", image=None):
+        return {
+            "subject_id": sid,
+            "title": f"Sample {sid}",
+            "poster": f"https://lain.bgm.tv/pic/cover/{image or sid}.jpg",
+            "date": day,
+            "type": "TV",
+            "regions": ["JP"],
+        }
+
+    with db_at(tmp_path) as db:
+        db.executemany(
+            "INSERT INTO years VALUES('live', ?, 'regions1-example', 0, ?)",
+            [
+                (2027, json.dumps([card(1), card(2, "2027-01-03")])),
+                (2026, json.dumps([card(5, "2026-12-01")])),
+            ],
+        )
+    # 同一条目换过封面，另一条目共用封面，均不能重复上墙。
+    bundled = {
+        2027: {"rows": [card(1, image="old"), card(3, image=1), card(4)]},
+        2026: {"rows": [card(i, "2026-10-01") for i in range(6, 16)]},
+    }
+    monkeypatch.setattr(wallpaper.archive, "year", bundled.get)
+
+    choices = wallpaper.wallpaper_choices(tmp_path, "live")
+    ids = {item["id"] for item in choices}
+    images = {item["image"] for item in choices}
+    assert len(choices) == len(ids) == len(images) == 8
+    assert {1, 4, 5} <= ids
+    assert ids.isdisjoint({2, 3})
+    assert card(1)["poster"] in images
 
 
 @pytest.mark.integration
