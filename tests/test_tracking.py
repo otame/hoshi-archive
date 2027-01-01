@@ -146,8 +146,7 @@ def test_full_tracking_loop_demo_ingest_retirement_append_and_completion(tmp_pat
         "S01E01", "S01E02", "S01E03", "S01E04", "S01E05", "S01E06", "S01E07", "S01E08"
     ]
 
-    # Push FIN up to episode 06 via demo endpoint (delivers E03..E06 FIN), ingest,
-    #    then advance ManualClock past 7-day grace.
+    # 前半段在第 6 集标 FIN，但这一季已经扩到了 8 集。
     adv = client.post(
         "/api/demo/tracking/advance",
         json={"collection_id": cid, "action": "fin", "episode": 6, "poll": True, "run_worker": True},
@@ -160,19 +159,25 @@ def test_full_tracking_loop_demo_ingest_retirement_append_and_completion(tmp_pat
         "新入库 S01E01–S01E02（2 集），片单 2/6", "新入库 S01E03–S01E06（4 集），片单 6/8",
     ]
 
-    # Advancing only 3 days stays within 7-day grace window.
-    clock_3d = client.post(
+    # 即使前半段的宽限期已过，片单也要继续追更。
+    after_cour = client.post(
         "/api/demo/tracking/advance",
-        json={"collection_id": cid, "action": "advance_clock", "days": 3},
+        json={"collection_id": cid, "action": "advance_clock", "days": 8},
     ).json()
-    assert clock_3d["completion"]["completed"] is False
+    assert after_cour["completion"]["completed"] is False
+    assert library.collection(cid)["lifecycle"] == "tracking"
+    assert tracking_service.get_subscription(library, cid)["enabled"] is True
 
-    # Advancing another 5 days (total 8d > 7d) triggers automatic completion!
-    clock_8d = client.post(
+    # 留着第 7 集的缺口，确保仅由真正的末集 FIN 触发停订，宽限期从第 8 集算起。
+    finale = client.post(
         "/api/demo/tracking/advance",
-        json={"collection_id": cid, "action": "advance_clock", "days": 5},
+        json={"collection_id": cid, "action": "next_episode", "episode": 8, "fin": True, "run_worker": True},
     ).json()
-    assert clock_8d["completion"]["completed"] is True
+    assert finale["collection"]["progress"]["published"] == 7
+    clock.advance(7 * 86400 - 1)
+    assert app.state.rss_poller.poll_subscription(cid)["completed"] is False
+    clock.advance(1)
+    assert app.state.rss_poller.poll_subscription(cid)["completed"] is True
     final_col = client.get(f"/api/collections/{cid}").json()
     assert final_col["lifecycle"] == "aired"
     assert final_col["target_mode"] == "frozen"
@@ -182,6 +187,27 @@ def test_full_tracking_loop_demo_ingest_retirement_append_and_completion(tmp_pat
     assert not tracking_service.adopt_appended_targets(
         library, final_col, available=[{"key": "S01E09", "season": 1, "episode": 9}]
     )
+
+
+def test_end_marker_waits_for_expected_season_length(tmp_path):
+    """已知全季有 8 集，元数据只列到第 6 集时，不能凭第 6 集的 END 停订。"""
+    clock = ManualClock(1_791_000_000.0)
+    app, _ = _make_demo_app(tmp_path, clock=clock)
+    client = TestClient(app)
+    created = client.post("/api/subscriptions", json={**SUBSCRIPTION, "expected_total": 8}).json()
+    cid = created["collection"]["id"]
+    result = client.post(
+        "/api/demo/tracking/advance",
+        json={
+            "collection_id": cid,
+            "action": "set",
+            "entries": [{"title": "[喵萌奶茶屋] 潮汐电台 - 06 [1080p][END]", "recipe": "rss_ep:1:6:1"}],
+            "run_worker": True,
+        },
+    ).json()
+    assert result["collection"]["progress"]["published"] == 1
+    clock.advance(8 * 86400)
+    assert app.state.rss_poller.poll_subscription(cid)["completed"] is False
 
 
 def test_rss_poller_never_acquires_library_work_lock(tmp_path):

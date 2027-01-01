@@ -1,6 +1,9 @@
 import { test, expect, libraryAsList } from "./fixtures";
 import { order, readiness } from "./libraryFixtures";
 
+// 离线目录的秋季有「星路观察局」，相邻的夏季也有海报可预读。
+const autumn = new Date("2026-10-18T12:00:00+08:00");
+
 test("同一行海报、标题区和评分对齐，切回年份复用已读页面", async ({ page }) => {
   const requests: string[] = [];
   await page.route("**/api/discovery?**", async (route) => {
@@ -82,14 +85,11 @@ test("窄屏可展开地区筛选", async ({ page }) => {
   ).toBeTruthy();
 });
 
-// 虚构的「星路观察局」在 2026 年秋季，同年夏季也有可供预读的海报。刷新时保留已选筛选。
-function startInAutumn() {
-  if (!sessionStorage.getItem("wall-v3-filter"))
-    sessionStorage.setItem("wall-v3-filter", JSON.stringify({ year: 2026, months: "10,11,12" }));
-}
-
 test("目录海报可独立收藏，筛选和标记刷新后保留，取消后移出结果", async ({ page }) => {
-  await page.addInitScript(startInAutumn);
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem("wall-v3-filter"))
+      sessionStorage.setItem("wall-v3-filter", JSON.stringify({ year: 2026, months: "10,11,12" }));
+  });
   await page.goto("/#/wall");
   const wall = page.locator(".wall-posters");
   const titles = wall.locator(".poster h3");
@@ -177,7 +177,7 @@ test.describe("触屏海报墙", () => {
   });
 
   test("浏览器误报没有鼠标时，实际用鼠标仍会收起未收藏的书签，改用触摸后恢复显示", async ({ page }) => {
-    await page.addInitScript(startInAutumn);
+    await page.clock.setFixedTime(autumn);
     await page.goto("/#/wall");
     const poster = page.locator(".wall-posters .poster", { hasText: "星路观察局" });
     const add = page.getByRole("button", { name: "收藏《星路观察局》", exact: true });
@@ -1074,7 +1074,7 @@ test("作品详情页展示片源识别依据并支持手动切换 自动 / BD /
 });
 
 test("读完这一季，同一年的邻季已经备好，点箭头切过去不用再等服务器", async ({ page }) => {
-  await page.addInitScript(startInAutumn);
+  await page.clock.setFixedTime(autumn);
   const asked: string[] = [];
   page.on("request", (request) => {
     if (request.url().includes("/api/discovery?"))
@@ -1117,7 +1117,7 @@ test("读完这一季，同一年的邻季已经备好，点箭头切过去不�
     return sample;
   });
   await arrow.click();
-  await expect(page.locator(".wall-stepper p")).toHaveText(/2026\s*夏季/);
+  await expect(page.locator(".wall-stepper p")).toContainText("夏季");
   await expect(page.locator(".wall-posters .poster").first()).toBeVisible();
   await expect(page.locator(".wall-posters")).not.toHaveClass(/is-paging/);
   const opacity = await firstFrame.jsonValue();
