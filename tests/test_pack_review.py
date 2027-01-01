@@ -204,19 +204,22 @@ def test_failures_distinguished_from_no_hits(tmp_path, monkeypatch):
     assert clean == {"items": [], "issues": []}
 
 
-@pytest.mark.parametrize("code", [
-    "SUBTITLE_RATE_LIMIT", "SUBTITLE_REQUEST_PENDING", "FORUM_MANUAL", "FORUM_SEARCH_WAIT",
-])
-def test_pack_search_notices_keep_their_details_without_a_pending_task(tmp_path, monkeypatch, code):
+def test_pack_search_notices_keep_their_details_without_a_pending_task(tmp_path, monkeypatch):
     client, _, _, base = client_and_order(tmp_path)
-    issue = {"code": code, "message": "本次搜索暂时没有可用附件"}
-    monkeypatch.setattr(pack_sources, "forum_packages", lambda *a, **kw: {"items": [], "issues": [issue]})
+    # 一次搜索读多个帖子，搜索结果保留全部提示，日志只记一次。
+    issues = [
+        {"code": "FORUM_SEARCH_WAIT", "message": "论坛暂停搜索"},
+        {"code": "SUBTITLE_REQUEST_PENDING", "message": "附件请求已提交"},
+        {"code": "FORUM_MANUAL", "message": "原帖没有附件"},
+        {"code": "SUBTITLE_RATE_LIMIT", "message": "站点暂时限流"},
+    ]
+    monkeypatch.setattr(pack_sources, "forum_packages", lambda *a, **kw: {"items": [], "issues": issues})
     result = client.get(base, params={"post": "https://bbs.acgrip.com/thread-1-1-1.html"}).json()
-    assert result["issues"] == [issue]
+    assert result["issues"] == issues
     assert client.get("/api/pending").json() == {"items": [], "total": 0}
     history = client.get("/api/activity?category=subtitle").json()
     entry, = history["items"]
-    assert entry["detail"] == issue["message"] and not entry["attention"]
+    assert entry["detail"] == issues[0]["message"] and not entry["attention"]
     assert history["attention_count"] == 0
 
 

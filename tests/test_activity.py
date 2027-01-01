@@ -285,26 +285,32 @@ def test_collection_errors_follow_the_collection_current_state(tmp_path):
         assert not any(flag for _, flag in _attention(client))
 
 
-@pytest.mark.parametrize("message", [
-    "已提交请求，结果待核对",
-    "未发现可直接读取的字幕附件，请打开原帖或上传字幕",
-    "目标站点 bbs.acgrip.com 请求过于频繁，请稍后重试",
-    "您在 2 分钟内只能进行一次搜索",
-    "每天最多搜索 5 次",
-])
-def test_legacy_subtitle_search_notices_only_remain_in_history(tmp_path, message):
+def test_legacy_subtitle_search_notices_only_remain_in_history(tmp_path):
     with TestClient(create_app(tmp_path, start_worker=False)) as api:
         lib = api.app.state.library
-        cid = lib.create(
-            {"provider": "tmdb", "kind": "movie", "source_id": "900002"},
-            "aired", [{"key": "movie"}], {},
-        )["id"]
-        lib.record_activity("subtitle_error", message, cid)
+
+        def old_search(source_id, message):
+            cid = lib.create(
+                {"provider": "tmdb", "kind": "movie", "source_id": source_id},
+                "aired", [{"key": "movie"}], {},
+            )["id"]
+            lib.record_activity("subtitle_error", message, cid)
+            return cid, message
+
+        # 同一份旧片库里，每张片单最后一条字幕记录都可能占用一个角标名额。
+        history = [
+            old_search("900001", "已提交请求，结果待核对"),
+            old_search("900002", "未发现可直接读取的字幕附件，请打开原帖或上传字幕"),
+            old_search("900003", "目标站点 bbs.acgrip.com 请求过于频繁，请稍后重试"),
+            old_search("900004", "您在 2 分钟内只能进行一次搜索"),
+            old_search("900005", "每天最多搜索 5 次"),
+        ]
         assert api.get("/api/pending").json() == {"items": [], "total": 0}
         page = api.get("/api/activity?category=attention").json()
         assert page["items"] == [] and page["attention_count"] == 0
-        entry, = api.get("/api/activity?category=subtitle").json()["items"]
-        assert entry["detail"] == message and not entry["attention"]
+        rows = api.get("/api/activity?category=subtitle").json()["items"]
+        assert [(r["collection_id"], r["detail"]) for r in rows] == history[::-1]
+        assert not any(r["attention"] for r in rows)
 
 
 def test_attention_shows_remaining_issue_after_partial_recovery(tmp_path):
