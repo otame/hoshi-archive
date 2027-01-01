@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from ..activity import is_subtitle_notice
 from ..schemas import requests as rq
 from ..schemas import responses as rs
 from ..schemas import uploads
@@ -56,8 +57,12 @@ def packages(
             )
     except MediaError as exc:
         result = {"items": [], "issues": [exc.issue()]}
-    if result["issues"]:
-        lib.record_activity("subtitle_error", result["issues"][0]["message"], cid)
+    if issues := result["issues"]:
+        # 同一次搜索可能读了多个帖子，别让一条无附件提示盖住需要处理的错误。
+        if problem := next((i for i in issues if not is_subtitle_notice(i)), None):
+            lib.record_activity("subtitle_error", problem["message"], cid)
+        else:
+            lib.record_activity("subtitle_notice", issues[0]["message"], cid)
     failed = pack_review.failures(lib)
     for item in result["items"]:
         if known := failed.get(pack_review.failure_id(source, _identity(source, item["url"]))):

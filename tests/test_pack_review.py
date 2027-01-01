@@ -204,6 +204,43 @@ def test_failures_distinguished_from_no_hits(tmp_path, monkeypatch):
     assert clean == {"items": [], "issues": []}
 
 
+def test_pack_search_notices_keep_their_details_without_a_pending_task(tmp_path, monkeypatch):
+    client, _, _, base = client_and_order(tmp_path)
+    # 一次搜索读多个帖子，搜索结果保留全部提示，日志只记一次。
+    issues = [
+        {"code": "FORUM_SEARCH_WAIT", "message": "论坛暂停搜索"},
+        {"code": "SUBTITLE_REQUEST_PENDING", "message": "附件请求已提交"},
+        {"code": "FORUM_MANUAL", "message": "原帖没有附件"},
+        {"code": "SUBTITLE_RATE_LIMIT", "message": "站点暂时限流"},
+    ]
+    monkeypatch.setattr(pack_sources, "forum_packages", lambda *a, **kw: {"items": [], "issues": issues})
+    result = client.get(base, params={"post": "https://bbs.acgrip.com/thread-1-1-1.html"}).json()
+    assert result["issues"] == issues
+    assert client.get("/api/pending").json() == {"items": [], "total": 0}
+    history = client.get("/api/activity?category=subtitle").json()
+    entry, = history["items"]
+    assert entry["detail"] == issues[0]["message"] and not entry["attention"]
+    assert history["attention_count"] == 0
+
+
+def test_pack_search_notice_does_not_mask_an_actionable_error(tmp_path, monkeypatch):
+    client, _, _, base = client_and_order(tmp_path)
+    notice = {"code": "FORUM_MANUAL", "message": "原帖没有附件"}
+    auth = {"code": "SUBTITLE_AUTH", "message": "请检查登录权限"}
+    issues = [notice, auth]
+    monkeypatch.setattr(pack_sources, "forum_packages", lambda *a, **kw: {"items": [], "issues": issues})
+    params = {"post": "https://bbs.acgrip.com/thread-1-1-1.html"}
+    assert client.get(base, params=params).json()["issues"] == [notice, auth]
+    issues = [notice]
+    assert client.get(base, params=params).json()["issues"] == [notice]
+    todo, = client.get("/api/pending").json()["items"]
+    assert (todo["kind"], todo["message"]) == ("subtitle", auth["message"])
+    history = client.get("/api/activity?category=subtitle").json()
+    assert [(r["detail"], r["attention"]) for r in history["items"]] == [
+        (notice["message"], False), (auth["message"], True),
+    ]
+
+
 def test_slow_source_is_asked_once_and_its_outcomes_are_told_apart(tmp_path, monkeypatch):
     """字幕站很慢时：重复点击只问一次，片单照常打开；刷新才重新问，失败时说明上次什么时候成功。"""
     from backend.routes import collections as collection_routes

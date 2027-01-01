@@ -250,10 +250,10 @@ test("片库内容没变时不提醒读取较慢，读取迟迟没有回来才�
 
   // 下一次读取发出去以后一直没有回应：等满 12 秒才提醒。
   slow = true;
-  for (let spent = 0; !hanging; spent += 500) {
-    expect(spent, "半分钟里总该再读一次").toBeLessThan(30_000);
-    await page.clock.runFor(500);
-  }
+  // 跳过 20 秒轮询间隔剩下的 5 秒，让读取在这一刻发出。
+  // 等拦截器收到请求时停住页面时钟，避免把事件传递的延迟也算进等待时间。
+  await page.clock.fastForward(5_000);
+  await expect.poll(() => hanging).toBe(1);
   await page.clock.runFor(10_500);
   await expect(note).toHaveCount(0);
   await page.clock.runFor(2_000);
