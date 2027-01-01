@@ -82,11 +82,14 @@ test("窄屏可展开地区筛选", async ({ page }) => {
   ).toBeTruthy();
 });
 
+// 虚构的「星路观察局」在 2026 年秋季，同年夏季也有可供预读的海报。刷新时保留已选筛选。
+function startInAutumn() {
+  if (!sessionStorage.getItem("wall-v3-filter"))
+    sessionStorage.setItem("wall-v3-filter", JSON.stringify({ year: 2026, months: "10,11,12" }));
+}
+
 test("目录海报可独立收藏，筛选和标记刷新后保留，取消后移出结果", async ({ page }) => {
-  await page.addInitScript(() => {
-    if (!sessionStorage.getItem("wall-v3-filter"))
-      sessionStorage.setItem("wall-v3-filter", JSON.stringify({ year: 2026, months: "10,11,12" }));
-  });
+  await page.addInitScript(startInAutumn);
   await page.goto("/#/wall");
   const wall = page.locator(".wall-posters");
   const titles = wall.locator(".poster h3");
@@ -174,6 +177,7 @@ test.describe("触屏海报墙", () => {
   });
 
   test("浏览器误报没有鼠标时，实际用鼠标仍会收起未收藏的书签，改用触摸后恢复显示", async ({ page }) => {
+    await page.addInitScript(startInAutumn);
     await page.goto("/#/wall");
     const poster = page.locator(".wall-posters .poster", { hasText: "星路观察局" });
     const add = page.getByRole("button", { name: "收藏《星路观察局》", exact: true });
@@ -1070,15 +1074,13 @@ test("作品详情页展示片源识别依据并支持手动切换 自动 / BD /
 });
 
 test("读完这一季，同一年的邻季已经备好，点箭头切过去不用再等服务器", async ({ page }) => {
+  await page.addInitScript(startInAutumn);
   const asked: string[] = [];
   page.on("request", (request) => {
     if (request.url().includes("/api/discovery?"))
       asked.push(new URL(request.url()).searchParams.get("months") || "");
   });
-  // 留在同一年里：冬季往后翻，其余往前翻。
-  const quarter = Math.floor(new Date().getMonth() / 3);
-  const target = quarter > 0 ? quarter - 1 : quarter + 1;
-  const months = [1, 2, 3].map((m) => target * 3 + m).join(",");
+  const months = "7,8,9";
   await page.route("**/api/discovery?**", async (route) => {
     if (new URL(route.request().url()).searchParams.get("months") !== months)
       return route.continue();
@@ -1098,7 +1100,7 @@ test("读完这一季，同一年的邻季已经备好，点箭头切过去不�
   await page.goto("/#/wall");
   await expect(page.locator(".wall-posters .poster").first()).toBeVisible();
   await (await ready).finished();
-  const arrow = page.getByRole("button", { name: quarter > 0 ? "上一季" : "下一季", exact: true });
+  const arrow = page.getByRole("button", { name: "上一季", exact: true });
   const poster = page.waitForRequest("**/neighbour.svg", { timeout: 5000 });
   await arrow.hover();
   await poster;
@@ -1115,9 +1117,7 @@ test("读完这一季，同一年的邻季已经备好，点箭头切过去不�
     return sample;
   });
   await arrow.click();
-  await expect(page.locator(".wall-stepper p")).toContainText(
-    ["冬季", "春季", "夏季", "秋季"][target],
-  );
+  await expect(page.locator(".wall-stepper p")).toHaveText(/2026\s*夏季/);
   await expect(page.locator(".wall-posters .poster").first()).toBeVisible();
   await expect(page.locator(".wall-posters")).not.toHaveClass(/is-paging/);
   const opacity = await firstFrame.jsonValue();
