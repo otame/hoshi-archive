@@ -13,8 +13,6 @@ from .upgrade.scanner import UpgradeScanner
 
 router = APIRouter()
 
-# 过一会儿会自己恢复，不用人管。
-TRANSIENT_ISSUES = frozenset({"SUBTITLE_RATE_LIMIT"})
 # 不属于某张片单的出错，去设置的哪个分区看。
 SERVICES = {
     "plex_error": "plex",
@@ -34,11 +32,7 @@ def _collection_problem(c) -> tuple[str, str] | None:
     report = c.get("report") or {}
     if candidates := report.get("scope_candidates"):
         return f"下载里另有 {len(candidates)} 个视频不在片单范围内，等你决定是否收录", "open"
-    issues = [
-        i for i in activity.distinct_issues(report.get("issues")).values()
-        if i.get("code") not in TRANSIENT_ISSUES
-    ]
-    if issues:
+    if issues := activity.attention_issues(report.get("issues")):
         return activity.issue_message(issues), "open"
     if needs_preview(c) and any(
         r.get("status") == "ready" and not r.get("published") for r in report.get("rows") or ()
@@ -88,7 +82,8 @@ def items(library, scanner: UpgradeScanner | None) -> list[dict]:
         if cid in collections:
             add("upgrade", cid, reason, "open", collections[cid])
 
-    for row in activity.open_error_rows(library.store):
+    # 片单和订阅已按当前状态检查过，只需再查字幕和外部服务的日志。
+    for row in activity.open_error_rows(library.store, actions=(*SERVICES, "subtitle_error")):
         c = collections.get(row["collection_id"])
         text = activity.description(row)
         if row["action"] == "subtitle_error" and c:

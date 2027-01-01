@@ -285,6 +285,28 @@ def test_collection_errors_follow_the_collection_current_state(tmp_path):
         assert not any(flag for _, flag in _attention(client))
 
 
+@pytest.mark.parametrize("message", [
+    "已提交请求，结果待核对",
+    "未发现可直接读取的字幕附件，请打开原帖或上传字幕",
+    "目标站点 bbs.acgrip.com 请求过于频繁，请稍后重试",
+    "您在 2 分钟内只能进行一次搜索",
+    "每天最多搜索 5 次",
+])
+def test_legacy_subtitle_search_notices_only_remain_in_history(tmp_path, message):
+    with TestClient(create_app(tmp_path, start_worker=False)) as api:
+        lib = api.app.state.library
+        cid = lib.create(
+            {"provider": "tmdb", "kind": "movie", "source_id": "900002"},
+            "aired", [{"key": "movie"}], {},
+        )["id"]
+        lib.record_activity("subtitle_error", message, cid)
+        assert api.get("/api/pending").json() == {"items": [], "total": 0}
+        page = api.get("/api/activity?category=attention").json()
+        assert page["items"] == [] and page["attention_count"] == 0
+        entry, = api.get("/api/activity?category=subtitle").json()["items"]
+        assert entry["detail"] == message and not entry["attention"]
+
+
 def test_attention_shows_remaining_issue_after_partial_recovery(tmp_path):
     with TestClient(create_app(tmp_path, start_worker=False)) as api:
         lib = api.app.state.library
@@ -316,6 +338,24 @@ def test_attention_shows_remaining_issue_after_partial_recovery(tmp_path):
         assert "S01E02" in api.get("/api/activity").json()["items"][0]["detail"]
         report()
         assert api.get("/api/activity").json()["attention_count"] == 0
+
+        # 只剩字幕站限流时，不再提醒。混有其他问题时，两张清单都只说需要动手的那一项。
+        limited = {"code": "SUBTITLE_RATE_LIMIT"}
+        report(limited, space)
+        todo, = api.get("/api/pending").json()["items"]
+        assert todo["message"] == "磁盘空间不足"
+        entry, = api.get("/api/activity?category=attention").json()["items"]
+        assert entry["detail"] == todo["message"]
+        report(limited)
+        assert api.get("/api/pending").json() == {"items": [], "total": 0}
+        assert api.get("/api/activity").json()["attention_count"] == 0
+
+        # 单集下载回执可以重新授权，和等待搜索结果的提示不同。
+        receipt = {"code": "SUBTITLE_REQUEST_PENDING", "key": "S01E02", "message": "已提交请求，结果待核对"}
+        report(limited, receipt)
+        todo, = api.get("/api/pending").json()["items"]
+        assert todo["message"] == "S01E02 · 已提交请求，结果待核对"
+        assert api.get("/api/activity").json()["attention_count"] == 1
 
 
 def test_activity_filters_before_paging_and_keeps_key_history(tmp_path):

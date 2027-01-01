@@ -54,6 +54,7 @@ LABELS = {
     "map": "调整文件集号",
     "subtitle_preview": "生成字幕预览",
     "subtitle_confirm": "确认整季字幕",
+    "subtitle_notice": "字幕查询提示",
     "subtitle_error": "字幕处理失败",
     "subtitle_autofill": "自动补全整季字幕",
     "subtitle_waive_lifted": "认领作品恢复补字幕",
@@ -109,7 +110,7 @@ CATEGORIES = {
     },
     "subtitle": {
         "local_subtitles", "fonts", "waive", "hard_sub", "subtitle", "subtitle_chosen",
-        "subtitle_preview", "subtitle_confirm", "subtitle_error",
+        "subtitle_preview", "subtitle_confirm", "subtitle_notice", "subtitle_error",
         "subtitle_autofill", "subtitle_waive_lifted", "subtitle_only",
     },
     "library": {
@@ -155,6 +156,34 @@ SUBTITLE_RECOVERY = (
     "waive",
     "local_subtitles",
 )
+
+
+def is_subtitle_notice(issue):
+    """字幕站限流、搜索还在进行或原帖没有可读附件，只记在历史里。"""
+    code = issue.get("code")
+    if code == "SUBTITLE_REQUEST_PENDING":
+        # 单集下载的回执未确认时，用户可以在片单里重新授权。
+        return not issue.get("key")
+    return code in {
+        "SUBTITLE_RATE_LIMIT", "SUBTITLE_QUOTA", "SUBTITLE_SEARCH_BUSY",
+        "FORUM_SEARCH_LIMIT", "FORUM_SEARCH_WAIT", "FORUM_MANUAL",
+    }
+
+
+def _legacy_subtitle_notice(detail):
+    # 旧版搜索只存了消息，没有错误码。只匹配已知提示，避免误消其他字幕错误。
+    return detail in {
+        "已提交请求，结果待核对",
+        "未发现可直接读取的字幕附件，请打开原帖或上传字幕",
+        "同一个搜索正在进行，请稍后再看结果",
+    } or re.fullmatch(
+        r"目标站点 \S+ 请求过于频繁，请稍后重试|"
+        r"字幕站点暂时限流，请在 \d+ 秒后重试|"
+        r"(?:论坛已要求暂停搜索|为避免连续向论坛提交搜索)，\d+ 秒后可重试|"
+        r"(?:抱歉，)?您在\s*\d+\s*(?:秒|分钟|小时)内只能进行一次搜索|"
+        r"每天最多搜索\s*\d+\s*次",
+        detail,
+    ) is not None
 
 
 def category(action):
@@ -231,13 +260,17 @@ def repeated_error(run, action, detail, entity=""):
 
 
 def _reports_with(store, field):
-    # 与迁移 0019 的部分索引同一条件，只读仍有问题的片单 ID，不取数十 KiB 的报告。
-    return {
-        row["id"] for row in store.all(
-            f"SELECT id FROM collections WHERE CASE WHEN json_valid(report) "
-            f"THEN json_array_length(report,'$.{field}')>0 END"
-        )
-    }
+    # 与迁移 0019 的部分索引同一条件。只为有问题的片单取 issues，不取整份报告。
+    where = (
+        " FROM collections WHERE CASE WHEN json_valid(report) "
+        f"THEN json_array_length(report,'$.{field}')>0 END"
+    )
+    if field == "issues":
+        return {
+            row["id"] for row in store.all("SELECT id,json_extract(report,'$.issues') AS issues" + where)
+            if attention_issues(json.loads(row["issues"]))
+        }
+    return {row["id"] for row in store.all("SELECT id" + where)}
 
 
 def _still_open(row, latest, collections, subscriptions, subtitled):
@@ -272,6 +305,8 @@ def unresolved(store, rows):
             continue
         # 升级前的集序记录没有服务器与剧的标识，无法安全匹配恢复事件，仅保留历史。
         if action == "plex_order_error" and not row["entity"]:
+            continue
+        if action == "subtitle_error" and _legacy_subtitle_notice(row["detail"]):
             continue
         if cid and action in {"issue", "scope_review"}:
             if action not in active:
@@ -329,9 +364,9 @@ def event(row, open_errors=frozenset()):
     text = description(row)
     if row.get("current_issues"):
         # 旧版的历史记录只保留一条新增问题。待处理页展示当前的摘要，历史页保持原文。
-        issues = distinct_issues(json.loads(row["current_issues"]))
+        issues = attention_issues(json.loads(row["current_issues"]))
         if issues:
-            text["message"] = issue_message(list(issues.values()))
+            text["message"] = issue_message(issues)
     return {
         "id": row["seq"],
         "time": row["time"],
@@ -344,20 +379,20 @@ def event(row, open_errors=frozenset()):
     }
 
 
-def _latest_errors(store, collection_id=None):
+def _latest_errors(store, collection_id=None, *, actions=ERRORS):
     # 先在全部历史中确定每个问题的最后一条，再分页，否则旧错误会在后页重新出现。
     return store.all(
         "SELECT MAX(seq) AS seq,action,collection_id,entity,detail FROM audit "
-        f"WHERE action IN ({_marks(ERRORS)}) "
+        f"WHERE action IN ({_marks(actions)}) "
         + ("AND collection_id=? " if collection_id is not None else "")
         + "GROUP BY action,collection_id,entity",
-        tuple(ERRORS) + ((collection_id,) if collection_id is not None else ()),
+        tuple(actions) + ((collection_id,) if collection_id is not None else ()),
     )
 
 
-def open_error_rows(store):
+def open_error_rows(store, *, actions=ERRORS):
     """每个还没恢复的问题各自的最后一条记录，新的在前。"""
-    rows = _latest_errors(store)
+    rows = _latest_errors(store, actions=actions)
     still = unresolved(store, rows)
     return sorted((r for r in rows if r["seq"] in still), key=lambda r: -r["seq"])
 
@@ -463,6 +498,10 @@ def distinct_issues(issues):
     return found
 
 
+def attention_issues(issues):
+    return [i for i in distinct_issues(issues).values() if not is_subtitle_notice(i)]
+
+
 def issue_message(issues):
     first = issues[0]
     reason = REASONS.get(str(first.get("code")))
@@ -479,12 +518,15 @@ def issue_message(issues):
 def log_issues(log, run, cid, old, new):
     previous = distinct_issues(old.get("issues"))
     current = distinct_issues(new["issues"])
+    if not current or previous.keys() == current.keys():
+        return
+    # 部分问题恢复后，让最新的待处理记录对应留下来的问题。
     added = [issue for key, issue in current.items() if key not in previous]
-    if added:
-        log(run, cid, "issue", issue_message(added))
-    elif current and previous.keys() != current.keys():
-        # 部分问题恢复后，让最新的待处理记录对应留下来的问题。
-        log(run, cid, "issue", issue_message(list(current.values())))
+    changed = added or list(current.values())
+    if problems := [i for i in changed if not is_subtitle_notice(i)]:
+        log(run, cid, "issue", issue_message(problems))
+    else:
+        log(run, cid, "subtitle_notice", issue_message(changed))
 
 
 def publication_message(keys, report):
